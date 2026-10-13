@@ -19,7 +19,7 @@
  * @property {{cards: Object<string, string>, chips: Object<string, string>, events: Object<string, string>}} describe
  *   what each card, chip (by id) and event type is, in words: the popover's text
  * @property {Run[]} runs  any order; the view sorts them by started
- * @property {{href: string, label: string}[]} links  the header's links
+ * @property {Link[]} links  the header's links
  * @property {{title: string, note: string}} [banner]  optional: the title and note of the banner of triggers
  * @property {string} [legend]  optional: the sentence under the machine that says how to read it
  *
@@ -73,6 +73,10 @@
  * @property {string} message
  * @property {string} verb  the event type it handled
  * @property {string} [command]  optional: what ran, shown when no consumer of the chip takes the verb
+ *
+ * @typedef {Object} Link
+ * @property {string} href
+ * @property {string} label
  */
 'use strict';
 (function (global) {

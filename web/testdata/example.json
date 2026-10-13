@@ -1,0 +1,48 @@
+{
+  "title": "Example shop",
+  "server": "laptop",
+  "built": "2026-10-13T12:00:00Z",
+  "banner": {"title": "The clock, in every process", "note": "ticks are the badges on the chips they start"},
+  "legend": "A card is a process, a chip a component in it, a number a route an event takes.",
+  "cards": [
+    {"id": "fetch", "title": "Fetch", "kind": "PROCESS · fetch", "role": "downloads and parses", "x": 40, "y": 92, "w": 300,
+     "cols": [["fetch/planner", "fetch/downloader", "fetch/parser"]]},
+    {"id": "publish", "title": "Publish", "kind": "PROCESS · publish", "role": "writes to the shop", "x": 460, "y": 92, "w": 300,
+     "cols": [["publish/writer"]]}
+  ],
+  "chips": [
+    {"id": "fetch/planner", "card": "fetch", "title": "Planner", "subtitle": "planner", "triggers": ["clock.hourly", "started"], "lane": "", "long": false,
+     "consumers": [{"name": "planner", "takes": ["clock.hourly", "started"], "emits": ["file.due"]}]},
+    {"id": "fetch/downloader", "card": "fetch", "title": "Downloader", "subtitle": "downloader", "triggers": [], "lane": "", "long": true,
+     "consumers": [{"name": "downloader", "takes": ["file.due"], "emits": ["file.landed"], "long": true, "maxDeliver": 3}]},
+    {"id": "fetch/parser", "card": "fetch", "title": "Parser", "subtitle": "parser", "triggers": [], "lane": "", "long": false,
+     "consumers": [{"name": "parser", "takes": ["file.landed"], "emits": ["file.parsed"]}]},
+    {"id": "publish/writer", "card": "publish", "title": "Writer", "subtitle": "writer · writer-retry", "triggers": [], "lane": "", "long": false,
+     "consumers": [{"name": "writer", "takes": ["file.parsed", "writer.next"], "emits": ["writer.next"]}]}
+  ],
+  "routes": [
+    {"from": "fetch/planner", "to": "fetch/downloader", "events": ["file.due"]},
+    {"from": "fetch/downloader", "to": "fetch/parser", "events": ["file.landed"]},
+    {"from": "fetch/parser", "to": "publish/writer", "events": ["file.parsed"]},
+    {"from": "publish/writer", "to": "publish/writer", "events": ["writer.next"]}
+  ],
+  "triggers": [
+    {"id": "clock.hourly", "label": "1h", "kind": "clock", "meaning": "The clock publishes it every hour.", "banner": true},
+    {"id": "started", "label": "start", "kind": "start", "meaning": "Published once when the process starts.", "banner": false}
+  ],
+  "describe": {
+    "cards": {"fetch": "The fetch process.", "publish": "The publish process."},
+    "chips": {"fetch/planner": "Plans which files are due.", "fetch/downloader": "Downloads a file.",
+              "fetch/parser": "Parses a file.", "publish/writer": "Writes a parsed file, a page at a time."},
+    "events": {"file.due": "a file is due", "file.landed": "a file is on disk", "file.parsed": "a file was parsed",
+               "writer.next": "the next page to write"}
+  },
+  "runs": [
+    {"id": "planner:1", "chip": "fetch/planner", "cause": "", "started": "2026-10-13T10:00:00Z", "finished": "2026-10-13T10:00:01Z", "exit": 0, "counters": {"due": 1}, "message": "", "verb": "clock.hourly", "command": "planner"},
+    {"id": "downloader:2", "chip": "fetch/downloader", "cause": "planner:1", "started": "2026-10-13T10:00:02Z", "finished": "2026-10-13T10:03:00Z", "exit": 0, "counters": {}, "message": "", "verb": "file.due", "command": "downloader"},
+    {"id": "parser:3", "chip": "fetch/parser", "cause": "downloader:2", "started": "2026-10-13T10:03:01Z", "finished": "2026-10-13T10:04:00Z", "exit": 0, "counters": {"rows": 1200}, "message": "", "verb": "file.landed", "command": "parser"},
+    {"id": "writer:4", "chip": "publish/writer", "cause": "parser:3", "started": "2026-10-13T10:04:01Z", "finished": "2026-10-13T10:04:30Z", "exit": 1, "counters": {}, "message": "quota exceeded", "verb": "file.parsed", "command": "writer"},
+    {"id": "writer:5", "chip": "publish/writer", "cause": "", "started": "2026-10-13T11:00:00Z", "finished": null, "exit": null, "counters": {}, "message": "", "verb": "writer.next", "command": "writer"}
+  ],
+  "links": [{"href": "../", "label": "Home"}]
+}
