@@ -22,6 +22,8 @@
  * @property {Link[]} links  the header's links
  * @property {{title: string, note: string}} [banner]  optional: the title and note of the banner of triggers
  * @property {string} [legend]  optional: the sentence under the machine that says how to read it
+ * @property {{card: string, bus: string, clock: string}} [names]  optional: what a card is ("a Deployment on the
+ *   cluster"), the bus the events go on ("NATS") and the clock's name ("Dagr"), each optional, for the popovers
  *
  * @typedef {Object} Card  a box of chips (a service, a Deployment, a process)
  * @property {string} id
@@ -90,6 +92,7 @@
     const view = els.view;
     const still = !!(global.matchMedia && global.matchMedia('(prefers-reduced-motion: reduce)').matches);
     const desc = Object.assign({ cards: {}, chips: {}, events: {} }, data.describe || {});
+    const names = data.names || {};
 
     const el = (tag, attrs, ...kids) => {
       const n = tag.startsWith('svg:') ? doc.createElementNS(SVG, tag.slice(4)) : doc.createElement(tag);
@@ -394,7 +397,7 @@
       ],
     });
     const cardInfo = card => ({
-      kind: card.kind || noun(card),
+      kind: names.card ? `${noun(card)} · ${names.card}` : card.kind || noun(card),
       title: card.title || card.id,
       what: desc.cards[card.id] || card.role || '',
       facts: [['components', card.chips.map(c => c.title).join(', ')], ['now', card.state.textContent]],
@@ -402,14 +405,14 @@
     const routeInfo = r => ({
       kind: `route ${r.n} · an event between components`,
       title: `${r.from.title} → ${r.to.title}`,
-      what: `When ${r.from.title} finishes a piece of work it publishes ${r.types.length > 1 ? 'these events' : 'this event'} on the bus, and ${r.to.title} takes ${r.types.length > 1 ? 'them' : 'it'} and starts its own.`,
+      what: `When ${r.from.title} finishes a piece of work it publishes ${r.types.length > 1 ? 'these events' : 'this event'} on the bus${names.bus ? ` (${names.bus})` : ''}, and ${r.to.title} takes ${r.types.length > 1 ? 'them' : 'it'} and starts its own.`,
       facts: [['events', r.types.map(plain).join('; ')], ['from', `${r.from.title}, ${r.from.cardOf.title || r.from.card}`],
         ['to', `${r.to.title}, ${r.to.cardOf.title || r.to.card}`]],
     });
     const tickInfo = id => {
       const t = triggers.get(id) || { id, kind: 'clock', meaning: '' };
       return {
-        kind: t.kind === 'start' ? 'a start signal' : 'a tick of the clock',
+        kind: t.kind === 'start' ? 'a start signal' : 'a tick of the clock' + (names.clock ? ` (${names.clock})` : ''),
         title: t.id,
         what: t.meaning || desc.events[t.id] || '',
         facts: [['starts', [...chips.values()].filter(c => c.triggers.has(t.id)).map(c => c.title).join(', ') || 'nobody']],

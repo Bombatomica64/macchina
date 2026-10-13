@@ -63,6 +63,8 @@ class Element extends Node {
   get scrollLeft() { return 0; }
   get scrollTop() { return 0; }
   select() {}
+  scrollIntoView() {}
+  getBBox() { return { x: 0, y: 0, width: 0, height: 0 }; }
   all(pred, out = []) { for (const c of this.childNodes) if (c.nodeType === 1) { if (pred(c)) out.push(c); c.all(pred, out); } return out; }
   byClass(c) { return this.all(e => e.classList.contains(c)); }
   byTag(t) { return this.all(e => e.tagName === t); }

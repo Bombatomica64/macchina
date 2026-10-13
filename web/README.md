@@ -47,8 +47,9 @@ MacchinaView.render(root, data)
 | `runs[]` | handled events. `chip` the chip that ran it ("" none), `cause` the run that published the event it handled (a trace is a root and its descendants), `finished`/`exit` null while open, `exit` 0 done else failed. Optional `command` names what ran. |
 | `links[]` | the header's links |
 
-Optional extras: `banner: {title, note}` (the text around the banner of triggers) and `legend` (a sentence under the
-machine on how to read it).
+Optional extras: `banner: {title, note}` (the text around the banner of triggers), `legend` (a sentence under the
+machine on how to read it) and `names: {card, bus, clock}` (what a card is, e.g. "a Deployment on the cluster"; the
+bus the events go on, e.g. "NATS"; the clock's name, e.g. "Dagr"; each optional, used in the popovers).
 
 ## Theme
 
