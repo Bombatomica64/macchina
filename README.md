@@ -1,3 +1,175 @@
 # macchina
 
-A small Go kit for writing flows as pure reducers (state + event → state + outputs) and checking them. Work in progress: see the open pull requests.
+A small Go kit for writing a flow as a pure reducer and checking it. It uses the
+ideas of [Hapsland](https://github.com/dearlordylord/hapsland)'s agent-flow model,
+but none of its code:
+
+- One pure function, `state + event → new state + ordered outputs`. Outputs are
+  **commands** (the host must do something and answer with a fact event),
+  **facts** (something the reducer established) and **decisions** (policy choices,
+  kept for audit and display).
+- The host executes commands and feeds their results back as events. Time is
+  event data; the reducer never reads a clock or does I/O.
+- Because the reducer is pure, the same function drives production, replays
+  recorded traces, is explored exhaustively by a model checker, and produces a
+  diagram that cannot drift from the code.
+- Termination comes from **event budgets**: every delivered event spends one
+  unit, and exhaustion moves the machine to a terminal phase. **Terminal phases
+  self-loop**: later events change nothing and emit nothing.
+- Liveness is checked under a **fairness assumption**: every requested command
+  eventually gets one of its declared answering facts. A stalled host is outside
+  the model.
+
+Standard library only. The package is about 1100 lines, small enough to copy
+into a consumer (see [Distribution](#distribution)).
+
+## The contract
+
+```go
+type Machine[S, E, O any] interface {
+	Step(state S, event E) (S, []O)
+}
+type StepFunc[S, E, O any] func(S, E) (S, []O) // adapts a function
+
+// Outputs: use the ready-made type, or implement Classified on your own.
+type Output[P any] struct { Kind Kind; Name string; Payload P }
+macchina.Command("Fetch", url)  // KindCommand
+macchina.Fact("Fetched", n)     // KindFact
+macchina.Decision("Retry", n)   // KindDecision
+```
+
+`Step` must be deterministic and must not mutate its input state in place (clone
+slices and maps before changing them). Output and event names are part of the
+contract: traces, fairness declarations and diagrams refer to them, so keep them
+as constants. An event's name is its `Name()` method, its value for string types,
+or its type name.
+
+States, events and outputs should be JSON-encodable. The explorer identifies
+states by their JSON encoding unless you set `Spec.Key`.
+
+## Exploring
+
+```go
+rep := macchina.Explore(macchina.Spec[S, E, O]{
+	Machine:    m,
+	Initial:    []S{start},
+	Events:     func(s S) []E { ... },          // every event that can arrive in s
+	Terminal:   func(s S) bool { ... },         // finished; must self-loop
+	Quiescent:  func(s S) bool { ... },         // resting; fine if nothing happens next
+	Invariants: []macchina.Invariant[S]{{Name: "cap", Check: func(s S) error { ... }}},
+	Answers:    map[string][]string{"Fetch": {"ok", "err"}}, // command -> answering events
+	Phase:      func(s S) string { ... },       // for the diagram
+}, macchina.Options{Budget: 8, Walks: 100, Seed: 1})
+if err := rep.Err(); err != nil {
+	t.Fatal(err)
+}
+```
+
+`Events` lists host facts and environment inputs, including parametric ones over
+small finite domains (`macchina.Cross` builds the product of two domains). The
+explorer searches breadth-first up to `MaxStates` (default 100000) and `MaxDepth`,
+so every counterexample is a shortest one. `MaxStates: -1` skips the exhaustive
+search, for spaces too big to enumerate; seeded random walks (`Walks`,
+`WalkLength`, `Seed`) then run the per-state checks.
+
+Checks, each reported once with its shortest trace:
+
+| Check | Fails when |
+|---|---|
+| `invariant:<name>` | an invariant returns an error in a reachable state |
+| `deadlock` | no event is enabled in a state that is neither terminal nor quiescent |
+| `unanswered` | a command is pending but none of its answering events is enabled (disable with `AllowUnanswered`) |
+| `livelock` | the machine can cycle forever without passing a terminal or quiescent state, along a **fair** cycle: one where no requested command stays unanswered throughout (disable with `SkipLiveness`) |
+| `budget` | with `Budget > 0`: a state reached after `Budget` events is not terminal, or a cycle avoids terminal states |
+| `terminal` | an event changes a terminal state or makes it emit outputs |
+
+The explorer tracks pending commands itself: a command listed in `Answers` is
+pending from the step that outputs it until an answering event arrives. Each
+answering event clears one request of every command it is listed for. Commands
+not listed in `Answers` are fire-and-forget. Liveness and budget checks run on
+the explored graph; if the search stopped early (`rep.Complete == false`), they
+cover only that part.
+
+A `Violation` prints as a readable trace (`v.String()`) and marshals to JSON
+(`{check, message, trace: {initial, steps: [{event, outputs, state}], loop_from}}`).
+`loop_from` is the index of the first step of a repeatable cycle, or -1.
+
+## Traces and replay
+
+The host records each step as one JSON line:
+
+```json
+{"at":"2026-10-13T12:00:00Z","event":"start","state_before_hash":"…","outputs":[…],"state_after":{…}}
+```
+
+```go
+rec := macchina.NewRecorder(m, w)            // w: file, log sink…
+s, outs, err := rec.Step(now, s, event)       // the host supplies the time
+
+recs, err := macchina.ReadTrace(r)
+final, err := macchina.Replay(m, initial, recs, macchina.ReplayOptions[S, E]{})
+var d *macchina.Divergence                    // first record where the code disagrees:
+errors.As(err, &d)                            // d.Index, d.Field, d.Want, d.Got
+```
+
+`Replay` re-runs the recorded events through the current code and stops at the
+first record whose state hash, outputs or resulting state differ. Payloads are
+compared as JSON values. Use it to check production traces against new code.
+Set `DecodeEvent` when the event type is an interface. `Observe` sees every
+replayed step, e.g. to build a diagram of what production actually did.
+
+## Diagrams
+
+`rep.Diagram` (when `Spec.Phase` is set) holds the phases and the explored
+transitions between them, labelled by event name, with counts. A
+`DiagramBuilder` builds one from any other source, such as replayed traces.
+
+```go
+d := macchina.Explore(spec, macchina.Options{}).Diagram
+d.JSON()    // {"phases":[…],"initial":[…],"terminal":[…],"transitions":[{"from","to","event","count"}]}
+d.Mermaid() // stateDiagram-v2; events between the same phases share an edge, no counts
+
+// In a test: fails when the committed file is stale.
+if err := macchina.CheckGolden("docs/hermod.mmd", d.Mermaid()); err != nil {
+	t.Fatal(err)
+}
+```
+
+Regenerate committed diagrams with `MACCHINA_UPDATE=1 go test ./...`.
+
+## Examples
+
+The tests check the kit on three small machines (`examples_test.go`):
+
+- **Traffic light** with a pedestrian button. The invariant "walk only on red"
+  holds, with 4 states. A variant whose button works in any colour fails with
+  the 2-event counterexample `next, button`. The timer that leaves green and
+  yellow is a command (`Wait`) answered by `next`. Without that fairness
+  declaration, pressing the button forever while green would be a livelock.
+  Without a quiescent phase, the endless cycle is reported as one.
+- **Bounded queue** with a seeded liveness bug: when the queue is full at
+  `done`, the next item is not dispatched. The explorer reports a `livelock`:
+  `arrive, arrive, arrive, done`, then `tick` forever, with two items stranded
+  and nothing in flight. The fixed version passes, as do the random walks.
+- **Retry with budget**: up to three attempts with backoff, and an event budget
+  of 8. The explorer shows that every path ends in `done` or `failed` within 8
+  events, and that 7 is not enough. A variant that does not charge stray timer
+  events fails the `budget` check with a timer cycle. That cycle keeps `Fetch`
+  pending, so it is unfair and is not reported as a livelock.
+
+## Distribution
+
+Consumers such as `example.local` build in Docker and CI with public modules
+only, so they do not import this private module. They vendor its source
+instead:
+
+```sh
+scripts/vendor-into.sh /path/to/consumer            # -> internal/macchina/
+scripts/vendor-into.sh /path/to/consumer pkg/fsm    # another directory
+```
+
+The script copies the non-test `.go` files. Each file gets a
+`// Code generated … at commit <sha>. DO NOT EDIT.` header, and the script writes
+`MACCHINA_COMMIT`. Import the package as `<consumer-module>/internal/macchina`.
+To update, re-run the script and commit the result. Change the kit here, not in
+the copy.

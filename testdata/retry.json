@@ -1,0 +1,132 @@
+{
+  "phases": [
+    "backoff",
+    "done",
+    "failed",
+    "idle",
+    "requesting"
+  ],
+  "initial": [
+    "idle"
+  ],
+  "terminal": [
+    "done",
+    "failed"
+  ],
+  "transitions": [
+    {
+      "from": "backoff",
+      "to": "failed",
+      "event": "timer",
+      "count": 2
+    },
+    {
+      "from": "backoff",
+      "to": "requesting",
+      "event": "timer",
+      "count": 8
+    },
+    {
+      "from": "done",
+      "to": "done",
+      "event": "err",
+      "count": 15
+    },
+    {
+      "from": "done",
+      "to": "done",
+      "event": "ok",
+      "count": 15
+    },
+    {
+      "from": "done",
+      "to": "done",
+      "event": "start",
+      "count": 15
+    },
+    {
+      "from": "done",
+      "to": "done",
+      "event": "timer",
+      "count": 15
+    },
+    {
+      "from": "failed",
+      "to": "failed",
+      "event": "err",
+      "count": 9
+    },
+    {
+      "from": "failed",
+      "to": "failed",
+      "event": "ok",
+      "count": 9
+    },
+    {
+      "from": "failed",
+      "to": "failed",
+      "event": "start",
+      "count": 9
+    },
+    {
+      "from": "failed",
+      "to": "failed",
+      "event": "timer",
+      "count": 9
+    },
+    {
+      "from": "idle",
+      "to": "failed",
+      "event": "start",
+      "count": 1
+    },
+    {
+      "from": "idle",
+      "to": "failed",
+      "event": "timer",
+      "count": 1
+    },
+    {
+      "from": "idle",
+      "to": "idle",
+      "event": "timer",
+      "count": 7
+    },
+    {
+      "from": "idle",
+      "to": "requesting",
+      "event": "start",
+      "count": 7
+    },
+    {
+      "from": "requesting",
+      "to": "backoff",
+      "event": "err",
+      "count": 10
+    },
+    {
+      "from": "requesting",
+      "to": "done",
+      "event": "ok",
+      "count": 15
+    },
+    {
+      "from": "requesting",
+      "to": "failed",
+      "event": "err",
+      "count": 5
+    },
+    {
+      "from": "requesting",
+      "to": "failed",
+      "event": "timer",
+      "count": 3
+    },
+    {
+      "from": "requesting",
+      "to": "requesting",
+      "event": "timer",
+      "count": 12
+    }
+  ]
+}
