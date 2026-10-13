@@ -9,6 +9,29 @@ import (
 	"github.com/Bombatomica64/macchina"
 )
 
+// These are the tests a consumer writes: the committed diagram fails the
+// build when the machine changes shape. Regenerate with MACCHINA_UPDATE=1.
+
+func TestTrafficLightDiagram(t *testing.T) {
+	d := macchina.Explore(trafficSpec(false), macchina.Options{}).Diagram
+	if err := macchina.CheckGolden("testdata/traffic.mmd", d.Mermaid()); err != nil {
+		t.Fatal(err)
+	}
+	if err := macchina.CheckGolden("testdata/traffic.json", d.JSON()); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestRetryDiagram(t *testing.T) {
+	d := macchina.Explore(retrySpec(false), macchina.Options{}).Diagram
+	if err := macchina.CheckGolden("testdata/retry.mmd", d.Mermaid()); err != nil {
+		t.Fatal(err)
+	}
+	if err := macchina.CheckGolden("testdata/retry.json", d.JSON()); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestCheckGoldenDetectsStaleFile(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "d.mmd")
 	if err := macchina.CheckGolden(path, []byte("x\n")); err == nil || !strings.Contains(err.Error(), "does not exist") {

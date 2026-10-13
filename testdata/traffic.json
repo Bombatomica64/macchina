@@ -1,0 +1,49 @@
+{
+  "phases": [
+    "green",
+    "red",
+    "yellow"
+  ],
+  "initial": [
+    "red"
+  ],
+  "terminal": [],
+  "transitions": [
+    {
+      "from": "green",
+      "to": "green",
+      "event": "button",
+      "count": 1
+    },
+    {
+      "from": "green",
+      "to": "yellow",
+      "event": "next",
+      "count": 1
+    },
+    {
+      "from": "red",
+      "to": "green",
+      "event": "next",
+      "count": 2
+    },
+    {
+      "from": "red",
+      "to": "red",
+      "event": "button",
+      "count": 2
+    },
+    {
+      "from": "yellow",
+      "to": "red",
+      "event": "next",
+      "count": 1
+    },
+    {
+      "from": "yellow",
+      "to": "yellow",
+      "event": "button",
+      "count": 1
+    }
+  ]
+}

@@ -1,0 +1,15 @@
+stateDiagram-v2
+    [*] --> idle
+    backoff --> failed : timer
+    backoff --> requesting : timer
+    done --> done : err, ok, start, timer
+    failed --> failed : err, ok, start, timer
+    idle --> failed : start, timer
+    idle --> idle : timer
+    idle --> requesting : start
+    requesting --> backoff : err
+    requesting --> done : ok
+    requesting --> failed : err, timer
+    requesting --> requesting : timer
+    done --> [*]
+    failed --> [*]
