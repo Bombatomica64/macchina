@@ -173,3 +173,8 @@ The script copies the non-test `.go` files. Each file gets a
 `MACCHINA_COMMIT`. Import the package as `<consumer-module>/internal/macchina`.
 To update, re-run the script and commit the result. Change the kit here, not in
 the copy.
+
+The machine page's renderer, MacchinaView (`web/macchina-view.js` and
+`web/macchina-view.css`, no dependencies), is vendored the same way into the
+directory of the page that inlines it: `web/vendor-web-into.sh <dir>`. Its data
+contract is in [web/README.md](web/README.md).
