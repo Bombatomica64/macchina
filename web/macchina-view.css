@@ -1,12 +1,17 @@
 /* MacchinaView's look (github.com/Bombatomica64/macchina, web/): cards in walnut, chips edged in linen, routes as thread.
    Orange (weld) is the event a step handled, lichen dashed what it published, woad the steps before; gold is now.
-   Theme it by defining these custom properties on :root; the defaults below lose to any page's own (zero specificity). */
+   Theme it by defining these custom properties on :root; the defaults below lose to any page's own (zero specificity).
+   Every colour of the view is one of them: no rule below names a colour of its own. */
 :where(:root) {
   --gall: #16110c; --gall-2: #1e1711; --walnut: #3b2a1c; --walnut-2: #5b4331; --walnut-3: #9a7754;
   --linen: #efe6d2; --linen-2: #cfc3aa; --linen-3: #a4987f;
   --madder: #d8452c; --madder-ink: #f58a6c; --madder-deep: #5e1a10;
   --woad-1: #2b4f7c; --woad-2: #4a78ad; --woad-3: #8fb3dc; --weld: #e5bd3e; --lichen: #a26fac; --lichen-pink: #d99ab8;
   --green: #8aa556; --sea: #6fb0a8; --gold: #f6d372;
+  --card-fill: var(--card-fill); --chip-fill: #2a2119; --chip-lit-fill: #3a2d12;
+  --pop-fill: #241b13; --pop-shadow: rgba(0, 0, 0, .55);
+  --start-fill: #2c3a1c; --start-ink: #c5d99a;
+  --off-machine: var(--madder);
   --display: 'Palatino Linotype', Georgia, serif;
   --ui: system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', sans-serif;
   --ease: cubic-bezier(.16, 1, .3, 1);
@@ -34,23 +39,23 @@
 .mv .tick.small text { font-size: 10px; }
 .mv .tick .icon { fill: none; stroke: var(--woad-3); stroke-width: 1.3; stroke-linecap: round; }
 .mv .tick .icon.solid { fill: var(--woad-3); stroke: none; }
-.mv .tick.start rect { fill: #2c3a1c; stroke: var(--green); }
-.mv .tick.start text { fill: #c5d99a; }
-.mv .tick.start .icon.solid { fill: #c5d99a; }
+.mv .tick.start rect { fill: var(--start-fill); stroke: var(--green); }
+.mv .tick.start text { fill: var(--start-ink); }
+.mv .tick.start .icon.solid { fill: var(--start-ink); }
 .mv .tick.lit .icon { stroke: var(--gall); }
 .mv .tick.lit .icon.solid { fill: var(--gall); }
 .mv .tick.lit rect { fill: var(--weld); stroke: var(--gold); }
 .mv .tick.lit text { fill: var(--gall); }
-.mv .card > rect { fill: rgba(59, 42, 28, .55); stroke: var(--walnut-2); stroke-width: 1.5; transition: stroke .3s; }
+.mv .card > rect { fill: var(--card-fill); stroke: var(--walnut-2); stroke-width: 1.5; transition: stroke .3s; }
 .mv .card.busy > rect { stroke: var(--walnut-3); }
 .mv .card .kind { fill: var(--linen-3); font-size: 10px; letter-spacing: .08em; }
 .mv .card .card-title { fill: var(--linen); font: 600 20px var(--display); }
 .mv .card .card-state { fill: var(--linen-3); font-size: 11px; }
 .mv .chip { cursor: pointer; }
-.mv .chip > rect { fill: #2a2119; stroke: var(--linen-3); stroke-width: 1.2; transition: fill .3s, stroke .3s; }
-.mv .chip.busy > rect { stroke: var(--sea); stroke-width: 2; fill: color-mix(in srgb, #2a2119, var(--sea) calc(var(--load, 0) * 30%)); }
+.mv .chip > rect { fill: var(--chip-fill); stroke: var(--linen-3); stroke-width: 1.2; transition: fill .3s, stroke .3s; }
+.mv .chip.busy > rect { stroke: var(--sea); stroke-width: 2; fill: color-mix(in srgb, var(--chip-fill), var(--sea) calc(var(--load, 0) * 30%)); }
 .mv .chip.seen > rect { stroke: var(--woad-3); stroke-width: 2; }
-.mv .chip.lit > rect { stroke: var(--weld); stroke-width: 3; fill: #3a2d12; }
+.mv .chip.lit > rect { stroke: var(--weld); stroke-width: 3; fill: var(--chip-lit-fill); }
 .mv .chip.lit.fail > rect { stroke: var(--madder); fill: var(--madder-deep); }
 .mv .chip:focus-visible > rect { stroke: var(--gold); stroke-width: 3; }
 .mv .chip-title { fill: var(--linen); font-weight: 600; font-size: 13px; }
@@ -61,11 +66,13 @@
 .mv .route.seen { stroke: var(--woad-2); opacity: .9; stroke-width: 2; }
 .mv .route.lit { stroke: var(--weld); opacity: 1; stroke-width: 3; }
 .mv .route.cmd { stroke: var(--lichen); opacity: 1; stroke-width: 2.4; stroke-dasharray: 6 4; animation: march 0.8s linear infinite; }
+.mv .route.off { stroke: var(--off-machine); opacity: 1; stroke-width: 2.4; stroke-dasharray: 3 4; animation: march 0.8s linear infinite; }
 .mv .route.flow { opacity: 1; stroke: var(--sea); stroke-dasharray: 5 5; animation: march .5s linear infinite; }
 @keyframes march { to { stroke-dashoffset: -20; } }
 .mv .arrowhead { fill: var(--walnut-3); }
 .mv .arrowhead.lit { fill: var(--weld); }
 .mv .arrowhead.cmd { fill: var(--lichen); }
+.mv .arrowhead.off { fill: var(--off-machine); }
 .mv .badge { cursor: pointer; }
 .mv .badge circle { fill: var(--gall-2); stroke: var(--walnut-3); stroke-width: 1.2; }
 .mv .badge text { fill: var(--linen-2); font-size: 9.5px; font-weight: 600; }
@@ -75,8 +82,8 @@
 .mv svg.focusing .badge:not(.near) { opacity: .15; }
 .mv svg.focusing .chip:not(.near) > rect { opacity: .45; }
 .mv svg.focusing .route.near { opacity: 1; stroke: var(--linen-2); stroke-width: 2; }
-.mv .pop { position: absolute; z-index: 5; width: min(380px, 80vw); background: #241b13; color: var(--linen); border: 1px solid var(--walnut-3);
-  border-radius: 8px; padding: 12px 14px 10px; box-shadow: 0 12px 32px rgba(0, 0, 0, .55); font-size: 13.5px; line-height: 1.45; }
+.mv .pop { position: absolute; z-index: 5; width: min(380px, 80vw); background: var(--pop-fill); color: var(--linen); border: 1px solid var(--walnut-3);
+  border-radius: 8px; padding: 12px 14px 10px; box-shadow: 0 12px 32px var(--pop-shadow); font-size: 13.5px; line-height: 1.45; }
 .mv .pop h3 { margin: 0 0 6px; font: 600 20px var(--display); }
 .mv .pop .pop-kind { margin: 0; color: var(--linen-3); font-size: 10.5px; letter-spacing: .08em; text-transform: uppercase; }
 .mv .pop .pop-what { margin: 0 0 8px; }
@@ -95,7 +102,8 @@
 .mv .pulse-bad > rect { animation: pulse-bad 1.1s var(--ease); }
 @keyframes pulse { 0% { stroke: var(--gold); stroke-width: 6; } 100% { } }
 @keyframes pulse-bad { 0% { stroke: var(--madder-ink); stroke-width: 7; fill: var(--madder-deep); } 100% { } }
-@media (prefers-reduced-motion: reduce) { .mv .route.cmd, .mv .route.flow { animation: none; } .mv .pulse > rect, .mv .pulse-bad > rect { animation: none; } }
+@media (prefers-reduced-motion: reduce) { .mv .route.cmd, .mv .route.off { stroke: var(--off-machine); opacity: 1; stroke-width: 2.4; stroke-dasharray: 3 4; animation: march 0.8s linear infinite; }
+.mv .route.flow { animation: none; } .mv .pulse > rect, .mv .pulse-bad > rect { animation: none; } }
 .mv .key { margin: 8px 0 0; color: var(--linen-2); }
 .mv .key summary { cursor: pointer; font-weight: 600; }
 .mv .route-key { columns: 2 420px; column-gap: 32px; margin: 8px 0; padding-left: 30px; font-size: 13px; }
@@ -131,6 +139,8 @@
 .mv .outcome.ok { color: var(--green); }
 .mv .outcome.failed { color: var(--madder-ink); }
 .mv .outcome.open { color: var(--weld); }
+.mv .off-machine { margin: 4px 0 0; color: var(--off-machine); }
+.mv .trace.off .size { color: var(--off-machine); }
 .mv .message { white-space: pre-wrap; overflow-wrap: anywhere; background: var(--gall-2); border-left: 3px solid var(--walnut-3); padding: 8px 10px; margin: 8px 0; font-size: 13px; }
 .mv .counters { border-collapse: collapse; font-size: 13px; }
 .mv .counters th { text-align: left; font-weight: 400; color: var(--linen-3); padding: 1px 16px 1px 0; }
