@@ -20,7 +20,7 @@ but none of its code:
   eventually gets one of its declared answering facts. A stalled host is outside
   the model.
 
-Standard library only. The package is about 1100 lines, small enough to copy
+Standard library only. The package is about 1200 lines, small enough to copy
 into a consumer (see [Distribution](#distribution)).
 
 ## The contract
@@ -72,7 +72,7 @@ so every counterexample is a shortest one. `MaxStates: -1` skips the exhaustive
 search, for spaces too big to enumerate; seeded random walks (`Walks`,
 `WalkLength`, `Seed`) then run the per-state checks.
 
-Checks, each reported once with its shortest trace:
+By default each check is reported once, with its shortest trace (see [Allow-lists](#allow-lists) for every violation). The checks:
 
 | Check | Fails when |
 |---|---|
@@ -91,8 +91,40 @@ the explored graph; if the search stopped early (`rep.Complete == false`), they
 cover only that part.
 
 A `Violation` prints as a readable trace (`v.String()`) and marshals to JSON
-(`{check, message, trace: {initial, steps: [{event, outputs, state}], loop_from}}`).
-`loop_from` is the index of the first step of a repeatable cycle, or -1.
+(`{check, message, state, trace: {initial, steps: [{event, outputs, state}], loop_from}}`).
+`state` is the `Spec.Key` of the offending state: the state that breaks the
+check, or the state where a livelock or budget cycle starts. `loop_from` is the
+index of the first step of a repeatable cycle, or -1.
+
+### Allow-lists
+
+A model can have known violations that are accepted for now. With the default
+mode, an accepted violation hides any new violation of the same check whose
+trace is no shorter. Set `Options.AllViolations` to report every distinct
+(check, state) pair, each with its shortest trace. The cap is `MaxViolations`
+(default 1000), and `rep.Truncated` is set when the cap is hit. Then compare the
+whole set against the allow-list and fail on anything not listed:
+
+```go
+allowed := []macchina.ViolationKey{
+	{Check: "invariant:walk only on red", State: `{"color":"green","walk":true}`},
+}
+rep := macchina.Explore(spec, macchina.Options{AllViolations: true})
+for _, v := range rep.Unexpected(allowed) {
+	t.Errorf("new violation %+v:\n%s", v.Key(), v)
+}
+if rep.Truncated {
+	t.Fatal("too many violations to compare; raise MaxViolations")
+}
+```
+
+The state is part of the key, so an allow-list entry breaks when the state's
+encoding changes. The default key is the state's JSON encoding. `Spec.Key` also
+deduplicates states during the search, so it must still tell every distinct
+state apart. To match more loosely, filter `rep.Violations` yourself. With `AllViolations`, `livelock` and `budget` cycles are reported
+once per strongly connected component, keyed by the component's shallowest
+state. Budget overruns are reported per state reached after exactly `Budget`
+events. `rep.Violation(check)` still returns the shortest violation of a check.
 
 ## Traces and replay
 
