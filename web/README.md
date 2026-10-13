@@ -46,7 +46,7 @@ drawn there first, so a page that re-renders never stacks document listeners.
   describe: {cards: {id: text}, chips: {id: text}, events: {type: text}},
   runs:     [{id, chip, cause, started, finished, exit, counters, message, verb}],
   links:    [{href, label}],
-  labels:   {key: text}
+  labels:   {…}
 }
 ```
 
