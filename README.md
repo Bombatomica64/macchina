@@ -79,14 +79,23 @@ By default each check is reported once, with its shortest trace (see [Allow-list
 | `invariant:<name>` | an invariant returns an error in a reachable state |
 | `deadlock` | no event is enabled in a state that is neither terminal nor quiescent |
 | `unanswered` | a command is pending but none of its answering events is enabled (disable with `AllowUnanswered`) |
-| `livelock` | the machine can cycle forever without passing a terminal or quiescent state, along a **fair** cycle: one where no requested command stays unanswered throughout (disable with `SkipLiveness`) |
+| `livelock` | the machine can cycle forever without passing a terminal or quiescent state, along a **fair** cycle: one where every requested command is answered, even if the answer requests it again (disable with `SkipLiveness`) |
 | `budget` | with `Budget > 0`: a state reached after `Budget` events is not terminal, or a cycle avoids terminal states |
 | `terminal` | an event changes a terminal state or makes it emit outputs |
 
 The explorer tracks pending commands itself: a command listed in `Answers` is
 pending from the step that outputs it until an answering event arrives. Each
 answering event clears one request of every command it is listed for. Commands
-not listed in `Answers` are fire-and-forget. Liveness and budget checks run on
+not listed in `Answers` are fire-and-forget.
+
+A cycle is unfair, and so cannot be a livelock, only if some command stays
+pending in every state of it and no event in it answers that command. In that
+case the host would have to withhold the answer forever, which the fairness
+assumption rules out. A cycle whose answering event requests the same command
+again is fair: a message whose delivery re-publishes itself is reported as a
+livelock. A command used as a long-lived hold must therefore be answered only
+by the event that really releases it. Use a separate request per round
+otherwise. Liveness and budget checks run on
 the explored graph; if the search stopped early (`rep.Complete == false`), they
 cover only that part.
 

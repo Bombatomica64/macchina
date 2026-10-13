@@ -514,38 +514,86 @@ func (x *explorer[S, E, O]) livelock() {
 }
 
 // fair reports whether a strongly connected component contains a fair
-// cycle: one along which no command stays pending forever, i.e. the host
-// answers every command it is asked for. Such a cycle exists exactly when no
-// command is pending in every state of the component (a tour of the whole
-// component is one).
+// cycle: one along which no command stays pending forever unanswered, i.e.
+// the host answers every command it is asked for. A command is answered on a
+// cycle when some state of it does not have it pending, or when one of its
+// events answers it (a delivery that requests the same command again, a
+// message re-publishing itself, is answered: the cycle is fair and reported).
+// Such a cycle exists exactly when every command pending in all states of the
+// component is answered by an edge inside it (a tour of the component through
+// those edges is one).
 func (x *explorer[S, E, O]) fair(comp []int) bool {
 	stuck := maps.Clone(x.nodes[comp[0]].pend)
 	for _, v := range comp {
 		maps.DeleteFunc(stuck, func(c string, _ int) bool { return x.nodes[v].pend[c] == 0 })
 	}
+	member := members(comp)
+	for _, v := range comp {
+		for _, e := range x.nodes[v].edges {
+			if member[e.to] {
+				maps.DeleteFunc(stuck, func(c string, _ int) bool {
+					return slices.Contains(x.answerOf[x.spec.EventName(e.ev)], c)
+				})
+			}
+		}
+	}
 	return len(stuck) == 0
 }
 
-// fairCycle builds a cycle from entry within comp that visits, for every
-// command pending at entry, a state where it is not pending.
+// fairCycle builds a cycle from entry within comp that, for every command
+// pending at entry, visits a state where it is not pending or takes an edge
+// that answers it.
 func (x *explorer[S, E, O]) fairCycle(entry int, comp []int) []step[E, O] {
 	member := members(comp)
+	met := func(e edge[E, O], c string) bool {
+		return x.nodes[e.to].pend[c] == 0 || slices.Contains(x.answerOf[x.spec.EventName(e.ev)], c)
+	}
+	// seek is a shortest path from `from` whose last edge satisfies target,
+	// within the component (the edge may lead back to a state already seen).
+	seek := func(from int, target func(edge[E, O]) bool) []step[E, O] {
+		prev := map[int]step[E, O]{}
+		queue := []int{from}
+		for len(queue) > 0 {
+			v := queue[0]
+			queue = queue[1:]
+			for _, e := range x.nodes[v].edges {
+				if !member[e.to] {
+					continue
+				}
+				if target(e) {
+					path := []step[E, O]{{v, e}}
+					for w := v; w != from; w = prev[w].from {
+						path = append(path, prev[w])
+					}
+					slices.Reverse(path)
+					return path
+				}
+				if _, seen := prev[e.to]; seen || e.to == from {
+					continue
+				}
+				prev[e.to] = step[E, O]{v, e}
+				queue = append(queue, e.to)
+			}
+		}
+		return nil
+	}
 	var cycle []step[E, O]
 	cur, need := entry, maps.Clone(x.nodes[entry].pend)
 	for len(need) > 0 {
-		seg := x.within(cur, member, func(j int) bool {
+		seg := seek(cur, func(e edge[E, O]) bool {
 			for c := range need {
-				if x.nodes[j].pend[c] == 0 {
+				if met(e, c) {
 					return true
 				}
 			}
 			return false
 		})
 		cycle, cur = append(cycle, seg...), seg[len(seg)-1].to
-		maps.DeleteFunc(need, func(c string, _ int) bool { return x.nodes[cur].pend[c] == 0 })
+		last := seg[len(seg)-1].edge
+		maps.DeleteFunc(need, func(c string, _ int) bool { return met(last, c) })
 	}
 	if cur != entry || len(cycle) == 0 {
-		cycle = append(cycle, x.within(cur, member, func(j int) bool { return j == entry })...)
+		cycle = append(cycle, seek(cur, func(e edge[E, O]) bool { return e.to == entry })...)
 	}
 	return cycle
 }
