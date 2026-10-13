@@ -68,6 +68,13 @@ type Options struct {
 	// AllowUnanswered disables the check that every pending command has an
 	// answering event enabled.
 	AllowUnanswered bool
+	// AllViolations reports every distinct (check, state) violation, each
+	// with its shortest known trace, instead of only the first of each check.
+	// Use it to compare the full set against an allow-list (Report.Unexpected).
+	AllViolations bool
+	// MaxViolations caps the violations kept with AllViolations (default
+	// 1000); Report.Truncated tells when the cap was hit.
+	MaxViolations int
 }
 
 // Names of the built-in checks. Invariant violations use "invariant:<name>".
@@ -118,18 +125,33 @@ func jsonText(v any) string {
 }
 
 // Violation is a failed check with its shortest known counterexample.
+// State is the Spec.Key of the offending state: the state that breaks an
+// invariant, deadlocks, leaves a command unanswered, exceeds the budget or
+// fails to self-loop, or the state where a livelock or budget cycle starts.
 type Violation[S, E, O any] struct {
 	Check   string         `json:"check"`
 	Message string         `json:"message"`
+	State   string         `json:"state"`
 	Trace   Trace[S, E, O] `json:"trace"`
 }
+
+// ViolationKey identifies a violation across runs: its check and the key of
+// its offending state.
+type ViolationKey struct {
+	Check string `json:"check"`
+	State string `json:"state"`
+}
+
+// Key returns v's identity for allow-lists.
+func (v Violation[S, E, O]) Key() ViolationKey { return ViolationKey{v.Check, v.State} }
 
 func (v Violation[S, E, O]) String() string {
 	return fmt.Sprintf("%s: %s (%d events)\n%s", v.Check, v.Message, len(v.Trace.Steps), v.Trace)
 }
 
-// Report is the outcome of Explore. Only the first (shortest) violation of
-// each check is kept.
+// Report is the outcome of Explore. By default only the first (shortest)
+// violation of each check is kept; with Options.AllViolations, one per
+// distinct (check, state), in the order found.
 type Report[S, E, O any] struct {
 	States     int                  `json:"states"`
 	Edges      int                  `json:"edges"`
@@ -137,7 +159,9 @@ type Report[S, E, O any] struct {
 	Complete   bool                 `json:"complete"`
 	WalkSteps  int                  `json:"walk_steps"`
 	Violations []Violation[S, E, O] `json:"violations"`
-	Diagram    *Diagram             `json:"diagram,omitempty"`
+	// Truncated is set when AllViolations hit MaxViolations.
+	Truncated bool     `json:"truncated,omitempty"`
+	Diagram   *Diagram `json:"diagram,omitempty"`
 }
 
 // Err returns nil when no check failed, otherwise every violation as text.
@@ -149,14 +173,29 @@ func (r *Report[S, E, O]) Err() error {
 	return errors.Join(errs...)
 }
 
-// Violation returns the violation of the named check, if any.
+// Violation returns the violation of the named check with the shortest
+// trace, if any.
 func (r *Report[S, E, O]) Violation(check string) (Violation[S, E, O], bool) {
+	best, ok := Violation[S, E, O]{}, false
 	for _, v := range r.Violations {
-		if v.Check == check {
-			return v, true
+		if v.Check == check && (!ok || len(v.Trace.Steps) < len(best.Trace.Steps)) {
+			best, ok = v, true
 		}
 	}
-	return Violation[S, E, O]{}, false
+	return best, ok
+}
+
+// Unexpected returns the violations whose key is not in allowed. Run Explore
+// with AllViolations and fail on any result: a known violation stays
+// accepted, and a new one of the same check is still caught.
+func (r *Report[S, E, O]) Unexpected(allowed []ViolationKey) []Violation[S, E, O] {
+	var out []Violation[S, E, O]
+	for _, v := range r.Violations {
+		if !slices.Contains(allowed, v.Key()) {
+			out = append(out, v)
+		}
+	}
+	return out
 }
 
 type edge[E, O any] struct {
@@ -183,6 +222,7 @@ type explorer[S, E, O any] struct {
 	answerOf map[string][]string
 	rep      *Report[S, E, O]
 	diag     *DiagramBuilder
+	seen     map[ViolationKey]bool
 }
 
 // Explore runs the exhaustive search (breadth-first, so counterexamples are
@@ -195,13 +235,16 @@ func Explore[S, E, O any](spec Spec[S, E, O], opt Options) *Report[S, E, O] {
 	if opt.WalkLength == 0 {
 		opt.WalkLength = 1000
 	}
+	if opt.MaxViolations == 0 {
+		opt.MaxViolations = 1000
+	}
 	if spec.Key == nil {
 		spec.Key = func(s S) string { return string(mustJSON(s)) }
 	}
 	if spec.EventName == nil {
 		spec.EventName = EventName[E]
 	}
-	x := &explorer[S, E, O]{spec: spec, opt: opt, index: map[string]int{}, answerOf: map[string][]string{}, rep: &Report[S, E, O]{}}
+	x := &explorer[S, E, O]{spec: spec, opt: opt, index: map[string]int{}, answerOf: map[string][]string{}, rep: &Report[S, E, O]{}, seen: map[ViolationKey]bool{}}
 	for c, evs := range spec.Answers {
 		for _, e := range evs {
 			x.answerOf[e] = append(x.answerOf[e], c)
@@ -230,10 +273,24 @@ func Explore[S, E, O any](spec Spec[S, E, O], opt Options) *Report[S, E, O] {
 	return x.rep
 }
 
-func (x *explorer[S, E, O]) violate(check, msg string, mk func() Trace[S, E, O]) {
-	if _, dup := x.rep.Violation(check); !dup {
-		x.rep.Violations = append(x.rep.Violations, Violation[S, E, O]{check, msg, mk()})
+// violate records a violation of check in state s, unless it is already
+// known: by check alone, or by (check, state) with AllViolations. Callers
+// find violations in order of trace length, so the first kept is shortest.
+func (x *explorer[S, E, O]) violate(check, msg string, s S, mk func() Trace[S, E, O]) {
+	key := ViolationKey{check, x.spec.Key(s)}
+	if x.opt.AllViolations {
+		if x.seen[key] {
+			return
+		}
+		if len(x.rep.Violations) >= x.opt.MaxViolations {
+			x.rep.Truncated = true
+			return
+		}
+	} else if x.seen[ViolationKey{Check: check}] {
+		return
 	}
+	x.seen[key], x.seen[ViolationKey{Check: check}] = true, true
+	x.rep.Violations = append(x.rep.Violations, Violation[S, E, O]{check, msg, key.State, mk()})
 }
 
 func (x *explorer[S, E, O]) classify(o O) (Kind, string) {
@@ -293,7 +350,7 @@ func (x *explorer[S, E, O]) observe(s S, e E, s2 S) {
 func (x *explorer[S, E, O]) checkState(s S, mk func() Trace[S, E, O]) {
 	for _, inv := range x.spec.Invariants {
 		if err := inv.Check(s); err != nil {
-			x.violate("invariant:"+inv.Name, err.Error(), mk)
+			x.violate("invariant:"+inv.Name, err.Error(), s, mk)
 		}
 	}
 }
@@ -301,7 +358,7 @@ func (x *explorer[S, E, O]) checkState(s S, mk func() Trace[S, E, O]) {
 // checkEnabled checks a state about to be expanded with its enabled events.
 func (x *explorer[S, E, O]) checkEnabled(s S, pend map[string]int, evs []E, mk func() Trace[S, E, O]) {
 	if len(evs) == 0 && !x.goal(s) {
-		x.violate(CheckDeadlock, "no event is enabled in a state that is neither terminal nor quiescent", mk)
+		x.violate(CheckDeadlock, "no event is enabled in a state that is neither terminal nor quiescent", s, mk)
 	}
 	if x.opt.AllowUnanswered || x.terminal(s) {
 		return
@@ -310,16 +367,20 @@ func (x *explorer[S, E, O]) checkEnabled(s S, pend map[string]int, evs []E, mk f
 	for _, e := range evs {
 		enabled[x.spec.EventName(e)] = true
 	}
+	var msgs []string
 	for _, c := range slices.Sorted(maps.Keys(pend)) {
 		if !slices.ContainsFunc(x.spec.Answers[c], func(n string) bool { return enabled[n] }) {
-			x.violate(CheckUnanswered, fmt.Sprintf("command %q is pending but none of its answers %v is enabled", c, x.spec.Answers[c]), mk)
+			msgs = append(msgs, fmt.Sprintf("command %q is pending but none of its answers %v is enabled", c, x.spec.Answers[c]))
 		}
+	}
+	if len(msgs) > 0 {
+		x.violate(CheckUnanswered, strings.Join(msgs, "; "), s, mk)
 	}
 }
 
 func (x *explorer[S, E, O]) checkAbsorbing(s S, e E, s2 S, out []O, mk func() Trace[S, E, O]) {
 	if len(out) > 0 || x.spec.Key(s) != x.spec.Key(s2) {
-		x.violate(CheckTerminal, fmt.Sprintf("terminal state does not self-loop on event %q", x.spec.EventName(e)), mk)
+		x.violate(CheckTerminal, fmt.Sprintf("terminal state does not self-loop on event %q", x.spec.EventName(e)), s, mk)
 	}
 }
 
@@ -440,37 +501,35 @@ func (x *explorer[S, E, O]) within(from int, member map[int]bool, target func(in
 	return nil
 }
 
-// livelock looks for a fair cycle that avoids terminal and quiescent states.
-// A cycle is fair when no command stays pending in all of its states, i.e.
-// the host answers every command it requests. In a strongly connected
-// component such a cycle exists exactly when no command is pending in every
-// state of the component.
+// livelock looks for fair cycles that avoid terminal and quiescent states,
+// one per strongly connected component, shallowest first.
 func (x *explorer[S, E, O]) livelock() {
 	comps := sccs(len(x.nodes), x.succ, func(i int) bool { return x.nodes[i].expanded && !x.nodes[i].goal })
-	best, entry := []int(nil), -1
-	for _, comp := range comps {
-		if !x.cyclic(comp) {
-			continue
-		}
-		stuck := maps.Clone(x.nodes[comp[0]].pend)
-		for _, v := range comp {
-			maps.DeleteFunc(stuck, func(c string, _ int) bool { return x.nodes[v].pend[c] == 0 })
-		}
-		if len(stuck) > 0 {
-			continue
-		}
-		e := slices.MinFunc(comp, func(a, b int) int { return x.nodes[a].depth - x.nodes[b].depth })
-		if entry < 0 || x.nodes[e].depth < x.nodes[entry].depth {
-			best, entry = comp, e
+	for _, c := range x.byDepth(comps) {
+		if x.fair(c.comp) {
+			x.violate(CheckLivelock, "the machine can cycle forever without reaching a terminal or quiescent state, even though every requested command is answered",
+				x.nodes[c.entry].s, func() Trace[S, E, O] { return x.loopTrace(c.entry, x.fairCycle(c.entry, c.comp)) })
 		}
 	}
-	if entry < 0 {
-		return
+}
+
+// fair reports whether a strongly connected component contains a fair
+// cycle: one along which no command stays pending forever, i.e. the host
+// answers every command it is asked for. Such a cycle exists exactly when no
+// command is pending in every state of the component (a tour of the whole
+// component is one).
+func (x *explorer[S, E, O]) fair(comp []int) bool {
+	stuck := maps.Clone(x.nodes[comp[0]].pend)
+	for _, v := range comp {
+		maps.DeleteFunc(stuck, func(c string, _ int) bool { return x.nodes[v].pend[c] == 0 })
 	}
-	member := map[int]bool{}
-	for _, v := range best {
-		member[v] = true
-	}
+	return len(stuck) == 0
+}
+
+// fairCycle builds a cycle from entry within comp that visits, for every
+// command pending at entry, a state where it is not pending.
+func (x *explorer[S, E, O]) fairCycle(entry int, comp []int) []step[E, O] {
+	member := members(comp)
 	var cycle []step[E, O]
 	cur, need := entry, maps.Clone(x.nodes[entry].pend)
 	for len(need) > 0 {
@@ -488,35 +547,58 @@ func (x *explorer[S, E, O]) livelock() {
 	if cur != entry || len(cycle) == 0 {
 		cycle = append(cycle, x.within(cur, member, func(j int) bool { return j == entry })...)
 	}
+	return cycle
+}
+
+type entered struct {
+	comp  []int
+	entry int // the component's shallowest state
+}
+
+// byDepth returns the cyclic components ordered by the depth of their
+// shallowest state, so the first reported has the shortest prefix.
+func (x *explorer[S, E, O]) byDepth(comps [][]int) []entered {
+	var out []entered
+	for _, comp := range comps {
+		if x.cyclic(comp) {
+			out = append(out, entered{comp, slices.MinFunc(comp, func(a, b int) int { return x.nodes[a].depth - x.nodes[b].depth })})
+		}
+	}
+	slices.SortStableFunc(out, func(a, b entered) int { return x.nodes[a.entry].depth - x.nodes[b.entry].depth })
+	return out
+}
+
+func members(comp []int) map[int]bool {
+	m := map[int]bool{}
+	for _, v := range comp {
+		m[v] = true
+	}
+	return m
+}
+
+// loopTrace renders the shortest path to entry followed by a cycle back to it.
+func (x *explorer[S, E, O]) loopTrace(entry int, cycle []step[E, O]) Trace[S, E, O] {
 	prefix := x.chain(entry)
 	loopFrom := len(prefix)
 	if prefix[0].to < 0 {
 		loopFrom = 0
 	}
-	x.violate(CheckLivelock, "the machine can cycle forever without reaching a terminal or quiescent state, even though every requested command is answered",
-		func() Trace[S, E, O] { return x.trace(append(prefix, cycle...), loopFrom) })
+	return x.trace(append(prefix, cycle...), loopFrom)
 }
 
-// budget checks that no path of Budget events or more ends in a non-terminal state.
+// budget checks that no path of Budget events or more ends in a non-terminal
+// state: first for cycles of non-terminal states, then, when there are none,
+// for paths longer than the budget.
 func (x *explorer[S, E, O]) budget() {
-	msgCycle := fmt.Sprintf("a cycle of non-terminal states makes the number of events unbounded (budget %d)", x.opt.Budget)
 	comps := sccs(len(x.nodes), x.succ, func(i int) bool { return !x.nodes[i].terminal })
-	for _, comp := range comps {
-		if x.cyclic(comp) {
-			e := slices.MinFunc(comp, func(a, b int) int { return x.nodes[a].depth - x.nodes[b].depth })
-			member := map[int]bool{}
-			for _, v := range comp {
-				member[v] = true
-			}
-			prefix := x.chain(e)
-			loopFrom := len(prefix)
-			if prefix[0].to < 0 {
-				loopFrom = 0
-			}
-			cycle := x.within(e, member, func(j int) bool { return j == e })
-			x.violate(CheckBudget, msgCycle, func() Trace[S, E, O] { return x.trace(append(prefix, cycle...), loopFrom) })
-			return
+	if cyclic := x.byDepth(comps); len(cyclic) > 0 {
+		for _, c := range cyclic {
+			x.violate(CheckBudget, fmt.Sprintf("a cycle of non-terminal states makes the number of events unbounded (budget %d)", x.opt.Budget),
+				x.nodes[c.entry].s, func() Trace[S, E, O] {
+					return x.loopTrace(c.entry, x.within(c.entry, members(c.comp), func(j int) bool { return j == c.entry }))
+				})
 		}
+		return
 	}
 	// Acyclic: longest paths in topological order (Tarjan emits sinks first).
 	longest := make([]int, len(x.nodes))
@@ -532,22 +614,21 @@ func (x *explorer[S, E, O]) budget() {
 			}
 		}
 	}
-	worst := -1
+	// Every longer path crosses a state exactly Budget events deep.
 	for i, n := range x.nodes {
-		if !n.terminal && longest[i] >= x.opt.Budget && (worst < 0 || longest[i] < longest[worst]) {
-			worst = i
+		if n.terminal || longest[i] != x.opt.Budget {
+			continue
 		}
+		x.violate(CheckBudget, fmt.Sprintf("%d events delivered without reaching a terminal state (budget %d)", x.opt.Budget, x.opt.Budget),
+			n.s, func() Trace[S, E, O] {
+				var path []step[E, O]
+				for v := i; via[v].from >= 0; v = via[v].from {
+					path = append(path, via[v])
+				}
+				slices.Reverse(path)
+				return x.trace(path, -1)
+			})
 	}
-	if worst < 0 {
-		return
-	}
-	var path []step[E, O]
-	for v := worst; via[v].from >= 0; v = via[v].from {
-		path = append(path, via[v])
-	}
-	slices.Reverse(path)
-	x.violate(CheckBudget, fmt.Sprintf("%d events delivered without reaching a terminal state (budget %d)", len(path), x.opt.Budget),
-		func() Trace[S, E, O] { return x.trace(path, -1) })
 }
 
 func (x *explorer[S, E, O]) walks() {
@@ -579,7 +660,7 @@ func (x *explorer[S, E, O]) walks() {
 			}
 			x.checkState(s2, mk)
 			if x.opt.Budget > 0 && len(t.Steps) >= x.opt.Budget && !x.terminal(s2) {
-				x.violate(CheckBudget, fmt.Sprintf("%d events delivered without reaching a terminal state (budget %d)", len(t.Steps), x.opt.Budget), mk)
+				x.violate(CheckBudget, fmt.Sprintf("%d events delivered without reaching a terminal state (budget %d)", len(t.Steps), x.opt.Budget), s2, mk)
 				break
 			}
 			s = s2

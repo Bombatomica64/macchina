@@ -198,3 +198,61 @@ func TestCross(t *testing.T) {
 		t.Fatal(got)
 	}
 }
+
+func TestAllViolationsReportsEachState(t *testing.T) {
+	const check = "invariant:walk only on red"
+	if n := len(macchina.Explore(trafficSpec(true), macchina.Options{}).Violations); n != 1 {
+		t.Fatalf("default mode keeps one violation per check, got %d", n)
+	}
+	rep := macchina.Explore(trafficSpec(true), macchina.Options{AllViolations: true})
+	if len(rep.Violations) != 2 || rep.Truncated {
+		t.Fatalf("want the walk signal on during green and during yellow, got:\n%v", rep.Err())
+	}
+	for i, want := range [][]string{{"next", "button"}, {"next", "next", "button"}} {
+		if v := rep.Violations[i]; v.Check != check || !slices.Equal(events(v.Trace), want) {
+			t.Fatalf("violation %d: %s %v, want shortest trace %v", i, v.Check, events(v.Trace), want)
+		}
+	}
+	if rep.Violations[0].State != `{"color":"green","walk":true}` {
+		t.Fatalf("state key %s", rep.Violations[0].State)
+	}
+	if v, _ := rep.Violation(check); len(v.Trace.Steps) != 2 {
+		t.Fatal("Violation(check) must return the shortest")
+	}
+	if one := macchina.Explore(trafficSpec(true), macchina.Options{AllViolations: true, MaxViolations: 1}); len(one.Violations) != 1 || !one.Truncated {
+		t.Fatalf("MaxViolations: got %d, truncated=%v", len(one.Violations), one.Truncated)
+	}
+}
+
+// The allow-list pattern: a known violation is accepted, a new violation of
+// the same check is still caught even though its trace is longer.
+func TestAllowList(t *testing.T) {
+	allowed := []macchina.ViolationKey{{Check: "invariant:walk only on red", State: `{"color":"green","walk":true}`}}
+	rep := macchina.Explore(trafficSpec(true), macchina.Options{AllViolations: true})
+	got := rep.Unexpected(allowed)
+	if len(got) != 1 || got[0].State != `{"color":"yellow","walk":true}` {
+		t.Fatalf("want only the yellow violation unexpected, got %+v", got)
+	}
+	allowed = append(allowed, got[0].Key())
+	if got := rep.Unexpected(allowed); len(got) != 0 {
+		t.Fatalf("everything is allowed now, got %+v", got)
+	}
+}
+
+func TestAllViolationsBudgetCycles(t *testing.T) {
+	rep := macchina.Explore(retrySpec(true), macchina.Options{Budget: eventBudget, AllViolations: true})
+	var n int
+	for _, v := range rep.Violations {
+		if v.Check == macchina.CheckBudget {
+			n++
+			if v.Trace.LoopFrom < 0 {
+				t.Fatalf("budget cycles must come with a loop:\n%s", v)
+			}
+		}
+	}
+	// Stray timers are free while idle and while requesting at each attempt.
+	if n < 2 {
+		t.Fatalf("want every timer cycle, got %d:\n%v", n, rep.Err())
+	}
+	t.Logf("%d budget cycles", n)
+}
