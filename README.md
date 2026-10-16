@@ -198,6 +198,16 @@ The tests check the kit on three small machines (`examples_test.go`):
   events fails the `budget` check with a timer cycle. That cycle keeps `Fetch`
   pending, so it is unfair and is not reported as a livelock.
 
+## kvasir: systems of consumers, the whole, and stages
+
+The `kvasir` package builds on the kit for a system of event consumers: a consumer's reducer driven in production
+(`Handle`) and checked run by run (`Consumer.Check`); a lifecycle model across events (`System`: members, the bus with
+redelivery, MaxDeliver and dead, one crash, the outside); `CheckWhole` for systems of hundreds of millions of states
+(128-bit fingerprints, all cores, ~50–80 bytes a state); and `CheckStage`, the compositional proof that explores a
+system stage by stage along its events (`kvasir/example_test.go` shows all four on two consumers).
+
+How to apply it to a codebase, in order, with what "done" means and when to stop: [GUIDE.md](GUIDE.md).
+
 ## Distribution
 
 Consumers such as `example.local` build in Docker and CI with public modules
@@ -209,7 +219,8 @@ scripts/vendor-into.sh /path/to/consumer            # -> internal/macchina/
 scripts/vendor-into.sh /path/to/consumer pkg/fsm    # another directory
 ```
 
-The script copies the non-test `.go` files. Each file gets a
+The script copies the non-test `.go` files, and `kvasir` next to the copy (`internal/kvasir`, its import of
+macchina rewritten). Each file gets a
 `// Code generated … at commit <sha>. DO NOT EDIT.` header, and the script writes
 `MACCHINA_COMMIT`. Import the package as `<consumer-module>/internal/macchina`.
 To update, re-run the script and commit the result. Change the kit here, not in

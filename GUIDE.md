@@ -1,0 +1,149 @@
+# Proving an event-driven system: the guide
+
+For an agent (or a person) asked to turn a system of consumers, queues and workers into a proven state machine with
+`macchina` and `kvasir`, as the reference system did. Read it whole before starting; it says what to do, in what order, what
+"done" means, and when to stop and ask.
+
+The idea comes from @ohdearlordylord ([Hapsland](https://github.com/dearlordylord/hapsland)): instead of
+specifications that drift from the code, the system is a state machine, a reducer read off the code. the reference system took it
+two steps further: the reducer **is** the code that runs in production, and it is **proven**, layer by layer, up to
+what the system is for.
+
+The worked example is `a production event system` (`rebuild/kvasir.md`, `rebuild/intent.md`, `rebuild/whole-cycle.md`,
+and `rebuild/kvasir-explained.html` for people). Its paths are cited below as examples.
+
+## The method in four layers
+
+1. **Each consumer is a pure reducer** (`macchina`, `kvasir.Consumer`): `state + input → state + commands`. The handler
+   loads the state, then `kvasir.Handle` drives the run: it feeds the delivery to the reducer, executes the commands it
+   answers with (a read, a write, a publish) in order, and feeds each result back as a fact. The reducer decides; the
+   I/O stays in the handler. **The reducer runs in production**, so what is proven is what runs.
+   `Consumer.Check` explores every run from every state the load may return, with every answer each command may get
+   (an error always among them): every run ends within its budget, nothing deadlocks, the invariants hold in every
+   state, the end conditions hold at the end of each run.
+2. **Each component that keeps state between runs gets a lifecycle model** (`kvasir.System`): its members (the real
+   reducers, each with a hand-written `load`, what its handler reads from the world, and `effect`, how each command
+   may change the world), a small world standing for the database, the bus (any queued event may come next, a failed
+   run NAKs, the MaxDeliver-th failure goes to dead, a wait NAKs without counting, one crash anywhere cuts every run),
+   and the outside's events (`Env`, with a budget so the exploration ends). Checked: invariants in every state,
+   `Settled` conditions at rest, and that every state can still come to rest (no loop for ever). **The loads and
+   effects are the one place the proof is about a copy of the code**: keep them small and write them by reading the
+   handlers.
+3. **The graph**: every event type published is taken by someone or is a declared end; every loop of the graph has a
+   lifecycle model proving it ends.
+4. **The intents**, what the system is for, end to end: a catalogue (`intent.md`) where each intent has the condition
+   that checks it, or is a declared gap, and a test that fails when catalogue and conditions disagree. They are checked
+   at rest in **one world** composed of the lifecycle models (`kvasir.Lift` puts each model on its part; one bus, one
+   clock, one crash), **with the outside working** (`System.Reliable`: databases and APIs answer; pods are yours, so
+   the crash stays). Where a model had an imagined outside for a neighbour, the neighbour's real publish now does it:
+   a *seam*, the contract between the two, written once (in the reference system, `carriedWhole`).
+
+### When the whole world is too big: stages
+
+Independent components multiply. When a world doesn't finish (`kvasir.CheckWhole` stops at `MaxStates` or `MaxHeap`,
+`WholeReport.Deepest` shows where it keeps growing), cut it into **stages** along the events and explore each with
+`kvasir.CheckStage` (`kvasir/compose.go`; the example is `kvasir/example_test.go`, the real one the reference system's
+`cmd/app/compose_test.go`):
+
+- order the stages so events flow forward (in the reference system: feed path → stream → Syn → Hermod);
+- the first stage has the outside, the clock and the crash (`IdleCrash: true`); a later one has its own outside plus,
+  as `Env`, the interface of the stage before (`Input: true`), and `Crashes: -1`;
+- `Stage.Shows` says which published events a later stage takes (the label), with any part of this stage's world the
+  later stage's seam needs (the reference system: what Hermod owes Google after an event, which only Syn's part knows);
+- `Stage.Obs` is the stage's part of the world at rest; the last stage checks every intent on its world with the
+  earlier parts taken from the interface's sinks;
+- `Stage.Ignores`: every event another stage published that this one never hears from the stage before must change
+  nothing here, checked in every state. Run the earlier stages again with the later stages' events; the last stage
+  checks its own in its single pass.
+
+It is the whole exploration, not an approximation, when those checks pass and a stage's part of the world changes only
+by its own members, its outside and the labels. **Validate it once** with planted mistakes (mutation testing): put
+errors in the seams on purpose and require the whole and the stages to break the same conditions on the worlds the
+whole can finish (the reference system: `TestTheStagesFindWhatTheWholeFinds`, 18 of 18). The stages' size bound
+(`Interface.Whole`) is an upper bound and can be very loose: don't size a run with it.
+
+Components that read one another's rows directly (not through events) don't cut this way: the read would have to
+become a label too.
+
+## The steps, in order
+
+1. **The runtime**: vendor `macchina` and `kvasir` (`scripts/vendor-into.sh`), write the host that runs a reducer in
+   production, and put the simplest component on it. *Done when*: it runs in production from its reducer and its
+   `Consumer.Check` passes in CI.
+2. **Every component on the machine**, a group per PR. *Done when*: the list of components off the machine is empty
+   and a test keeps it empty.
+3. **CI runs the machine**: the e2e tests record every run `Handle` drives (`kvasir.Observe`) and fail on an edge of
+   the map never run, a command's answer never explored, or an impure reducer (`kvasir.Impure`). *Done when*: an
+   edge without an e2e turns CI red.
+4. **Lifecycle models** for every component with state between runs. *Done when*: each has its `System` passing, with
+   `Bugs` empty or each entry in an issue.
+5. **The graph**: no unproven loop. *Done when*: a new loop without a proof fails a test.
+6. **The intents and the whole world**: `intent.md` and its test; the whole world, run by hand, with a report
+   (states, time, memory, what it found); stages for the worlds too big. *Done when*: every world is explored
+   completely (whole or by stages), or the report says why not, and the intents hold, or each violation is a bug with
+   its issue.
+7. **Keep it true**: the repository's agent instructions say that a handler reading or writing something new changes
+   its model in the same PR, a new stateful component gets a model, a new intent goes in the catalogue, and a change
+   to a model or a seam means running the whole world; a scheduled job runs the whole world weekly and opens an issue
+   on a violation.
+8. **Three times**: after the merge, the whole suite green three times on the last commit of `main`.
+
+## Rules, so the proof doesn't cheat
+
+- A known bug goes in a `Bugs` map (condition → what's wrong): the check reports it with its counterexample every
+  time, and **fails when it no longer shows** until the entry is removed. At the end, every `Bugs` map is empty.
+- Every bug found gets its **own** issue and PR, with the counterexample, the consequence and an e2e that reproduces
+  it, never inside the proof's stack. Read the production code the counterexample crosses before calling it a bug:
+  two of the reference system's violations were the composition's own mistakes (a seam counting a redelivered event twice; an id
+  read in the wrong model's form).
+- An exploration is complete or says so (states, where it stopped, why). Never a cap that hides incompleteness.
+- Loads, effects and reducers are pure: no clock, no globals, no mutated inputs.
+- Seams dedup a republished event by its id, as the code does, or they find false bugs.
+- A model's panic is a violation with its path, not the end of the exploration: it is often an interleaving the
+  component's own model never saw (that is how the reference system found a Hermod race).
+- A world whose depth grows with its states is infinite, not big: something grows without end (in the reference system, an id
+  gaining a suffix every round). No memory finishes it; find the loop (`WholeReport.Deepest`).
+
+## Performance (the explorations run many times: they must be fast)
+
+In the order it mattered in the reference system:
+
+- **Each world only with the models it is about**: an idle component in the same world multiplies the states for
+  nothing (773,593 → past 5 million with two idle ones).
+- **A compact fingerprint, not JSON** (kvasir's binary encoder; 64% of the time had been `json.Marshal`).
+- **All cores** (`Whole.Workers`), and memory per state: about 50–80 bytes with `CheckWhole`.
+- **Stages** before more memory: four times the memory gave four times the states and no end; stages turned 41
+  million states into 1.9 million, and finished a world that 48 GiB couldn't.
+- Profile before optimising; keep `MaxStates`/`MaxHeap` on every exploration and a variable to pick the worlds; big
+  explorations run by hand (or on a cluster), small ones in CI; respect the machine's RAM.
+
+## What it does not prove (write it in the final report)
+
+- That a command does the right thing (a rule, a parse, a query): tests.
+- The hand-written loads, effects and seams are copies of the code.
+- Beyond the budgets: one crash, MaxDeliver, a tick of each kind, small worlds.
+- The outside beyond the stated assumptions.
+- An intent nobody wrote: the catalogue exists for that, and its gaps are named. Check what a condition really
+  checks: the reference system's planted mistakes showed one checking "nothing pending" where "the right thing arrived" was
+  meant.
+
+## When to stop
+
+Done, and the work stops, when **all** of these are true, each verified, not inferred:
+
+1. No component off the machine; a test keeps it so.
+2. CI runs every edge of the map at least once; an edge never run, an answer never explored or an impure reducer
+   fails CI.
+3. Every component with state between runs has its lifecycle model; every loop of the graph is proven to end.
+4. Every `Bugs` map is empty, or every entry left has its open issue or PR with counterexample and e2e.
+5. Every intent has its condition or is a declared gap with the reason; the catalogue test passes.
+6. Every world is explored completely, whole or by stages, within the RAM allowed, or the report says how many states,
+   where it stopped and why it can't go further without changing the method.
+7. Everything is on `main`, and the whole suite passed three times on the last commit.
+8. A final report: the bugs found and their PRs, the intents and gaps, the states per world, and what it doesn't
+   prove.
+
+**Stop and ask** (the person who assigned the work) when: a step would change production behaviour beyond fixing a bug
+found; an exploration doesn't fit the RAM even with a smaller world and stages; an intent isn't clear from the
+documentation (what the system must do is not the agent's call); an authorisation is needed (writes to external
+systems, secrets).

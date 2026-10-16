@@ -1,0 +1,455 @@
+package kvasir
+
+import (
+	"bytes"
+	"encoding/binary"
+	"fmt"
+	"hash/maphash"
+	"slices"
+	"sort"
+	"strings"
+	"sync"
+)
+
+// A compositional proof of a System too large to explore at once (GUIDE.md, "Stages"):
+// the system cut into stages along its events, each stage explored on its own, the stage after it fed only what it
+// showed. A stage is a System of some of the members over the same world type: the first with the outside's events,
+// the shared clock among them, and the crash; each later one with its own outside, and, as its outside too, the steps
+// of the stage before it that the stages after it can see (its Interface: Env's events with Input).
+//
+// What a stage shows is a step's label: the crash, if the step is one; the shared clock's event, if it is one (each
+// stage does to its own part of the world what that event does); the events it published that a later stage takes or
+// hears (Shows). Every other step is internal. The Interface is the language of those labels, over every path the
+// stage can take, as a minimal deterministic automaton: so a later stage sees every sequence of labels the stage
+// before it can produce, in every interleaving with its own steps, and no other. A state of the automaton where the
+// stage before can be at rest, nothing queued, nothing running and its outside done, has an end step (Edge.Label -1)
+// into a sink that holds what that stage leaves (Obs): the last stage checks the whole cycle's conditions at rest on
+// its own world with every earlier stage's part taken from the sink.
+//
+// This is the whole system's exploration, without its product, when:
+//   - the stages are acyclic: an event a stage publishes reaches a member of an earlier stage, or its Carried, only to
+//     do nothing (each stage checks every event another stage published, and it never itself, in every one of its
+//     states: Stage.Ignores);
+//   - a later stage's part of the world changes only by its own members, its own outside, and the events and clock the
+//     labels carry;
+//   - the crash is one for all: the first stage's crash may come while it is idle (IdleCrash), and a later stage
+//     crashes only on that label (Crashes negative).
+//
+// "Comes to rest" is checked per stage without the stage before's events (Input): once they stop, the stage reaches
+// rest on its own; the stage before always stops (its own check), so every state of the whole can reach rest.
+
+// Stage is a stage of a compositional proof.
+type Stage[W any] struct {
+	Sys *System[W]
+	// Shared says an event of the outside is the shared clock's, carried to later stages as a label.
+	Shared func(Msg) bool
+	// Shows says a published event is seen by a later stage, as the label carries it: before is the world just before
+	// it was carried. nil: the last stage.
+	Shows func(before W, m Msg) (Msg, bool)
+	// Obs is the stage's part of a world at rest, what the last stage reads of it. nil: the last stage.
+	Obs func(W) W
+	// Ignores are the events other stages published and this one never does: each must change nothing here, in every
+	// state (Carried leaves the world as it is, a member that takes it ends its run at once, doing nothing).
+	Ignores []Msg
+	// Weight is how many states of the stages before a state of this one stands for (nil: one): with the stage
+	// before's Interface.Weight of its place in it, the stages so far bound how many states the whole would have,
+	// explored at once (StageReport's Whole).
+	Weight func(SysState[W]) float64
+}
+
+// Label is what a step of a stage shows the stages after it.
+type Label struct {
+	Crash bool   `json:"crash,omitempty"`
+	Env   string `json:"env,omitempty"` // the shared clock's event, by its type
+	Msgs  []Msg  `json:"msgs,omitempty"`
+}
+
+// Edge is a step of an Interface: a label's (by its index in Labels), or with Label -1 the stage coming to rest.
+type Edge struct {
+	Label, To int
+}
+
+// Interface is what a stage shows the stages after it: a minimal deterministic automaton over its labels.
+type Interface[W any] struct {
+	Start  int
+	Next   [][]Edge // by state
+	End    []int    // by state, the index in Obs of a sink's world at rest, else -1
+	Labels []Label  // by index, the first unused (the internal step)
+	Obs    []W
+	// Published are the events the stage published, each once.
+	Published []Msg
+	// Raw is the automaton's states before it was made minimal.
+	Raw int
+	// Weight is, by state, the states of the stages so far (each with its Weight) that may stand at it: for every
+	// path of labels into it, every state the stage may be in after that path.
+	Weight []float64
+	// Whole is the sum of the stage's states' Weight: at most the states of the stages so far explored at once (each
+	// of those is a state of every stage, agreeing on the labels between them; the sum also counts combinations that
+	// agree on an automaton state but not on the path into it, so it may count more).
+	Whole float64
+}
+
+// CheckStage explores a stage: CheckWhole's checks, and its Interface (when it has Obs).
+func CheckStage[W any](o Whole, s Stage[W]) (WholeReport, *Interface[W], error) {
+	st := &stage[W]{Stage: s, labels: map[string]int{"": 0}, labelList: []Label{{}}, obs: map[string]int{},
+		published: map[string]Msg{}}
+	return explore(o, s.Sys, st)
+}
+
+type stage[W any] struct {
+	Stage[W]
+	weights   []float64 // by node, when Weight is set
+	whole     float64
+	mu        sync.Mutex
+	labels    map[string]int
+	labelList []Label
+	obs       map[string]int
+	obsList   []W
+	published map[string]Msg
+}
+
+// visit checks a new state of the stage: the events it must ignore, and, at rest, what it leaves.
+func (st *stage[W]) visit(s SysState[W], id uint32, ends *[]byte, report func(name, why string, id uint32)) {
+	wt := 1.0
+	if st.Weight != nil {
+		wt = st.Weight(s)
+	}
+	st.mu.Lock()
+	st.whole += wt
+	if st.Obs != nil {
+		for int(id) >= len(st.weights) {
+			st.weights = append(st.weights, make([]float64, max(len(st.weights), 1024))...)
+		}
+		st.weights[id] = wt
+	}
+	st.mu.Unlock()
+	for _, m := range st.Ignores {
+		if err := st.Sys.ignores(s.World, m); err != nil {
+			report("ignores "+m.Type+" "+m.ID, err.Error(), id)
+		}
+	}
+	if st.Obs == nil || !s.Settled() || st.Sys.Env != nil && len(st.Sys.Env(s.World)) > 0 {
+		return
+	}
+	key := string(appendState(nil, st.Obs(s.World)))
+	st.mu.Lock()
+	o, ok := st.obs[key]
+	if !ok {
+		o = len(st.obsList)
+		st.obs[key] = o
+		st.obsList = append(st.obsList, st.Obs(s.World))
+	}
+	st.mu.Unlock()
+	*ends = binary.AppendUvarint(*ends, uint64(id))
+	*ends = binary.AppendUvarint(*ends, uint64(o))
+}
+
+// edge is the label of the step e (env: the state's outside's events; out: what the step published), twice its index
+// and 1 for an input.
+func (st *stage[W]) edge(e SysEvent, env []EnvEvent[W], out []sent[W]) uint64 {
+	var l Label
+	var input bool
+	var tick *Msg
+	switch e.Kind {
+	case "crash":
+		l.Crash = true
+	case "env":
+		ev := env[e.Index]
+		l.Crash, input = ev.Crash, ev.Input
+		if st.Shared != nil && ev.Msg.Type != "" && st.Shared(ev.Msg) {
+			l.Env, tick = ev.Msg.Type, &env[e.Index].Msg
+		}
+	}
+	for _, p := range out {
+		key := string(appendState(nil, p.msg))
+		st.mu.Lock()
+		if _, ok := st.published[key]; !ok {
+			st.published[key] = p.msg
+		}
+		st.mu.Unlock()
+		if tick != nil && p.msg.Type == tick.Type && p.msg.ID == tick.ID {
+			continue
+		}
+		if st.Shows == nil {
+			continue
+		}
+		if m, ok := st.Shows(p.before, p.msg); ok {
+			l.Msgs = append(l.Msgs, m)
+		}
+	}
+	in := uint64(0)
+	if input {
+		in = 1
+	}
+	if !l.Crash && l.Env == "" && len(l.Msgs) == 0 {
+		return in
+	}
+	key := string(appendState(nil, l))
+	st.mu.Lock()
+	id, ok := st.labels[key]
+	if !ok {
+		id = len(st.labelList)
+		st.labels[key] = id
+		st.labelList = append(st.labelList, l)
+	}
+	st.mu.Unlock()
+	return uint64(id)<<1 | in
+}
+
+// build makes the stage's Interface from its n nodes, their labelled edges and its states at rest.
+func (st *stage[W]) build(n int, nodes *wnodes, eachEdge func(func(from, to uint32, lab uint64)), ends [][]byte) *Interface[W] {
+	iface := &Interface[W]{Labels: st.labelList, Obs: st.obsList, Whole: st.whole}
+	for _, m := range st.published {
+		iface.Published = append(iface.Published, m)
+	}
+	slices.SortFunc(iface.Published, func(a, b Msg) int {
+		return bytes.Compare(appendState(nil, a), appendState(nil, b))
+	})
+	if st.Obs == nil {
+		return iface
+	}
+	st.weights = st.weights[:n]
+	// the edges by node, forward
+	off := make([]uint64, n+1)
+	eachEdge(func(from, _ uint32, _ uint64) { off[from+1]++ })
+	for i := 1; i <= n; i++ {
+		off[i] += off[i-1]
+	}
+	to := make([]uint32, off[n])
+	lab := make([]uint32, off[n])
+	fill := slices.Clone(off[:n])
+	eachEdge(func(from, t uint32, l uint64) {
+		to[fill[from]], lab[fill[from]] = t, uint32(l>>1)
+		fill[from]++
+	})
+	fill = nil
+	end := make([]int32, n)
+	for i := range end {
+		end[i] = -1
+	}
+	for _, e := range ends {
+		for len(e) > 0 {
+			id, k := binary.Uvarint(e)
+			e = e[k:]
+			o, k := binary.Uvarint(e)
+			e = e[k:]
+			end[id] = int32(o)
+		}
+	}
+
+	// the subset construction over the internal steps' closures
+	stamp := make([]uint32, n)
+	var gen uint32
+	closure := func(seeds []uint32) []uint32 {
+		gen++
+		var set, stack []uint32
+		for _, s := range seeds {
+			if stamp[s] != gen {
+				stamp[s] = gen
+				stack = append(stack, s)
+			}
+		}
+		for len(stack) > 0 {
+			v := stack[len(stack)-1]
+			stack = stack[:len(stack)-1]
+			set = append(set, v)
+			for k := off[v]; k < off[v+1]; k++ {
+				if lab[k] == 0 && stamp[to[k]] != gen {
+					stamp[to[k]] = gen
+					stack = append(stack, to[k])
+				}
+			}
+		}
+		slices.Sort(set)
+		return set
+	}
+	seed := maphash.MakeSeed()
+	keyOf := func(set []uint32) [2]uint64 {
+		var h1, h2 maphash.Hash
+		h1.SetSeed(seed)
+		h2.SetSeed(seed)
+		h2.WriteByte(1)
+		var b [4]byte
+		for _, v := range set {
+			binary.LittleEndian.PutUint32(b[:], v)
+			h1.Write(b[:])
+			h2.Write(b[:])
+		}
+		return [2]uint64{h1.Sum64(), h2.Sum64()}
+	}
+	var roots []uint32
+	for i := range n {
+		if nodes.at(uint32(i)).parent == uint32(i) {
+			roots = append(roots, uint32(i))
+		}
+	}
+	index := map[[2]uint64]int{}
+	var next [][]Edge
+	var dend []int
+	var dweight []float64
+	var queue [][]uint32
+	intern := func(set []uint32) int {
+		k := keyOf(set)
+		if id, ok := index[k]; ok {
+			return id
+		}
+		id := len(next)
+		index[k] = id
+		next = append(next, nil)
+		dend = append(dend, -1)
+		var wt float64
+		for _, v := range set {
+			wt += st.weights[v]
+		}
+		dweight = append(dweight, wt)
+		queue = append(queue, set)
+		return id
+	}
+	sinks := map[int]int{}
+	sink := func(o int) int {
+		if id, ok := sinks[o]; ok {
+			return id
+		}
+		id := len(next)
+		sinks[o] = id
+		next = append(next, nil)
+		dend = append(dend, o)
+		dweight = append(dweight, 0)
+		return id
+	}
+	intern(closure(roots))
+	for d := 0; d < len(next); d++ {
+		if dend[d] >= 0 {
+			continue
+		}
+		set := queue[0]
+		queue = queue[1:]
+		moves := map[uint32][]uint32{}
+		obs := map[int]bool{}
+		for _, v := range set {
+			if end[v] >= 0 {
+				obs[int(end[v])] = true
+			}
+			for k := off[v]; k < off[v+1]; k++ {
+				if lab[k] != 0 {
+					moves[lab[k]] = append(moves[lab[k]], to[k])
+				}
+			}
+		}
+		var es []Edge
+		for l, ts := range moves {
+			es = append(es, Edge{Label: int(l), To: intern(closure(ts))})
+		}
+		for o := range obs {
+			es = append(es, Edge{Label: -1, To: sink(o)})
+		}
+		next[d] = es
+	}
+	iface.Raw = len(next)
+	var class []int
+	iface.Start, iface.Next, iface.End, class = minimize(0, next, dend)
+	iface.Weight = make([]float64, len(iface.Next))
+	for raw, c := range class {
+		iface.Weight[c] += dweight[raw]
+	}
+	return iface
+}
+
+// minimize is the minimal automaton of a deterministic one (Moore's refinement: states apart while their ends, or
+// their steps' labels and targets' classes, differ).
+func minimize(start int, next [][]Edge, end []int) (int, [][]Edge, []int, []int) {
+	class := make([]int, len(next))
+	for i := range class {
+		class[i] = end[i] + 1
+	}
+	for count := -1; ; {
+		sigs := map[string]int{}
+		nc := make([]int, len(next))
+		for i, es := range next {
+			var b strings.Builder
+			fmt.Fprintf(&b, "%d", class[i])
+			sorted := slices.Clone(es)
+			sort.Slice(sorted, func(a, c int) bool {
+				if sorted[a].Label != sorted[c].Label {
+					return sorted[a].Label < sorted[c].Label
+				}
+				return class[sorted[a].To] < class[sorted[c].To]
+			})
+			for _, e := range sorted {
+				fmt.Fprintf(&b, ",%d:%d", e.Label, class[e.To])
+			}
+			k := b.String()
+			c, ok := sigs[k]
+			if !ok {
+				c = len(sigs)
+				sigs[k] = c
+			}
+			nc[i] = c
+		}
+		class = nc
+		if len(sigs) == count {
+			break
+		}
+		count = len(sigs)
+	}
+	n := 0
+	for _, c := range class {
+		n = max(n, c+1)
+	}
+	mnext, mend := make([][]Edge, n), make([]int, n)
+	done := make([]bool, n)
+	for i, es := range next {
+		c := class[i]
+		if done[c] {
+			continue
+		}
+		done[c] = true
+		mend[c] = end[i]
+		seen := map[Edge]bool{}
+		for _, e := range es {
+			me := Edge{Label: e.Label, To: class[e.To]}
+			if !seen[me] {
+				seen[me] = true
+				mnext[c] = append(mnext[c], me)
+			}
+		}
+		slices.SortFunc(mnext[c], func(a, b Edge) int {
+			if a.Label != b.Label {
+				return a.Label - b.Label
+			}
+			return a.To - b.To
+		})
+	}
+	return class[start], mnext, mend, class
+}
+
+// ignores says m, another stage's event, changes nothing in w: Carried leaves w as it is, and every member that takes
+// it ends its run at once, publishing nothing and leaving w as it is.
+func (sys *System[W]) ignores(w W, m Msg) error {
+	var out []sent[W]
+	s := SysState[W]{World: w, Queues: map[string][]queued{}, Running: map[string]*running{}, sent: &out}
+	sys.publish(&s, m)
+	for len(s.Queues) > 0 {
+		name := slices.Sorted(func(yield func(string) bool) {
+			for n := range s.Queues {
+				if !yield(n) {
+					return
+				}
+			}
+		})[0]
+		s = sys.move(s, SysEvent{Kind: "deliver", Member: name})
+		if len(s.Running) > 0 {
+			return fmt.Errorf("%s's run of it goes on", name)
+		}
+		if s.Queues == nil {
+			s.Queues, s.Running = map[string][]queued{}, map[string]*running{}
+		}
+	}
+	if len(out) > 1 {
+		return fmt.Errorf("a run of it published %s", out[1].msg.Type)
+	}
+	if !bytes.Equal(appendState(nil, s.World), appendState(nil, w)) {
+		return fmt.Errorf("it changes the world")
+	}
+	return nil
+}

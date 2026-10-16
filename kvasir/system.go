@@ -1,0 +1,563 @@
+package kvasir
+
+import (
+	"cmp"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"slices"
+	"strings"
+
+	"github.com/Bombatomica64/macchina"
+)
+
+// A System is consumers on the machine, the world they share and the bus between them: the layer that proves what
+// happens across events (GUIDE.md, layer 2). A consumer's run is its reducer (Consumer) started from the
+// state its load reads from the world (Member.Load); each command it asks changes the world in one of the ways its
+// Member.Effect allows, as the code's I/O would; a publish puts the event on the bus for every member that takes it.
+//
+// The bus is JetStream's as the consumers see it: each member runs one event at a time; any event in its queue may
+// come next (a NAKed one comes back later, after others); a run that fails NAKs its event, which comes back until its
+// MaxDeliver-th failure sends it to dead (the event DeadType, for the members that take it), and a run that waits
+// (a wait fact: a lock held by another run) NAKs it without counting; a crash (a pod killed,
+// an OOM) cuts every run short and counts as a failure, the world keeping what the cut runs wrote. Ids are not
+// deduplicated: a publish of an id already on the bus lands again (JetStream drops it only within two minutes), so
+// every duplicate the code could see is explored.
+//
+// The outside's events (Dagr's ticks, serve.started) come from Env, which must run out (a budget in the world): the
+// exploration is exhaustive and must end. Checked: the world's invariants in every state; Settled in every state
+// where nothing is queued nor running (the bus has delivered everything it will): what must be true once the cycle
+// is at rest, e.g. no file waiting for an event that nobody will publish. And, in a second exploration with failures
+// finitely many (Faults) and the bus fair (a queued event is delivered, a run takes its next step), that the cycle
+// always comes to rest: no loop (a republish, a retry) that goes round for ever ("livelock", in Bugs if known).
+type System[W any] struct {
+	Name    string
+	Members []Member[W]
+	Initial []W
+	// Env are the events the outside may publish in a world, each with the world after it (its budget spent).
+	Env func(W) []EnvEvent[W]
+	// Invariants hold in every state; Settled in every state with nothing queued nor running.
+	Invariants []macchina.Invariant[W]
+	Settled    []macchina.Invariant[W]
+	// Bugs are the invariants and settled conditions known to fail today, by name, with what is wrong, as
+	// Consumer.Bugs.
+	Bugs map[string]string
+	// MaxDeliver is the deliveries of an event before dead (default 2: one retry is enough to tell a retry from none).
+	MaxDeliver int
+	// Crashes is how many crashes the exploration may put anywhere (default 1; negative, none: a stage after the
+	// first, compose.go, crashes only when the stage before it does).
+	Crashes int
+	// IdleCrash lets a crash come with nothing running too (a stage's, compose.go: the one crash of the whole cycle
+	// may come while this stage is idle and cut the runs of a stage after it).
+	IdleCrash bool
+	// Faults is how many failed commands and publishes the liveness exploration may put anywhere (default 1): the
+	// outside fails finitely often (Postgres, NATS and Google come back), so a loop of failures for ever is not a
+	// livelock. The safety exploration puts them anywhere, without a limit, unless BoundFaults.
+	Faults int
+	// BoundFaults bounds the safety exploration's failures by Faults too: for a system whose members run many
+	// commands each, too large to explore with a failure at every one (in the reference system, Hermod's).
+	BoundFaults bool
+	// Reliable is the outside working (Postgres, NATS, Google answer): no command and no publish fails, except where
+	// the code itself makes it fail (a command with errors only). Crashes stay: the pods are ours. For the intents
+	// (GUIDE.md, intents), what the system must do when nothing outside it breaks.
+	Reliable bool
+
+	live bool // the liveness exploration: Faults counted, the bus's fairness asked
+	// MaxStates bounds the exploration (default 200,000).
+	MaxStates int
+	// Carried records in the world an event the bus carries (a member's publish, a dead event, the outside's), the
+	// moment it is on the bus: what was announced, for the conditions, without a member to hear it (whose runs would
+	// interleave with all the others). nil: nothing recorded.
+	Carried func(W, Msg) W
+}
+
+// DeadType is the event a member's give-up publishes (the bus's give-up).
+const DeadType = "dead"
+
+// EnvEvent is an event the outside publishes, and the world after it. For a stage after the first (compose.go), it
+// may be a step of the stage before it: a crash (Crash, first), then its events (Msg, if it has a type, then More);
+// Input marks it.
+type EnvEvent[W any] struct {
+	Msg   Msg
+	World W
+	More  []Msg
+	Crash bool
+	Input bool
+}
+
+// Msg is an event on the bus: its type, its id and its abstract data (what the member's Load reads of it).
+type Msg struct {
+	Type string `json:"type"`
+	ID   string `json:"id"`
+	Data any    `json:"data,omitempty"`
+}
+
+// Outcome is one way a command may come out: the fact it answers and the world after it. A failed command
+// (Error) may have changed the world too: what it wrote before failing.
+type Outcome[W any] struct {
+	Fact  In
+	World W
+}
+
+// A Member is a consumer of a System: its reducer, typed away.
+type Member[W any] struct {
+	name  string
+	takes []string
+	start func(W, Msg) any
+	step  func(run any, in In) (any, []Out)
+	queue func(run any) []Out
+	ended func(run any) (ended, failed, waited bool)
+	// effect lists a command's outcomes
+	effect func(W, any, Out) []Outcome[W]
+	// end is the world after a run ended (nil: as it is)
+	end func(W, any, Ended) W
+}
+
+// Ended is how a member's run ended, for JoinEnd's end: what its host does then, as the code's deferred calls do (a
+// lock released, the run recorded failed), or what a crash leaves (a session lock dies with its connection, nothing
+// else runs).
+type Ended struct {
+	Failed  bool // a fail or wait fact, or an error
+	Waited  bool // a wait fact
+	Errored bool // an error ended it at once: the host's cleanup runs
+	Crashed bool // a crash cut it short
+}
+
+// Join makes c a member of a system over worlds W: load is the state its handler reads at the start of a run of m,
+// effect the outcomes of each of its commands (publishes aside: the system publishes). A command its effect gives no
+// outcome for stops the exploration, naming it.
+func Join[S, W any](c *Consumer[S], load func(W, Msg) (S, In), effect func(W, S, Out) []Outcome[W]) Member[W] {
+	return Member[W]{
+		name:  c.Name,
+		takes: c.Takes,
+		start: func(w W, m Msg) any {
+			s, in := load(w, m)
+			r, _ := c.step(Run[S]{S: s}, in)
+			return r
+		},
+		step: func(a any, in In) (any, []Out) {
+			r, out := c.step(a.(Run[S]), in)
+			return r, out
+		},
+		queue: func(a any) []Out { return a.(Run[S]).Queue },
+		ended: func(a any) (bool, bool, bool) { r := a.(Run[S]); return r.Ended, r.Failed, r.Waited },
+		effect: func(w W, a any, o Out) []Outcome[W] {
+			return effect(w, a.(Run[S]).S, o)
+		},
+	}
+}
+
+// JoinEnd is Join with end: the world after a run of m ends, as its host leaves it (Ended says how), for a host
+// whose deferred calls change the world (Hermod's: its locks released, the run recorded, the wanted mark taken away).
+func JoinEnd[S, W any](c *Consumer[S], load func(W, Msg) (S, In), effect func(W, S, Out) []Outcome[W],
+	end func(W, S, Ended) W) Member[W] {
+	m := Join(c, load, effect)
+	m.end = func(w W, a any, e Ended) W {
+		r := a.(Run[S])
+		e.Errored = e.Errored || r.Errored
+		return end(w, r.S, e)
+	}
+	return m
+}
+
+// queued is an event in a member's queue, with its failed deliveries.
+type queued struct {
+	Msg   Msg `json:"msg"`
+	Fails int `json:"fails,omitempty"`
+}
+
+// running is a member's run in progress.
+type running struct {
+	Msg queued `json:"msg"`
+	Run any    `json:"run"`
+}
+
+// SysState is a state of a System's exploration.
+type SysState[W any] struct {
+	World   W                   `json:"world"`
+	Queues  map[string][]queued `json:"queues,omitempty"`
+	Running map[string]*running `json:"running,omitempty"`
+	Crashes int                 `json:"crashes,omitempty"`
+	Faults  int                 `json:"faults,omitempty"` // the failures so far, where they are bounded
+	// sent, if set, collects what a step publishes, each with the world before it was carried (compose.go)
+	sent *[]sent[W]
+}
+
+// sent is an event a step published and the world just before it.
+type sent[W any] struct {
+	before W
+	msg    Msg
+}
+
+// SysEvent is a step of the exploration.
+type SysEvent struct {
+	Kind   string `json:"kind"` // env, deliver, answer, crash
+	Member string `json:"member,omitempty"`
+	Index  int    `json:"index"` // env: which event; deliver: which queued event; answer: which outcome
+	Name   string `json:"name,omitempty"`
+}
+
+// EventName names the step for the explorer.
+// EventName names the step for the explorer's fairness: deliver:<member>, answer:<member>, crash:, env:<type>.
+func (e SysEvent) EventName() string {
+	if e.Kind == "env" {
+		return "env:" + e.Name
+	}
+	return e.Kind + ":" + e.Member
+}
+
+func (sys *System[W]) member(name string) *Member[W] {
+	for i := range sys.Members {
+		if sys.Members[i].name == name {
+			return &sys.Members[i]
+		}
+	}
+	return nil
+}
+
+func (s SysState[W]) clone() SysState[W] {
+	q := make(map[string][]queued, len(s.Queues))
+	for k, v := range s.Queues {
+		q[k] = slices.Clone(v)
+	}
+	r := make(map[string]*running, len(s.Running))
+	for k, v := range s.Running {
+		c := *v
+		r[k] = &c
+	}
+	s.Queues, s.Running = q, r
+	return s
+}
+
+// publish puts m in the queue of every member that takes its type.
+func (sys *System[W]) publish(s *SysState[W], m Msg) {
+	if s.sent != nil {
+		*s.sent = append(*s.sent, sent[W]{before: s.World, msg: m})
+	}
+	if sys.Carried != nil {
+		s.World = sys.Carried(s.World, m)
+	}
+	for _, mb := range sys.Members {
+		if slices.Contains(mb.takes, m.Type) {
+			s.Queues[mb.name] = append(s.Queues[mb.name], queued{Msg: m})
+		}
+	}
+}
+
+func (sys *System[W]) maxDeliver() int { return cmp.Or(sys.MaxDeliver, 2) }
+
+// counts says the exploration bounds the failures by Faults: the liveness one, and the safety one with BoundFaults.
+func (sys *System[W]) counts() bool { return sys.live || sys.BoundFaults }
+
+// finish ends a member's run: its event is acked, or NAKed back to the queue (a wait not counted), or sent to dead.
+func (sys *System[W]) finish(s *SysState[W], name string, e Ended) {
+	r := s.Running[name]
+	delete(s.Running, name)
+	if mb := sys.member(name); mb.end != nil {
+		s.World = mb.end(s.World, r.Run, e)
+	}
+	if !e.Failed {
+		return
+	}
+	q := r.Msg
+	if e.Waited && !e.Crashed {
+		s.Queues[name] = append(s.Queues[name], q)
+		return
+	}
+	q.Fails++
+	if q.Fails < sys.maxDeliver() {
+		s.Queues[name] = append(s.Queues[name], q)
+		return
+	}
+	if q.Msg.Type != DeadType {
+		sys.publish(s, Msg{Type: DeadType, ID: "dead:" + name + ":" + q.Msg.ID,
+			Data: map[string]any{"consumer": name, "event": q.Msg}})
+	}
+}
+
+// advance records a run's new state and finishes it when it has ended.
+func (sys *System[W]) advance(s *SysState[W], name string, run any) {
+	mb := sys.member(name)
+	s.Running[name].Run = run
+	if ended, failed, waited := mb.ended(run); ended {
+		sys.finish(s, name, Ended{Failed: failed, Waited: waited})
+	}
+}
+
+func (sys *System[W]) events(s SysState[W]) []SysEvent {
+	var evs []SysEvent
+	if sys.Env != nil {
+		for i, e := range sys.Env(s.World) {
+			evs = append(evs, SysEvent{Kind: "env", Index: i, Name: e.Msg.Type})
+		}
+	}
+	for _, mb := range sys.Members {
+		r := s.Running[mb.name]
+		if r == nil {
+			for i, q := range s.Queues[mb.name] {
+				evs = append(evs, SysEvent{Kind: "deliver", Member: mb.name, Index: i, Name: q.Msg.Type})
+			}
+			continue
+		}
+		cmd := mb.queue(r.Run)[0]
+		faults := !sys.Reliable && (!sys.counts() || s.Faults < cmp.Or(sys.Faults, 1))
+		if t, ok := PublishType(cmd); ok {
+			evs = append(evs, SysEvent{Kind: "answer", Member: mb.name, Index: 0, Name: Published + ":" + t})
+			if faults {
+				evs = append(evs, SysEvent{Kind: "answer", Member: mb.name, Index: 1, Name: Error + ":" + t})
+			}
+			continue
+		}
+		outs := mb.effect(s.World, r.Run, cmd)
+		if len(outs) == 0 {
+			panic(fmt.Sprintf("kvasir: %s: %s's command %s has no outcome in its Effect", sys.Name, mb.name, cmd.Name))
+		}
+		// past Faults an outcome is no error, unless the command can't come out otherwise (forced, not the outside's)
+		onlyErrors := !slices.ContainsFunc(outs, func(o Outcome[W]) bool { return o.Fact.Name != Error })
+		for i, o := range outs {
+			if o.Fact.Name == Error && !faults && !onlyErrors {
+				continue
+			}
+			evs = append(evs, SysEvent{Kind: "answer", Member: mb.name, Index: i, Name: cmd.Name + ":" + o.Fact.Name})
+		}
+	}
+	if s.Crashes < cmp.Or(sys.Crashes, 1) && (len(s.Running) > 0 || sys.IdleCrash) {
+		evs = append(evs, SysEvent{Kind: "crash"})
+	}
+	return evs
+}
+
+// step takes e. In the liveness exploration it also asks for the bus's fairness (Answers): each event put in a
+// member's queue is a request "queue:<member>" that its delivery answers, each step of a run that goes on a request
+// "run:<member>" that its next answer (or a crash) answers; so a loop that leaves an event queued, or a run waiting,
+// for ever is not one the bus could take.
+func (sys *System[W]) step(s SysState[W], e SysEvent) (SysState[W], []Out) {
+	before := s
+	s = sys.move(s, e)
+	if !sys.live {
+		return s, nil
+	}
+	var out []Out
+	for _, mb := range sys.Members {
+		n := len(s.Queues[mb.name]) - len(before.Queues[mb.name])
+		if e.Kind == "deliver" && e.Member == mb.name {
+			n++
+		}
+		for range max(n, 0) {
+			out = append(out, Do("queue:"+mb.name, nil))
+		}
+		if s.Running[mb.name] != nil && (e.Kind == "deliver" || e.Kind == "answer") && e.Member == mb.name {
+			out = append(out, Do("run:"+mb.name, nil))
+		}
+	}
+	return s, out
+}
+
+func (sys *System[W]) move(s SysState[W], e SysEvent) SysState[W] {
+	s = s.clone()
+	switch e.Kind {
+	case "env":
+		ev := sys.Env(s.World)[e.Index]
+		if ev.Crash {
+			sys.crash(&s)
+		}
+		s.World = ev.World
+		if ev.Msg.Type != "" {
+			sys.publish(&s, ev.Msg)
+		}
+		for _, m := range ev.More {
+			sys.publish(&s, m)
+		}
+	case "deliver":
+		q := s.Queues[e.Member][e.Index]
+		s.Queues[e.Member] = slices.Delete(s.Queues[e.Member], e.Index, e.Index+1)
+		if len(s.Queues[e.Member]) == 0 {
+			delete(s.Queues, e.Member)
+		}
+		mb := sys.member(e.Member)
+		run := mb.start(s.World, q.Msg)
+		s.Running[e.Member] = &running{Msg: q}
+		sys.advance(&s, e.Member, run)
+	case "answer":
+		mb := sys.member(e.Member)
+		r := s.Running[e.Member]
+		cmd := mb.queue(r.Run)[0]
+		var fact In
+		if t, ok := PublishType(cmd); ok {
+			if e.Index == 0 {
+				arg, _ := cmd.Payload.(PublishArg)
+				sys.publish(&s, Msg{Type: t, ID: arg.ID, Data: arg.Data})
+				fact = Fact(Published, nil)
+			} else {
+				fact = Fact(Error, "publish failed")
+			}
+		} else {
+			o := mb.effect(s.World, r.Run, cmd)[e.Index]
+			s.World, fact = o.World, o.Fact
+		}
+		if fact.Name == Error && sys.counts() {
+			s.Faults++
+		}
+		run, _ := mb.step(r.Run, fact)
+		sys.advance(&s, e.Member, run)
+	case "crash":
+		s.Crashes++
+		sys.crash(&s)
+	}
+	if len(s.Queues) == 0 {
+		s.Queues = nil
+	}
+	if len(s.Running) == 0 {
+		s.Running = nil
+	}
+	return s
+}
+
+// crash cuts every run short.
+func (sys *System[W]) crash(s *SysState[W]) {
+	for _, name := range slices.Sorted(func(yield func(string) bool) {
+		for n := range s.Running {
+			if !yield(n) {
+				return
+			}
+		}
+	}) {
+		sys.finish(s, name, Ended{Failed: true, Crashed: true})
+	}
+}
+
+// Settled reports a state where the bus has delivered everything it will: nothing queued, nothing running.
+func (s SysState[W]) Settled() bool { return len(s.Queues) == 0 && len(s.Running) == 0 }
+
+// SysReport is what System.Check found.
+type SysReport struct {
+	States int
+	// Bugs are the known bugs (System.Bugs) found again, each with its counterexample.
+	Bugs []string
+}
+
+// Check explores every interleaving of the system's runs, deliveries, failures and crashes from every initial
+// world, and returns every violation that isn't a known bug.
+func (sys *System[W]) Check() (SysReport, error) {
+	names := map[string]bool{}
+	for _, mb := range sys.Members {
+		if names[mb.name] {
+			return SysReport{}, fmt.Errorf("kvasir: %s: two members named %s", sys.Name, mb.name)
+		}
+		names[mb.name] = true
+	}
+	var invs []macchina.Invariant[SysState[W]]
+	for _, inv := range sys.Invariants {
+		invs = append(invs, macchina.Invariant[SysState[W]]{Name: inv.Name, Check: func(s SysState[W]) error {
+			return inv.Check(s.World)
+		}})
+	}
+	for _, inv := range sys.Settled {
+		invs = append(invs, macchina.Invariant[SysState[W]]{Name: "settled: " + inv.Name, Check: func(s SysState[W]) error {
+			if !s.Settled() {
+				return nil
+			}
+			return inv.Check(s.World)
+		}})
+	}
+	initial := make([]SysState[W], len(sys.Initial))
+	for i, w := range sys.Initial {
+		initial[i] = SysState[W]{World: w}
+	}
+	key := func(s SysState[W]) string {
+		b, _ := json.Marshal(s)
+		return string(b)
+	}
+	maxStates := cmp.Or(sys.MaxStates, 200_000)
+	rep := macchina.Explore(macchina.Spec[SysState[W], SysEvent, Out]{
+		Machine:    macchina.StepFunc[SysState[W], SysEvent, Out](sys.step),
+		Initial:    initial,
+		Events:     sys.events,
+		Quiescent:  SysState[W].Settled,
+		Invariants: invs,
+		EventName:  SysEvent.EventName,
+		Key:        key,
+	}, macchina.Options{MaxStates: maxStates, Walks: -1, SkipLiveness: true})
+	live := *sys
+	live.live = true
+	answers := map[string][]string{}
+	for _, mb := range sys.Members {
+		answers["queue:"+mb.name] = []string{"deliver:" + mb.name}
+		answers["run:"+mb.name] = []string{"answer:" + mb.name, "crash:"}
+	}
+	lrep := macchina.Explore(macchina.Spec[SysState[W], SysEvent, Out]{
+		Machine:   macchina.StepFunc[SysState[W], SysEvent, Out](live.step),
+		Initial:   initial,
+		Events:    live.events,
+		Quiescent: SysState[W].Settled,
+		Answers:   answers,
+		EventName: SysEvent.EventName,
+		Key:       key,
+	}, macchina.Options{MaxStates: maxStates, Walks: -1, AllowUnanswered: true})
+	rep.Violations = append(rep.Violations, lrep.Violations...)
+	var err error
+	found := map[string]bool{}
+	var bugs []string
+	for _, v := range rep.Violations {
+		name, _ := strings.CutPrefix(v.Check, "invariant:")
+		if why, ok := sys.Bugs[name]; ok {
+			found[name] = true
+			bugs = append(bugs, fmt.Sprintf("%s: %s: %s\n%s", sys.Name, name, why, v))
+			continue
+		}
+		err = errors.Join(err, errors.New(v.String()))
+	}
+	for name := range sys.Bugs {
+		if !found[name] {
+			err = errors.Join(err, fmt.Errorf("the known bug %q no longer shows: remove it from Bugs", name))
+		}
+	}
+	if !rep.Complete || !lrep.Complete {
+		err = errors.Join(err, fmt.Errorf("the system was not all explored (%d states, %d for liveness)", rep.States,
+			lrep.States))
+	}
+	if err != nil {
+		return SysReport{}, fmt.Errorf("kvasir: %s: %w", sys.Name, err)
+	}
+	return SysReport{States: rep.States, Bugs: bugs}, nil
+}
+
+// Lift makes m, a member over worlds P, a member over worlds W that hold a P (get reads it, set writes it back): a
+// component's lifecycle model, part of a larger world (the whole cycle's). in translates an event as the bus carries
+// it into the one m's model reads (another model's publish, the whole world's clock), drop removes the outcomes that
+// are the outside failing (a download cut, the feed's data bad) where the outside is assumed to work; either may be nil.
+func Lift[P, W any](m Member[P], get func(W) P, set func(W, P) W, in func(Msg) Msg,
+	drop func(Out, Outcome[P]) bool) Member[W] {
+	if in == nil {
+		in = func(msg Msg) Msg { return msg }
+	}
+	l := Member[W]{
+		name:  m.name,
+		takes: m.takes,
+		start: func(w W, msg Msg) any { return m.start(get(w), in(msg)) },
+		step:  m.step,
+		queue: m.queue,
+		ended: m.ended,
+		effect: func(w W, run any, o Out) []Outcome[W] {
+			outs := m.effect(get(w), run, o)
+			lifted := make([]Outcome[W], 0, len(outs))
+			for _, out := range outs {
+				if drop != nil && drop(o, out) {
+					continue
+				}
+				lifted = append(lifted, Outcome[W]{Fact: out.Fact, World: set(w, out.World)})
+			}
+			return lifted
+		},
+	}
+	if m.end != nil {
+		l.end = func(w W, run any, e Ended) W { return set(w, m.end(get(w), run, e)) }
+	}
+	return l
+}
+
+// Name is the member's consumer.
+func (m Member[W]) Name() string { return m.name }
+
+// Takes are the event types the member takes.
+func (m Member[W]) Takes() []string { return m.takes }
