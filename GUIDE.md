@@ -62,8 +62,16 @@ errors in the seams on purpose and require the whole and the stages to break the
 whole can finish (the reference system: `TestTheStagesFindWhatTheWholeFinds`, 18 of 18). The stages' size bound
 (`Interface.Whole`) is an upper bound and can be very loose: don't size a run with it.
 
-Components that read one another's rows directly (not through events) don't cut this way: the read would have to
-become a label too.
+- a row a later stage reads directly (not through an event) travels as a label too: `Stage.Signals` gives, for a
+  step, the changes to this stage's part that a later stage reads, which the later stage's `Carried` applies to its
+  copy (the reference system: Saga reading the proposals njord-proposals wrote); they must pass through the stages between
+  (`Shows` keeps them);
+- each stage records only its own part's announcements, and the world at rest is merged field by field, each field
+  from the stage that writes it.
+
+What doesn't cut: components that read each other's state both ways (a lock and its handover, the reference system's Hermod
+targets, sweep, apply and census); keep them in one stage and shrink that stage instead (a queue is a multiset:
+`kvasir` keeps it canonical; drop what the outside's failures would add where the outside is assumed to work).
 
 ## The steps, in order
 

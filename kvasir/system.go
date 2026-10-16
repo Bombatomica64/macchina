@@ -1,6 +1,7 @@
 package kvasir
 
 import (
+	"bytes"
 	"cmp"
 	"encoding/json"
 	"errors"
@@ -111,7 +112,20 @@ type Member[W any] struct {
 	effect func(W, any, Out) []Outcome[W]
 	// end is the world after a run ended (nil: as it is)
 	end func(W, any, Ended) W
+	// shares is the member whose queue this one takes its events from (Shares); "": its own
+	shares string
 }
+
+// Shares makes m, named name, a second pod of the member named other: it takes its events from other's queue, one
+// event going to one of them, and a failed one back to that queue, its dead event other's. Its runs are its own (and
+// what its effects hold, a lock, under name); other must be a member of the same system, taking the same types.
+func Shares[W any](m Member[W], name, other string) Member[W] {
+	m.name, m.shares = name, other
+	return m
+}
+
+// qname is the queue m takes its events from.
+func (mb *Member[W]) qname() string { return cmp.Or(mb.shares, mb.name) }
 
 // Ended is how a member's run ended, for JoinEnd's end: what its host does then, as the code's deferred calls do (a
 // lock released, the run recorded failed), or what a crash leaves (a session lock dies with its connection, nothing
@@ -170,7 +184,14 @@ type queued struct {
 type running struct {
 	Msg queued `json:"msg"`
 	Run any    `json:"run"`
+	// interrupted: its last answer was Interrupted, so its end is an interruption (not encoded: it lasts one step)
+	interrupted bool
 }
+
+// Interrupted is the data of an error a command answers when the run's process is shutting down (a release, a new
+// pod: the handler's context cancelled): the run ends, and its event comes back without counting a delivery, as the
+// bus host records an interruption (a process that dies without a shutdown, a crash, counts).
+const Interrupted = "interrupted"
 
 // SysState is a state of a System's exploration.
 type SysState[W any] struct {
@@ -238,7 +259,7 @@ func (sys *System[W]) publish(s *SysState[W], m Msg) {
 		s.World = sys.Carried(s.World, m)
 	}
 	for _, mb := range sys.Members {
-		if slices.Contains(mb.takes, m.Type) {
+		if mb.shares == "" && slices.Contains(mb.takes, m.Type) {
 			s.Queues[mb.name] = append(s.Queues[mb.name], queued{Msg: m})
 		}
 	}
@@ -253,25 +274,27 @@ func (sys *System[W]) counts() bool { return sys.live || sys.BoundFaults }
 func (sys *System[W]) finish(s *SysState[W], name string, e Ended) {
 	r := s.Running[name]
 	delete(s.Running, name)
-	if mb := sys.member(name); mb.end != nil {
+	mb := sys.member(name)
+	if mb.end != nil {
 		s.World = mb.end(s.World, r.Run, e)
 	}
 	if !e.Failed {
 		return
 	}
+	qn := mb.qname()
 	q := r.Msg
 	if e.Waited && !e.Crashed {
-		s.Queues[name] = append(s.Queues[name], q)
+		s.Queues[qn] = append(s.Queues[qn], q)
 		return
 	}
 	q.Fails++
 	if q.Fails < sys.maxDeliver() {
-		s.Queues[name] = append(s.Queues[name], q)
+		s.Queues[qn] = append(s.Queues[qn], q)
 		return
 	}
 	if q.Msg.Type != DeadType {
-		sys.publish(s, Msg{Type: DeadType, ID: "dead:" + name + ":" + q.Msg.ID,
-			Data: map[string]any{"consumer": name, "event": q.Msg}})
+		sys.publish(s, Msg{Type: DeadType, ID: "dead:" + qn + ":" + q.Msg.ID,
+			Data: map[string]any{"consumer": qn, "event": q.Msg}})
 	}
 }
 
@@ -280,7 +303,7 @@ func (sys *System[W]) advance(s *SysState[W], name string, run any) {
 	mb := sys.member(name)
 	s.Running[name].Run = run
 	if ended, failed, waited := mb.ended(run); ended {
-		sys.finish(s, name, Ended{Failed: failed, Waited: waited})
+		sys.finish(s, name, Ended{Failed: failed, Waited: waited || failed && s.Running[name].interrupted})
 	}
 }
 
@@ -294,8 +317,17 @@ func (sys *System[W]) events(s SysState[W]) []SysEvent {
 	for _, mb := range sys.Members {
 		r := s.Running[mb.name]
 		if r == nil {
-			for i, q := range s.Queues[mb.name] {
-				evs = append(evs, SysEvent{Kind: "deliver", Member: mb.name, Index: i, Name: q.Msg.Type})
+			// a queue is canonical: an event the same as the one before it (a duplicate, its failures too) would only
+			// lead to the same state
+			q := s.Queues[mb.qname()]
+			var prev []byte
+			for i := range q {
+				key := appendState(nil, q[i])
+				if i > 0 && bytes.Equal(key, prev) {
+					continue
+				}
+				prev = key
+				evs = append(evs, SysEvent{Kind: "deliver", Member: mb.name, Index: i, Name: q[i].Msg.Type})
 			}
 			continue
 		}
@@ -340,7 +372,7 @@ func (sys *System[W]) step(s SysState[W], e SysEvent) (SysState[W], []Out) {
 	var out []Out
 	for _, mb := range sys.Members {
 		n := len(s.Queues[mb.name]) - len(before.Queues[mb.name])
-		if e.Kind == "deliver" && e.Member == mb.name {
+		if e.Kind == "deliver" && sys.member(e.Member).qname() == mb.name {
 			n++
 		}
 		for range max(n, 0) {
@@ -369,12 +401,13 @@ func (sys *System[W]) move(s SysState[W], e SysEvent) SysState[W] {
 			sys.publish(&s, m)
 		}
 	case "deliver":
-		q := s.Queues[e.Member][e.Index]
-		s.Queues[e.Member] = slices.Delete(s.Queues[e.Member], e.Index, e.Index+1)
-		if len(s.Queues[e.Member]) == 0 {
-			delete(s.Queues, e.Member)
-		}
 		mb := sys.member(e.Member)
+		qn := mb.qname()
+		q := s.Queues[qn][e.Index]
+		s.Queues[qn] = slices.Delete(s.Queues[qn], e.Index, e.Index+1)
+		if len(s.Queues[qn]) == 0 {
+			delete(s.Queues, qn)
+		}
 		run := mb.start(s.World, q.Msg)
 		s.Running[e.Member] = &running{Msg: q}
 		sys.advance(&s, e.Member, run)
@@ -395,14 +428,21 @@ func (sys *System[W]) move(s SysState[W], e SysEvent) SysState[W] {
 			o := mb.effect(s.World, r.Run, cmd)[e.Index]
 			s.World, fact = o.World, o.Fact
 		}
-		if fact.Name == Error && sys.counts() {
+		interrupted := fact.Name == Error && fact.Data == Interrupted
+		if fact.Name == Error && sys.counts() && !interrupted {
 			s.Faults++
 		}
+		s.Running[e.Member].interrupted = interrupted
 		run, _ := mb.step(r.Run, fact)
 		sys.advance(&s, e.Member, run)
 	case "crash":
 		s.Crashes++
 		sys.crash(&s)
+	}
+	for name, q := range s.Queues {
+		if len(q) > 1 {
+			s.Queues[name] = canonical(q)
+		}
 	}
 	if len(s.Queues) == 0 {
 		s.Queues = nil
@@ -411,6 +451,25 @@ func (sys *System[W]) move(s SysState[W], e SysEvent) SysState[W] {
 		s.Running = nil
 	}
 	return s
+}
+
+// canonical is a queue in the order of its events' bytes: any queued event may come next, so two queues with the same
+// events in another order are one state (the exploration would otherwise count every order of the same events).
+func canonical(q []queued) []queued {
+	keys := make([]string, len(q))
+	idx := make([]int, len(q))
+	for i := range q {
+		keys[i], idx[i] = string(appendState(nil, q[i])), i
+	}
+	if slices.IsSortedFunc(idx, func(a, b int) int { return strings.Compare(keys[a], keys[b]) }) {
+		return q
+	}
+	slices.SortStableFunc(idx, func(a, b int) int { return strings.Compare(keys[a], keys[b]) })
+	out := make([]queued, len(q))
+	for i, j := range idx {
+		out[i] = q[j]
+	}
+	return out
 }
 
 // crash cuts every run short.
@@ -445,6 +504,12 @@ func (sys *System[W]) Check() (SysReport, error) {
 			return SysReport{}, fmt.Errorf("kvasir: %s: two members named %s", sys.Name, mb.name)
 		}
 		names[mb.name] = true
+	}
+	for _, mb := range sys.Members {
+		if o := sys.member(mb.shares); mb.shares != "" && (o == nil || o.shares != "" || !slices.Equal(o.takes, mb.takes)) {
+			return SysReport{}, fmt.Errorf("kvasir: %s: %s shares %s, no member of its own queue taking its types",
+				sys.Name, mb.name, mb.shares)
+		}
 	}
 	var invs []macchina.Invariant[SysState[W]]
 	for _, inv := range sys.Invariants {

@@ -46,6 +46,10 @@ type Stage[W any] struct {
 	// Shows says a published event is seen by a later stage, as the label carries it: before is the world just before
 	// it was carried. nil: the last stage.
 	Shows func(before W, m Msg) (Msg, bool)
+	// Signals are the changes a step made to the stage's part of the world that a later stage reads (not an event: a
+	// row it reads, in the code), carried with the step's label as events of their own type, which the later stage's
+	// Carried applies to its copy. nil: none.
+	Signals func(before, after W) []Msg
 	// Obs is the stage's part of a world at rest, what the last stage reads of it. nil: the last stage.
 	Obs func(W) W
 	// Ignores are the events other stages published and this one never does: each must change nothing here, in every
@@ -146,7 +150,7 @@ func (st *stage[W]) visit(s SysState[W], id uint32, ends *[]byte, report func(na
 
 // edge is the label of the step e (env: the state's outside's events; out: what the step published), twice its index
 // and 1 for an input.
-func (st *stage[W]) edge(e SysEvent, env []EnvEvent[W], out []sent[W]) uint64 {
+func (st *stage[W]) edge(e SysEvent, env []EnvEvent[W], out []sent[W], before, after W) uint64 {
 	var l Label
 	var input bool
 	var tick *Msg
@@ -176,6 +180,9 @@ func (st *stage[W]) edge(e SysEvent, env []EnvEvent[W], out []sent[W]) uint64 {
 		if m, ok := st.Shows(p.before, p.msg); ok {
 			l.Msgs = append(l.Msgs, m)
 		}
+	}
+	if st.Signals != nil {
+		l.Msgs = append(l.Msgs, st.Signals(before, after)...)
 	}
 	in := uint64(0)
 	if input {

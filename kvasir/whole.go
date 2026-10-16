@@ -332,7 +332,7 @@ func explore[W any](o Whole, sys *System[W], st *stage[W]) (WholeReport, *Interf
 					id, isNew := add(&buf, s2, f.id, i, d, r, w)
 					succ = append(succ, id)
 					if st != nil {
-						labs = append(labs, st.edge(e, env, out))
+						labs = append(labs, st.edge(e, env, out, f.s.World, s2.World))
 					}
 					if isNew {
 						fresh = append(fresh, wframe[W]{s: s2, id: id})
