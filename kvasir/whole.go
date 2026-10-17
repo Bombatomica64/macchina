@@ -153,7 +153,7 @@ func CheckWhole[W any](o Whole, sys *System[W]) (WholeReport, error) {
 
 // explore is CheckWhole, and with st a stage's exploration (compose.go): each edge's label kept, the states where the
 // stage is at rest with what it leaves, the other stages' events checked ignored, and the interface built.
-func explore[W any](o Whole, sys *System[W], st *stage[W]) (WholeReport, *Interface[W], error) {
+func explore[W any](o Whole, sys *System[W], st *stage[W]) (WholeReport, []*Interface[W], error) {
 	start := time.Now()
 	maxStates := cmp.Or(o.MaxStates, 50_000_000)
 	workers := cmp.Or(o.Workers, runtime.GOMAXPROCS(0))
@@ -286,7 +286,9 @@ func explore[W any](o Whole, sys *System[W], st *stage[W]) (WholeReport, *Interf
 			var buf []byte
 			var fresh []wframe[W]
 			var succ []uint32
-			var labs []uint64
+			var labs [][]uint64
+			var inputs []bool
+			var ids []uint64
 			for {
 				smu.Lock()
 				for len(stack) == 0 && active > 0 && !stop.Load() {
@@ -312,7 +314,7 @@ func explore[W any](o Whole, sys *System[W], st *stage[W]) (WholeReport, *Interf
 				}
 				d := int(nodes.at(f.id).depth) + 1
 				r := int(nodes.at(f.id).root)
-				succ, labs = succ[:0], labs[:0]
+				succ, labs, inputs = succ[:0], labs[:0], inputs[:0]
 				var env []EnvEvent[W]
 				if st != nil && sys.Env != nil {
 					env = sys.Env(f.s.World)
@@ -332,7 +334,9 @@ func explore[W any](o Whole, sys *System[W], st *stage[W]) (WholeReport, *Interf
 					id, isNew := add(&buf, s2, f.id, i, d, r, w)
 					succ = append(succ, id)
 					if st != nil {
-						labs = append(labs, st.edge(e, env, out, f.s.World, s2.World))
+						var in bool
+						ids, in = st.edge(e, env, out, f.s.World, s2.World, ids)
+						labs, inputs = append(labs, slices.Clone(ids)), append(inputs, in)
 					}
 					if isNew {
 						fresh = append(fresh, wframe[W]{s: s2, id: id})
@@ -342,8 +346,15 @@ func explore[W any](o Whole, sys *System[W], st *stage[W]) (WholeReport, *Interf
 				edges[w] = binary.AppendUvarint(edges[w], uint64(len(succ)))
 				for k, to := range succ {
 					edges[w] = binary.AppendVarint(edges[w], int64(to)-int64(f.id))
-					if st != nil {
-						edges[w] = binary.AppendUvarint(edges[w], labs[k])
+					if st != nil { // whether it is an input, then its label for each audience
+						in := uint64(0)
+						if inputs[k] {
+							in = 1
+						}
+						edges[w] = binary.AppendUvarint(edges[w], in)
+						for _, id := range labs[k] {
+							edges[w] = binary.AppendUvarint(edges[w], id)
+						}
 					}
 				}
 				nedges.Add(int64(len(succ)))
@@ -363,9 +374,14 @@ func explore[W any](o Whole, sys *System[W], st *stage[W]) (WholeReport, *Interf
 	if !rep.Complete {
 		rep.Deepest = wholePath(sys, nodes, deepest.Load())
 	}
-	// eachEdge calls f for every edge recorded, with a stage's label (its label's id, twice, and 1 for an input: an
-	// event of the stage before)
-	eachEdge := func(f func(from, to uint32, lab uint64)) {
+	// eachEdge calls f for every edge recorded, with a stage's: whether it is an input (an event of the stage before)
+	// and its label for each audience
+	audiences := 0
+	if st != nil {
+		audiences = len(st.audiences())
+	}
+	eachEdge := func(f func(from, to uint32, input bool, labs []uint64)) {
+		labs := make([]uint64, audiences)
 		for _, e := range edges {
 			for len(e) > 0 {
 				from, k := binary.Uvarint(e)
@@ -375,12 +391,17 @@ func explore[W any](o Whole, sys *System[W], st *stage[W]) (WholeReport, *Interf
 				for range n {
 					d, k := binary.Varint(e)
 					e = e[k:]
-					var lab uint64
+					var input bool
 					if st != nil {
-						lab, k = binary.Uvarint(e)
+						in, k := binary.Uvarint(e)
 						e = e[k:]
+						input = in == 1
+						for a := range labs {
+							labs[a], k = binary.Uvarint(e)
+							e = e[k:]
+						}
 					}
-					f(uint32(from), uint32(int64(from)+d), lab)
+					f(uint32(from), uint32(int64(from)+d), input, labs)
 				}
 			}
 		}
@@ -394,7 +415,7 @@ func explore[W any](o Whole, sys *System[W], st *stage[W]) (WholeReport, *Interf
 	runtime.GC()
 
 	// a stage's interface, from its labelled edges, before the backward pass takes the memory
-	var iface *Interface[W]
+	var iface []*Interface[W]
 	if st != nil && rep.Complete {
 		iface = st.build(n, nodes, eachEdge, ends)
 	}
@@ -405,8 +426,8 @@ func explore[W any](o Whole, sys *System[W], st *stage[W]) (WholeReport, *Interf
 	if rep.Complete {
 		// 64 bits: past four billion edges (two billion states, at five to nine edges each) a 32-bit offset wraps
 		cnt := make([]uint64, n+1)
-		eachEdge(func(_, to uint32, lab uint64) {
-			if lab&1 == 0 {
+		eachEdge(func(_, to uint32, input bool, _ []uint64) {
+			if !input {
 				cnt[to+1]++
 			}
 		})
@@ -415,8 +436,8 @@ func explore[W any](o Whole, sys *System[W], st *stage[W]) (WholeReport, *Interf
 		}
 		preds := make([]uint32, cnt[n])
 		fill := slices.Clone(cnt[:n])
-		eachEdge(func(from, to uint32, lab uint64) {
-			if lab&1 == 0 {
+		eachEdge(func(from, to uint32, input bool, _ []uint64) {
+			if !input {
 				preds[fill[to]] = from
 				fill[to]++
 			}

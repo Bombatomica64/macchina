@@ -69,6 +69,12 @@ whole can finish (the reference system: `TestTheStagesFindWhatTheWholeFinds`, 18
 - each stage records only its own part's announcements, and the world at rest is merged field by field, each field
   from the stage that writes it.
 
+- the stages need not be a chain: `Stage.To` gives a stage one audience per later stage (`CheckStageTo`, an
+  Interface each), so independent branches (in the reference system: the main chain, the nightly chain's start, the sales path)
+  don't carry each other's events, and the last stage joins them on the clock and the crash. Keep the stages a tree:
+  two paths from one stage joined again (a diamond) pair runs of that stage that differ, an over-approximation that
+  can raise false alarms and blows up the joining stage;
+
 What doesn't cut: components that read each other's state both ways (a lock and its handover, the reference system's Hermod
 targets, sweep, apply and census); keep them in one stage and shrink that stage instead (a queue is a multiset:
 `kvasir` keeps it canonical; drop what the outside's failures would add where the outside is assumed to work).

@@ -59,6 +59,18 @@ type Stage[W any] struct {
 	// before's Interface.Weight of its place in it, the stages so far bound how many states the whole would have,
 	// explored at once (StageReport's Whole).
 	Weight func(SysState[W]) float64
+	// To are the stages after this one, each shown only what it takes (an Interface each, from the one exploration:
+	// CheckStageTo), so a stage's events cross only the stages that take them, not every stage between (the stages a
+	// graph, not a chain). Empty: one audience, Shows and Signals.
+	To []Audience[W]
+}
+
+// Audience is what a stage shows one stage after it: as Stage's Shows and Signals. Own: only the events the stage's
+// own steps published, not those of its inputs (which the audience has from the stages that published them).
+type Audience[W any] struct {
+	Shows   func(before W, m Msg) (Msg, bool)
+	Signals func(before, after W) []Msg
+	Own     bool
 }
 
 // Label is what a step of a stage shows the stages after it.
@@ -95,9 +107,28 @@ type Interface[W any] struct {
 
 // CheckStage explores a stage: CheckWhole's checks, and its Interface (when it has Obs).
 func CheckStage[W any](o Whole, s Stage[W]) (WholeReport, *Interface[W], error) {
+	rep, ifaces, err := CheckStageTo(o, s)
+	var iface *Interface[W]
+	if len(ifaces) > 0 {
+		iface = ifaces[0]
+	}
+	return rep, iface, err
+}
+
+// CheckStageTo explores a stage: CheckWhole's checks, and its Interface for each audience (Stage.To, or the one of
+// Shows and Signals).
+func CheckStageTo[W any](o Whole, s Stage[W]) (WholeReport, []*Interface[W], error) {
 	st := &stage[W]{Stage: s, labels: map[string]int{"": 0}, labelList: []Label{{}}, obs: map[string]int{},
 		published: map[string]Msg{}}
 	return explore(o, s.Sys, st)
+}
+
+// audiences are the stage's audiences: To, or one of Shows and Signals.
+func (st *stage[W]) audiences() []Audience[W] {
+	if len(st.To) > 0 {
+		return st.To
+	}
+	return []Audience[W]{{Shows: st.Shows, Signals: st.Signals}}
 }
 
 type stage[W any] struct {
@@ -148,20 +179,20 @@ func (st *stage[W]) visit(s SysState[W], id uint32, ends *[]byte, report func(na
 	*ends = binary.AppendUvarint(*ends, uint64(o))
 }
 
-// edge is the label of the step e (env: the state's outside's events; out: what the step published), twice its index
-// and 1 for an input.
-func (st *stage[W]) edge(e SysEvent, env []EnvEvent[W], out []sent[W], before, after W) uint64 {
-	var l Label
+// edge is the label of the step e for each audience (env: the state's outside's events; out: what the step
+// published), each its index, and whether the step is an input.
+func (st *stage[W]) edge(e SysEvent, env []EnvEvent[W], out []sent[W], before, after W, ids []uint64) ([]uint64, bool) {
+	var base Label
 	var input bool
 	var tick *Msg
 	switch e.Kind {
 	case "crash":
-		l.Crash = true
+		base.Crash = true
 	case "env":
 		ev := env[e.Index]
-		l.Crash, input = ev.Crash, ev.Input
+		base.Crash, input = ev.Crash, ev.Input
 		if st.Shared != nil && ev.Msg.Type != "" && st.Shared(ev.Msg) {
-			l.Env, tick = ev.Msg.Type, &env[e.Index].Msg
+			base.Env, tick = ev.Msg.Type, &env[e.Index].Msg
 		}
 	}
 	for _, p := range out {
@@ -171,40 +202,53 @@ func (st *stage[W]) edge(e SysEvent, env []EnvEvent[W], out []sent[W], before, a
 			st.published[key] = p.msg
 		}
 		st.mu.Unlock()
-		if tick != nil && p.msg.Type == tick.Type && p.msg.ID == tick.ID {
+	}
+	ids = ids[:0]
+	for _, a := range st.audiences() {
+		l := base
+		for _, p := range out {
+			if tick != nil && p.msg.Type == tick.Type && p.msg.ID == tick.ID {
+				continue
+			}
+			if a.Shows == nil || a.Own && input {
+				continue
+			}
+			if m, ok := a.Shows(p.before, p.msg); ok {
+				l.Msgs = append(l.Msgs, m)
+			}
+		}
+		if a.Signals != nil {
+			l.Msgs = append(l.Msgs, a.Signals(before, after)...)
+		}
+		if !l.Crash && l.Env == "" && len(l.Msgs) == 0 {
+			ids = append(ids, 0)
 			continue
 		}
-		if st.Shows == nil {
-			continue
+		key := string(appendState(nil, l))
+		st.mu.Lock()
+		id, ok := st.labels[key]
+		if !ok {
+			id = len(st.labelList)
+			st.labels[key] = id
+			st.labelList = append(st.labelList, l)
 		}
-		if m, ok := st.Shows(p.before, p.msg); ok {
-			l.Msgs = append(l.Msgs, m)
-		}
+		st.mu.Unlock()
+		ids = append(ids, uint64(id))
 	}
-	if st.Signals != nil {
-		l.Msgs = append(l.Msgs, st.Signals(before, after)...)
-	}
-	in := uint64(0)
-	if input {
-		in = 1
-	}
-	if !l.Crash && l.Env == "" && len(l.Msgs) == 0 {
-		return in
-	}
-	key := string(appendState(nil, l))
-	st.mu.Lock()
-	id, ok := st.labels[key]
-	if !ok {
-		id = len(st.labelList)
-		st.labels[key] = id
-		st.labelList = append(st.labelList, l)
-	}
-	st.mu.Unlock()
-	return uint64(id)<<1 | in
+	return ids, input
 }
 
 // build makes the stage's Interface from its n nodes, their labelled edges and its states at rest.
-func (st *stage[W]) build(n int, nodes *wnodes, eachEdge func(func(from, to uint32, lab uint64)), ends [][]byte) *Interface[W] {
+func (st *stage[W]) build(n int, nodes *wnodes, eachEdge func(func(from, to uint32, input bool, labs []uint64)), ends [][]byte) []*Interface[W] {
+	var out []*Interface[W]
+	for a := range st.audiences() {
+		out = append(out, st.buildFor(a, n, nodes, eachEdge, ends))
+	}
+	return out
+}
+
+// buildFor makes the Interface the stage shows its a-th audience.
+func (st *stage[W]) buildFor(a, n int, nodes *wnodes, eachEdge func(func(from, to uint32, input bool, labs []uint64)), ends [][]byte) *Interface[W] {
 	iface := &Interface[W]{Labels: st.labelList, Obs: st.obsList, Whole: st.whole}
 	for _, m := range st.published {
 		iface.Published = append(iface.Published, m)
@@ -218,15 +262,15 @@ func (st *stage[W]) build(n int, nodes *wnodes, eachEdge func(func(from, to uint
 	st.weights = st.weights[:n]
 	// the edges by node, forward
 	off := make([]uint64, n+1)
-	eachEdge(func(from, _ uint32, _ uint64) { off[from+1]++ })
+	eachEdge(func(from, _ uint32, _ bool, _ []uint64) { off[from+1]++ })
 	for i := 1; i <= n; i++ {
 		off[i] += off[i-1]
 	}
 	to := make([]uint32, off[n])
 	lab := make([]uint32, off[n])
 	fill := slices.Clone(off[:n])
-	eachEdge(func(from, t uint32, l uint64) {
-		to[fill[from]], lab[fill[from]] = t, uint32(l>>1)
+	eachEdge(func(from, t uint32, _ bool, labs []uint64) {
+		to[fill[from]], lab[fill[from]] = t, uint32(labs[a])
 		fill[from]++
 	})
 	fill = nil
