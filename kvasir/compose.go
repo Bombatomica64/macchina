@@ -55,6 +55,10 @@ type Stage[W any] struct {
 	// Ignores are the events other stages published and this one never does: each must change nothing here, in every
 	// state (Carried leaves the world as it is, a member that takes it ends its run at once, doing nothing).
 	Ignores []Msg
+	// Harmless says whether an ignored event's change to the world (before → after) is one the conditions can't tell
+	// from none: a change only ever toward what they require (in the reference system, Saga writing its page again on an event
+	// it takes only to write it). nil: an ignored event must change nothing.
+	Harmless func(before, after W) bool
 	// Weight is how many states of the stages before a state of this one stands for (nil: one): with the stage
 	// before's Interface.Weight of its place in it, the stages so far bound how many states the whole would have,
 	// explored at once (StageReport's Whole).
@@ -159,7 +163,7 @@ func (st *stage[W]) visit(s SysState[W], id uint32, ends *[]byte, report func(na
 	}
 	st.mu.Unlock()
 	for _, m := range st.Ignores {
-		if err := st.Sys.ignores(s.World, m); err != nil {
+		if err := st.Sys.ignores(s.World, m, st.Harmless); err != nil {
 			report("ignores "+m.Type+" "+m.ID, err.Error(), id)
 		}
 	}
@@ -476,7 +480,7 @@ func minimize(start int, next [][]Edge, end []int) (int, [][]Edge, []int, []int)
 
 // ignores says m, another stage's event, changes nothing in w: Carried leaves w as it is, and every member that takes
 // it ends its run at once, publishing nothing and leaving w as it is.
-func (sys *System[W]) ignores(w W, m Msg) error {
+func (sys *System[W]) ignores(w W, m Msg, harmless func(before, after W) bool) error {
 	var out []sent[W]
 	s := SysState[W]{World: w, Queues: map[string][]queued{}, Running: map[string]*running{}, sent: &out}
 	sys.publish(&s, m)
@@ -499,7 +503,7 @@ func (sys *System[W]) ignores(w W, m Msg) error {
 	if len(out) > 1 {
 		return fmt.Errorf("a run of it published %s", out[1].msg.Type)
 	}
-	if !bytes.Equal(appendState(nil, s.World), appendState(nil, w)) {
+	if !bytes.Equal(appendState(nil, s.World), appendState(nil, w)) && (harmless == nil || !harmless(w, s.World)) {
 		return fmt.Errorf("it changes the world")
 	}
 	return nil

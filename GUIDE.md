@@ -62,6 +62,10 @@ errors in the seams on purpose and require the whole and the stages to break the
 whole can finish (the reference system: `TestTheStagesFindWhatTheWholeFinds`, 18 of 18). The stages' size bound
 (`Interface.Whole`) is an upper bound and can be very loose: don't size a run with it.
 
+- an event a stage takes only to redo something idempotent (the reference system: Saga rewriting its page on every event it
+  takes) need not be relayed to it through the stages between: there it is an ignored event, and `Stage.Harmless`
+  accepts its change when the change only goes toward what the conditions require and nothing reads it otherwise (a
+  page written again); check every reader before using it;
 - a row a later stage reads directly (not through an event) travels as a label too: `Stage.Signals` gives, for a
   step, the changes to this stage's part that a later stage reads, which the later stage's `Carried` applies to its
   copy (the reference system: Saga reading the proposals njord-proposals wrote); they must pass through the stages between
