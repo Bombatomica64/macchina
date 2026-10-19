@@ -135,6 +135,87 @@ In the order it mattered in the reference system:
 - Profile before optimising; keep `MaxStates`/`MaxHeap` on every exploration and a variable to pick the worlds; big
   explorations run by hand (or on a cluster), small ones in CI; respect the machine's RAM.
 
+## Is the explorer right? The second checker, collisions, the stages
+
+The proof rests on the explorer (`CheckWhole`, `CheckStage`) being right. Three things make that more than trust.
+
+**A second checker** (`kvasir/naive.go`): an explorer written apart from the first, from its documentation, that shares
+only the models with it. It keeps every state whole (its JSON is the key), so it has no fingerprints. With `Naive.Raw`
+it keeps each queue in the order its events came and delivers every one, duplicates included, so the multiset
+reduction is not taken on trust: it checks that the states of one class (the same events in another order) take the
+same steps into the same classes with the same labels, which makes the reduction a bisimulation. Its bus, its labels,
+ends at rest and ignored events are its own code. It explores breadth-first on one goroutine, and "comes to rest" is a
+forward fixpoint. A stage's interface is its own subset construction, walked against the explorer's from both starts
+(the same labels and ends after every word); the explorer's automaton is then shown minimal by the table of
+distinguishable pairs, and its weights are summed again. `ConfirmWhole` and `ConfirmStageTo` run both checkers and
+fail (`ErrDisagree`) on any difference in states, edges, states at rest, conditions broken, states that can't come to
+rest, completeness, or interface. In macchina the two are compared on hundreds of random systems and stages (locks,
+waits, interruptions, shared queues, crashes, bounded faults, Carried, dead events; inputs carrying crashes,
+audiences, signals, ignored events, weights). Four mistakes planted in the explorer are each caught: 12-bit
+fingerprints, a delivery skipped as a duplicate whatever its failures, `minimize` stopped after one round, and subsets
+without their internal steps. `minimize` is also checked on random automata. A repository confirms its own small
+worlds with `ConfirmWhole`/`ConfirmStageTo` in place of `CheckWhole`/`CheckStageTo`.
+
+What it found in the explorer, on random stages and before any of them merged: an input carrying a crash took its
+world (computed before the crash) after the crash, losing what the crash left (a host's end, a dead event's `Carried`):
+now the world first, then the crash; and the strict `Ignores` check looped for ever on a member that waits on the
+ignored event.
+
+**Fingerprint collisions.** `CheckWhole` keeps 128 bits of each state: two `maphash` sums of its bytes under two
+independent random seeds, the second with its last bit forced to 1 (so 64 + 63 = 127 bits that count). Taking the sums
+as independent random functions, two different states collide with probability 2⁻¹²⁷. Over n states there are
+n(n−1)/2 pairs, so the chance of any collision is at most n²/2¹²⁸: about 7·10⁻²⁴ at fifty million states,
+3·10⁻²² at five hundred million (the largest run so far, 574 million: 10⁻²¹). The seeds are new on every run, so the
+chance doesn't accumulate on one unlucky seed. Running a world again is a fresh draw. A collision can only lose
+states: a state taken for one already seen is not checked and not expanded. So it can hide a violation but never
+invent one, and every violation reported is a path stepped again from the initial world. A stage's subset
+construction keys its subsets the same way (two seeded sums of the members' ids), under the same bound. What the bound
+assumes is the independence of `maphash` under different seeds. `maphash` is not cryptographic, but the states are not
+chosen by an adversary who knows the seeds. On every world small enough for the second checker there is no collision
+at all: the counts agree.
+
+**The stages are exact** (the argument behind `compose.go`). Take two stages, A before B. A whole state is A's part
+(its world part, its queues, its runs) with B's part. The conditions are those in `compose.go`:
+
+1. *acyclic*: an event B publishes that A takes, or that A's `Carried` sees, does nothing there. Checked by
+   `Stage.Ignores` in every state of A: its run ends at once, it publishes nothing, and it leaves the world as it was
+   (or changed harmlessly, `Stage.Harmless`).
+2. *B's part changes only by B's members, B's own outside, and what A's labels carry* (the clock's event, the events
+   shown, the signals).
+3. *one crash*: the whole's crash is A's (`IdleCrash`, so it may come when A is idle), and B crashes only on that label
+   (`Crashes: -1`).
+
+*From the whole to the stages.* Take any path of the whole and drop B's steps and the deliveries to A of B's events.
+By (1) those deliveries change nothing and publish nothing, so they only stutter. What is left is a path of A alone
+through the same A-parts. Its labels, in order, form a word w of A's labelled graph (internal steps are ε). B's steps,
+interleaved with the labels in the same order, form a path of B fed w: by (2), B's part depends on nothing else. The
+interface accepts exactly the words of A's paths, since the subset construction and Moore's minimisation both keep the
+language. So B's exploration has this path, with the interface in the state for w. Every whole state's A-part is
+reached by A and its B-part by B, and so every violation of the whole is found by a stage.
+
+*From the stages to the whole.* Take a path of B fed a word w accepted by the interface. Some path of A has the labels
+w. Interleave the two, putting A's internal steps anywhere between the labels. That is a path of the whole: A's steps
+don't depend on B, by (1); B's steps depend on A only through the labels, by (2); and the crash is one step, by (3).
+So nothing a stage reports is unreachable in the whole. That covers B's invariants and A's.
+
+*At rest.* The whole is at rest when A and B both are. An end edge from interface state q to the sink with Obs o
+exists when some subset merged into q has a state at rest, its outside done, whose Obs is o. Minimisation merges only
+subsets with the same future, so this holds for every word that leads to q. Pairing B at rest in q with o is therefore
+a state of the whole at rest. The converse holds too, so a condition at rest that reads only Obs and B's part is
+checked exactly.
+
+*Comes to rest.* Each stage checks it without its inputs. From any whole state, run A to rest (A's own check). Its
+labels only feed B's inputs, which are always enabled. Then let B reach rest on its own (B's check). Then deliver to A
+the events B published, which by (1) end at once. The whole is at rest. So the stages passing implies the whole
+passing. The converse can fail: a state of B that needs more of A's labels to come to rest is reported by B's stage,
+and the whole might still reach rest through those labels. In that one direction the stages may raise a false alarm,
+but they never miss one.
+
+*Many stages.* Induct along the chain, with A taken as everything so far. With audiences (`Stage.To`), a stage hears
+several stages before it. Those are independent branches that share only the clock and the crash, so their words
+interleave freely except on those shared labels. The product with synchronisation on them is exact. Two paths from one
+stage joined again (a diamond) pairs runs of that stage that differ, which over-approximates.
+
 ## What it does not prove (write it in the final report)
 
 - That a command does the right thing (a rule, a parse, a query): tests.

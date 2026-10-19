@@ -323,6 +323,9 @@ func (sys *System[W]) events(s SysState[W]) []SysEvent {
 			var prev []byte
 			for i := range q {
 				key := appendState(nil, q[i])
+				if planted == plantedQueueFails {
+					key = appendState(nil, q[i].Msg)
+				}
 				if i > 0 && bytes.Equal(key, prev) {
 					continue
 				}

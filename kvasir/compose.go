@@ -308,7 +308,7 @@ func (st *stage[W]) buildFor(a, n int, nodes *wnodes, eachEdge func(func(from, t
 			v := stack[len(stack)-1]
 			stack = stack[:len(stack)-1]
 			set = append(set, v)
-			for k := off[v]; k < off[v+1]; k++ {
+			for k := off[v]; k < off[v+1] && planted != plantedNoClosure; k++ {
 				if lab[k] == 0 && stamp[to[k]] != gen {
 					stamp[to[k]] = gen
 					stack = append(stack, to[k])
@@ -442,7 +442,7 @@ func minimize(start int, next [][]Edge, end []int) (int, [][]Edge, []int, []int)
 			nc[i] = c
 		}
 		class = nc
-		if len(sigs) == count {
+		if len(sigs) == count || planted == plantedMinimize && count >= 0 {
 			break
 		}
 		count = len(sigs)

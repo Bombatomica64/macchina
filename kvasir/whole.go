@@ -25,8 +25,8 @@ import (
 // graph from which rest can't be reached, which this finds. Known bugs as System.Bugs; a counterexample is rebuilt by
 // stepping again from the initial world, so it is the code's own path (with several workers, not always the same one).
 //
-// A fingerprint is 128 bits of the state's bytes (fingerprint.go; two maphash seeds): two states taken for one is a
-// chance of about n²/2¹²⁹, 10⁻²⁴ at fifty million states.
+// A fingerprint is 128 bits of the state's bytes (fingerprint.go; two maphash seeds, 127 bits that count): two states
+// taken for one is a chance of at most n²/2¹²⁸, 7·10⁻²⁴ at fifty million states (GUIDE.md, "Is the explorer right?").
 type Whole struct {
 	// MaxStates stops the exploration (the report says it is incomplete). Default 50,000,000.
 	MaxStates int
@@ -57,6 +57,16 @@ type WholeReport struct {
 }
 
 type fingerprint [2]uint64
+
+// planted is a mistake put in the explorer on purpose, for the second checker's test to see ("": none).
+var planted string
+
+const (
+	plantedCollisions = "fingerprints of 12 bits"
+	plantedQueueFails = "a delivery skipped as a duplicate by its event, whatever its failures"
+	plantedMinimize   = "the interface refined once"
+	plantedNoClosure  = "the interface's subsets without their internal steps"
+)
 
 // wnode is what is kept of a state: how it was first reached (its parent, the index of the step in its parent's
 // events, its initial world), its depth, and whether it is at rest.
@@ -234,6 +244,9 @@ func explore[W any](o Whole, sys *System[W], st *stage[W]) (WholeReport, []*Inte
 	add := func(buf *[]byte, s SysState[W], from uint32, idx, d, r, w int) (uint32, bool) {
 		*buf = appendState((*buf)[:0], s)
 		f := fingerprint{maphash.Bytes(s1, *buf), maphash.Bytes(s2, *buf) | 1}
+		if planted == plantedCollisions {
+			f = fingerprint{f[0] & 0xfff, 1}
+		}
 		id, isNew := seen[f[0]%seenShards].lookup(f, func() uint32 { return count.Add(1) - 1 })
 		if !isNew {
 			return id, false
