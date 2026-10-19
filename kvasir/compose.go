@@ -489,7 +489,10 @@ func (sys *System[W]) ignores(w W, m Msg, harmless func(before, after W) bool) e
 	if harmless != nil {
 		return sys.ignoresHarmlessly(w, s, &out, harmless, 0)
 	}
-	for len(s.Queues) > 0 {
+	for n := 0; len(s.Queues) > 0; n++ {
+		if n > 1000 { // a run of it that waits: its event comes back without counting, for ever
+			return fmt.Errorf("a run of it doesn't end")
+		}
 		name := slices.Sorted(func(yield func(string) bool) {
 			for n := range s.Queues {
 				if !yield(n) {

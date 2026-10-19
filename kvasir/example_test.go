@@ -179,3 +179,24 @@ func TestStagesFindWhatTheWholeFinds(t *testing.T) {
 			rep2.States, len(up.Next))
 	}
 }
+
+// A stage's strict Ignores check ends on a member that waits on the ignored event (it comes back without counting a
+// delivery, for ever): the event is not ignored.
+func TestIgnoresEndsOnAWait(t *testing.T) {
+	waiter := &kvasir.Consumer[struct{}]{
+		Name: "waiter", Takes: []string{"other"},
+		Machine: macchina.StepFunc[struct{}, kvasir.In, kvasir.Out](func(s struct{}, in kvasir.In) (struct{}, []kvasir.Out) {
+			return s, []kvasir.Out{kvasir.Wait("a lock")}
+		}),
+		Initial: []struct{}{{}},
+	}
+	m := kvasir.Join(waiter, func(w world, msg kvasir.Msg) (struct{}, kvasir.In) {
+		return struct{}{}, kvasir.Delivery(msg.Type, nil)
+	}, func(w world, _ struct{}, o kvasir.Out) []kvasir.Outcome[world] { return nil })
+	sys := &kvasir.System[world]{Name: "waits", Members: []kvasir.Member[world]{m}, Initial: []world{{}}}
+	rep, _, _ := kvasir.CheckStage(kvasir.Whole{Workers: 1}, kvasir.Stage[world]{Sys: sys,
+		Ignores: []kvasir.Msg{{Type: "other", ID: "x"}}})
+	if !slices.Contains(rep.Broken, "ignores other x") {
+		t.Fatalf("broken %q", rep.Broken)
+	}
+}
