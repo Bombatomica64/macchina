@@ -479,11 +479,16 @@ func minimize(start int, next [][]Edge, end []int) (int, [][]Edge, []int, []int)
 }
 
 // ignores says m, another stage's event, changes nothing in w: Carried leaves w as it is, and every member that takes
-// it ends its run at once, publishing nothing and leaving w as it is.
+// it ends its run at once, publishing nothing and leaving w as it is. With harmless, a member's run of it may go on
+// (its commands, every answer each may get) as long as it publishes nothing and every way it ends leaves w as it is or
+// changed harmlessly.
 func (sys *System[W]) ignores(w W, m Msg, harmless func(before, after W) bool) error {
 	var out []sent[W]
 	s := SysState[W]{World: w, Queues: map[string][]queued{}, Running: map[string]*running{}, sent: &out}
 	sys.publish(&s, m)
+	if harmless != nil {
+		return sys.ignoresHarmlessly(w, s, &out, harmless, 0)
+	}
 	for len(s.Queues) > 0 {
 		name := slices.Sorted(func(yield func(string) bool) {
 			for n := range s.Queues {
@@ -503,8 +508,48 @@ func (sys *System[W]) ignores(w W, m Msg, harmless func(before, after W) bool) e
 	if len(out) > 1 {
 		return fmt.Errorf("a run of it published %s", out[1].msg.Type)
 	}
-	if !bytes.Equal(appendState(nil, s.World), appendState(nil, w)) && (harmless == nil || !harmless(w, s.World)) {
+	if !bytes.Equal(appendState(nil, s.World), appendState(nil, w)) {
 		return fmt.Errorf("it changes the world")
+	}
+	return nil
+}
+
+// ignoresHarmlessly runs the members' runs of an ignored event every way they may go (deliveries, every answer, no
+// outside event, no crash: a crash cuts them as it cuts any run) and checks each end.
+func (sys *System[W]) ignoresHarmlessly(w W, s SysState[W], out *[]sent[W], harmless func(before, after W) bool,
+	depth int) error {
+	if depth > 1000 {
+		return fmt.Errorf("a run of it doesn't end")
+	}
+	var evs []SysEvent
+	for _, e := range sys.events(s) {
+		if e.Kind == "deliver" || e.Kind == "answer" {
+			evs = append(evs, e)
+		}
+	}
+	if len(evs) == 0 {
+		if len(s.Running) > 0 {
+			return fmt.Errorf("a run of it is stuck")
+		}
+		if !bytes.Equal(appendState(nil, s.World), appendState(nil, w)) && !harmless(w, s.World) {
+			return fmt.Errorf("it changes the world")
+		}
+		return nil
+	}
+	for _, e := range evs {
+		n := sys.move(s, e)
+		if len(*out) > 1 {
+			return fmt.Errorf("a run of it published %s", (*out)[1].msg.Type)
+		}
+		if n.Queues == nil {
+			n.Queues = map[string][]queued{}
+		}
+		if n.Running == nil {
+			n.Running = map[string]*running{}
+		}
+		if err := sys.ignoresHarmlessly(w, n, out, harmless, depth+1); err != nil {
+			return err
+		}
 	}
 	return nil
 }
