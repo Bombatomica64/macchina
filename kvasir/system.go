@@ -62,6 +62,10 @@ type System[W any] struct {
 	// the code itself makes it fail (a command with errors only). Crashes stay: the pods are ours. For the intents
 	// (GUIDE.md, intents), what the system must do when nothing outside it breaks.
 	Reliable bool
+	// Fault, if set, says which facts besides an error are the outside failing (a download cut short, a store's fault
+	// a command reports in its fact): each is a failure as an error is, counted and bounded by Faults where they are,
+	// and none where Reliable (unless the command can't come out otherwise). nil: only errors.
+	Fault func(In) bool
 
 	live bool // the liveness exploration: Faults counted, the bus's fairness asked
 	// MaxStates bounds the exploration (default 200,000).
@@ -270,6 +274,9 @@ func (sys *System[W]) maxDeliver() int { return cmp.Or(sys.MaxDeliver, 2) }
 // counts says the exploration bounds the failures by Faults: the liveness one, and the safety one with BoundFaults.
 func (sys *System[W]) counts() bool { return sys.live || sys.BoundFaults }
 
+// fault says a fact is the outside failing: an error, or one Fault names.
+func (sys *System[W]) fault(f In) bool { return f.Name == Error || sys.Fault != nil && sys.Fault(f) }
+
 // finish ends a member's run: its event is acked, or NAKed back to the queue (a wait not counted), or sent to dead.
 func (sys *System[W]) finish(s *SysState[W], name string, e Ended) {
 	r := s.Running[name]
@@ -347,10 +354,10 @@ func (sys *System[W]) events(s SysState[W]) []SysEvent {
 		if len(outs) == 0 {
 			panic(fmt.Sprintf("kvasir: %s: %s's command %s has no outcome in its Effect", sys.Name, mb.name, cmd.Name))
 		}
-		// past Faults an outcome is no error, unless the command can't come out otherwise (forced, not the outside's)
-		onlyErrors := !slices.ContainsFunc(outs, func(o Outcome[W]) bool { return o.Fact.Name != Error })
+		// past Faults an outcome is no failure, unless the command can't come out otherwise (forced, not the outside's)
+		onlyFaults := !slices.ContainsFunc(outs, func(o Outcome[W]) bool { return !sys.fault(o.Fact) })
 		for i, o := range outs {
-			if o.Fact.Name == Error && !faults && !onlyErrors {
+			if sys.fault(o.Fact) && !faults && !onlyFaults {
 				continue
 			}
 			evs = append(evs, SysEvent{Kind: "answer", Member: mb.name, Index: i, Name: cmd.Name + ":" + o.Fact.Name})
@@ -434,7 +441,7 @@ func (sys *System[W]) move(s SysState[W], e SysEvent) SysState[W] {
 			s.World, fact = o.World, o.Fact
 		}
 		interrupted := fact.Name == Error && fact.Data == Interrupted
-		if fact.Name == Error && sys.counts() && !interrupted {
+		if sys.fault(fact) && sys.counts() && !interrupted {
 			s.Faults++
 		}
 		s.Running[e.Member].interrupted = interrupted

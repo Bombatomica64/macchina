@@ -36,7 +36,10 @@ and `rebuild/kvasir-explained.html` for people). Its paths are cited below as ex
    at rest in **one world** composed of the lifecycle models (`kvasir.Lift` puts each model on its part; one bus, one
    clock, one crash), **with the outside working** (`System.Reliable`: databases and APIs answer; pods are yours, so
    the crash stays). Where a model had an imagined outside for a neighbour, the neighbour's real publish now does it:
-   a *seam*, the contract between the two, written once (in the reference system, `carriedWhole`).
+   a *seam*, the contract between the two, written once (in the reference system, `carriedWhole`). Then **with the outside
+   failing finitely**: `Faults` failures (`BoundFaults`), an error or a fact `System.Fault` names (a download cut, a
+   store's fault reported in a fact), after which everything answers; each intent has its *form under faults*, the
+   same outcome or an alarm that says why not, checked in the same worlds.
 
 ### When the whole world is too big: stages
 

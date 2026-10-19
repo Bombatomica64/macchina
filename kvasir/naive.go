@@ -234,6 +234,11 @@ func (nv *naive[W]) crashAll(s *nstate[W], out *[]sent[W]) {
 	}
 }
 
+// fault says a fact is the outside failing: an error, or one the system's Fault names.
+func (nv *naive[W]) fault(f In) bool {
+	return f.Name == Error || nv.sys.Fault != nil && nv.sys.Fault(f)
+}
+
 // faultsLeft says the outside may still fail in s.
 func (nv *naive[W]) faultsLeft(s nstate[W]) bool {
 	if nv.sys.Reliable {
@@ -279,13 +284,13 @@ func (nv *naive[W]) moves(s nstate[W], noOutside bool) []nmove {
 		}
 		someOK := false
 		for _, o := range outs {
-			if o.Fact.Name != Error {
+			if !nv.fault(o.Fact) {
 				someOK = true
 			}
 		}
 		for i, o := range outs {
-			// an error is the outside failing, unless every outcome is one (the code's own)
-			if o.Fact.Name == Error && someOK && !nv.faultsLeft(s) {
+			// an error (or a fact Fault names) is the outside failing, unless every outcome is one (the code's own)
+			if nv.fault(o.Fact) && someOK && !nv.faultsLeft(s) {
 				continue
 			}
 			ms = append(ms, nmove{kind: "answer", member: mb.name, index: i, name: cmd.Name + ":" + o.Fact.Name})
@@ -353,7 +358,7 @@ func (nv *naive[W]) take(s nstate[W], m nmove) (st nstep[W]) {
 			n.World, fact = o.World, o.Fact
 		}
 		interrupted := fact.Name == Error && fact.Data == Interrupted
-		if fact.Name == Error && nv.sys.BoundFaults && !interrupted {
+		if nv.fault(fact) && nv.sys.BoundFaults && !interrupted {
 			n.Faults++
 		}
 		run, _ := mb.step(r.Run, fact)

@@ -233,6 +233,9 @@ func rsystem(seed uint64) *System[rworld] {
 	sys.Faults = r.IntN(3)
 	sys.BoundFaults = r.IntN(2) == 0
 	sys.Reliable = r.IntN(4) == 0
+	if r.IntN(3) == 0 { // a lock found held is the outside failing too
+		sys.Fault = func(f In) bool { return f.Name == "held" }
+	}
 	return sys
 }
 
