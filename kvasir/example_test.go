@@ -200,3 +200,76 @@ func TestIgnoresEndsOnAWait(t *testing.T) {
 		t.Fatalf("broken %q", rep.Broken)
 	}
 }
+
+// A later stage's input that carries the crash keeps what the crash leaves: here the lock a run held, released by its
+// host's end. (Before, the input's world, computed before the crash, came after it: the lock held for ever, and the
+// event redelivered waiting on it for ever.)
+func TestACrashInputKeepsWhatTheCrashLeaves(t *testing.T) {
+	type lw struct {
+		Go      bool `json:"go,omitempty"`      // the event sent
+		Crashed bool `json:"crashed,omitempty"` // the crash input taken
+		Lock    bool `json:"lock,omitempty"`
+	}
+	type held struct {
+		Lock bool `json:"lock,omitempty"`
+	}
+	locker := &kvasir.Consumer[held]{
+		Name: "locker", Takes: []string{"go"},
+		Machine: macchina.StepFunc[held, kvasir.In, kvasir.Out](func(s held, in kvasir.In) (held, []kvasir.Out) {
+			switch in.Name {
+			case kvasir.Deliver:
+				return s, []kvasir.Out{kvasir.Do("lock", nil)}
+			case "locked":
+				s.Lock = true
+				return s, []kvasir.Out{kvasir.Do("work", nil)}
+			case "held":
+				return s, []kvasir.Out{kvasir.Wait("the lock is held")}
+			}
+			return s, nil
+		}),
+		Initial: []held{{}},
+	}
+	m := kvasir.JoinEnd(locker, func(w lw, msg kvasir.Msg) (held, kvasir.In) {
+		return held{}, kvasir.Delivery(msg.Type, nil)
+	}, func(w lw, _ held, o kvasir.Out) []kvasir.Outcome[lw] {
+		n := w
+		switch {
+		case o.Name == "lock" && w.Lock:
+			return []kvasir.Outcome[lw]{{Fact: kvasir.Fact("held", nil), World: w}}
+		case o.Name == "lock":
+			n.Lock = true
+			return []kvasir.Outcome[lw]{{Fact: kvasir.Fact("locked", nil), World: n}}
+		}
+		return []kvasir.Outcome[lw]{{Fact: kvasir.Fact("done", nil), World: n}}
+	}, func(w lw, s held, _ kvasir.Ended) lw {
+		if s.Lock {
+			w.Lock = false
+		}
+		return w
+	})
+	sys := &kvasir.System[lw]{Name: "a crash input", Members: []kvasir.Member[lw]{m}, Initial: []lw{{}},
+		Crashes: -1, Reliable: true, MaxDeliver: 3,
+		Env: func(w lw) []kvasir.EnvEvent[lw] {
+			var evs []kvasir.EnvEvent[lw]
+			if !w.Go {
+				n := w
+				n.Go = true
+				evs = append(evs, kvasir.EnvEvent[lw]{Msg: kvasir.Msg{Type: "go", ID: "go"}, World: n, Input: true})
+			}
+			if !w.Crashed {
+				n := w
+				n.Crashed = true
+				evs = append(evs, kvasir.EnvEvent[lw]{World: n, Crash: true, Input: true})
+			}
+			return evs
+		},
+		Settled: []macchina.Invariant[lw]{{Name: "the lock is free", Check: func(w lw) error {
+			if w.Lock {
+				return fmt.Errorf("held")
+			}
+			return nil
+		}}}}
+	if rep, err := kvasir.CheckWhole(kvasir.Whole{Workers: 1}, sys); err != nil || !rep.Complete {
+		t.Fatalf("%v %q", err, rep.Broken)
+	}
+}

@@ -76,8 +76,8 @@ type System[W any] struct {
 const DeadType = "dead"
 
 // EnvEvent is an event the outside publishes, and the world after it. For a stage after the first (compose.go), it
-// may be a step of the stage before it: a crash (Crash, first), then its events (Msg, if it has a type, then More);
-// Input marks it.
+// may be a step of the stage before it: its world, a crash (Crash: every run cut short, in that world), then its
+// events (Msg, if it has a type, then More); Input marks it.
 type EnvEvent[W any] struct {
 	Msg   Msg
 	World W
@@ -390,10 +390,12 @@ func (sys *System[W]) move(s SysState[W], e SysEvent) SysState[W] {
 	switch e.Kind {
 	case "env":
 		ev := sys.Env(s.World)[e.Index]
+		// its world first (computed before the crash), then the crash: what the crash leaves (a host's end, a dead
+		// event's Carried) is kept
+		s.World = ev.World
 		if ev.Crash {
 			sys.crash(&s)
 		}
-		s.World = ev.World
 		if ev.Msg.Type != "" {
 			sys.publish(&s, ev.Msg)
 		}
