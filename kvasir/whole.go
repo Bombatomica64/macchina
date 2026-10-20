@@ -318,7 +318,7 @@ func explore[W any](o Whole, sys *System[W], st *stage[W]) (WholeReport, []*Inte
 				smu.Unlock()
 
 				fresh = fresh[:0]
-				evs, err := safeEvents(sys, f.s)
+				evs, env, err := safeEvents(sys, f.s)
 				if err != nil {
 					report("a state the model can't step from", err.Error(), f.id)
 				}
@@ -328,17 +328,13 @@ func explore[W any](o Whole, sys *System[W], st *stage[W]) (WholeReport, []*Inte
 				d := int(nodes.at(f.id).depth) + 1
 				r := int(nodes.at(f.id).root)
 				succ, labs, inputs = succ[:0], labs[:0], inputs[:0]
-				var env []EnvEvent[W]
-				if st != nil && sys.Env != nil {
-					env = sys.Env(f.s.World)
-				}
 				for i, e := range evs {
 					from := f.s
 					var out []sent[W]
 					if st != nil {
 						from.sent = &out
 					}
-					s2, err := safeMove(sys, from, e)
+					s2, err := safeMove(sys, from, e, env)
 					if err != nil { // a model that can't take the step: its path, and the step
 						report("a step the model can't take", fmt.Sprintf("%s: %v", e.EventName(), err), f.id)
 						continue
@@ -516,24 +512,26 @@ func explore[W any](o Whole, sys *System[W], st *stage[W]) (WholeReport, []*Inte
 	return rep, iface, err
 }
 
-// safeMove is sys.move, a panic of a model's load or effect (an index its world doesn't have) an error.
-func safeMove[W any](sys *System[W], s SysState[W], e SysEvent) (s2 SysState[W], err error) {
+// safeMove is sys.moveIn, a panic of a model's load or effect (an index its world doesn't have) an error.
+func safeMove[W any](sys *System[W], s SysState[W], e SysEvent, env []EnvEvent[W]) (s2 SysState[W], err error) {
 	defer func() {
 		if r := recover(); r != nil {
 			err = fmt.Errorf("panic: %v", r)
 		}
 	}()
-	return sys.move(s, e), nil
+	return sys.moveIn(s, e, env), nil
 }
 
-// safeEvents is sys.events, a panic of a model's effect (events asks each running member's next outcomes) an error.
-func safeEvents[W any](sys *System[W], s SysState[W]) (evs []SysEvent, err error) {
+// safeEvents is sys.events, with the outside's events it read (each of the state's steps reuses them), a panic of a
+// model's effect (events asks each running member's next outcomes) or of the outside an error.
+func safeEvents[W any](sys *System[W], s SysState[W]) (evs []SysEvent, env []EnvEvent[W], err error) {
 	defer func() {
 		if r := recover(); r != nil {
 			err = fmt.Errorf("panic: %v", r)
 		}
 	}()
-	return sys.events(s), nil
+	env = sys.envOf(s)
+	return sys.eventsIn(s, env), env, nil
 }
 
 // wholePath steps again from id's initial world along the steps that first reached it: the counterexample, as the

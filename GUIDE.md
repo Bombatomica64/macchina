@@ -138,6 +138,10 @@ In the order it mattered in the reference system:
 - **All cores** (`Whole.Workers`), and memory per state: about 50–80 bytes with `CheckWhole`.
 - **Stages** before more memory: four times the memory gave four times the states and no end; stages turned 41
   million states into 1.9 million, and finished a world that 48 GiB couldn't.
+- **The explorer's own work, not the models'**: in the reference system's stages the loads and effects were under 0.5% of the
+  time; a stage's outside (the interface before it) computed again for each of its steps was 49% (now once a state).
+  Partial-order reduction was studied and not built: no state-reducing POR is sound for kvasir's checks, and sleep
+  sets break "comes to rest" (`docs/por.md`, with the measurements).
 - Profile before optimising; keep `MaxStates`/`MaxHeap` on every exploration and a variable to pick the worlds; big
   explorations run by hand (or on a cluster), small ones in CI; respect the machine's RAM.
 

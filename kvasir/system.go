@@ -346,12 +346,22 @@ func (sys *System[W]) advance(s *SysState[W], name string, run any) {
 	}
 }
 
-func (sys *System[W]) events(s SysState[W]) []SysEvent {
+func (sys *System[W]) events(s SysState[W]) []SysEvent { return sys.eventsIn(s, sys.envOf(s)) }
+
+// envOf is the outside's events in s (nil without Env).
+func (sys *System[W]) envOf(s SysState[W]) []EnvEvent[W] {
+	if sys.Env == nil {
+		return nil
+	}
+	return sys.Env(s.World)
+}
+
+// eventsIn is events, with env the outside's events in s (envOf): an exploration computes them once a state, for its
+// events and each of its outside's steps (a stage's outside, the interface before it, is most of its steps).
+func (sys *System[W]) eventsIn(s SysState[W], env []EnvEvent[W]) []SysEvent {
 	var evs []SysEvent
-	if sys.Env != nil {
-		for i, e := range sys.Env(s.World) {
-			evs = append(evs, SysEvent{Kind: "env", Index: i, Name: e.Msg.Type})
-		}
+	for i, e := range env {
+		evs = append(evs, SysEvent{Kind: "env", Index: i, Name: e.Msg.Type})
 	}
 	for _, mb := range sys.Members {
 		r := s.Running[mb.name]
@@ -427,11 +437,17 @@ func (sys *System[W]) step(s SysState[W], e SysEvent) (SysState[W], []Out) {
 	return s, out
 }
 
-func (sys *System[W]) move(s SysState[W], e SysEvent) SysState[W] {
+func (sys *System[W]) move(s SysState[W], e SysEvent) SysState[W] { return sys.moveIn(s, e, nil) }
+
+// moveIn is move, with env the outside's events in s (envOf), or nil to compute them.
+func (sys *System[W]) moveIn(s SysState[W], e SysEvent, env []EnvEvent[W]) SysState[W] {
 	s = s.clone()
 	switch e.Kind {
 	case "env":
-		ev := sys.Env(s.World)[e.Index]
+		if env == nil {
+			env = sys.Env(s.World)
+		}
+		ev := env[e.Index]
 		// its world first (computed before the crash), then the crash: what the crash leaves (a host's end, a dead
 		// event's Carried) is kept
 		s.World = ev.World
