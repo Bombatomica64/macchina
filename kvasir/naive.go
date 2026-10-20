@@ -845,7 +845,19 @@ func ConfirmWhole[W any](n Naive, o Whole, sys *System[W]) (WholeReport, NaiveRe
 // interface: the same language (labels and ends after every word), minimal, the same weights, the same labels,
 // events published and ends at rest.
 func ConfirmStageTo[W any](n Naive, o Whole, s Stage[W]) (WholeReport, []*Interface[W], NaiveReport, error) {
-	rep, ifaces, err := CheckStageTo(o, s)
+	rep, ifaces, nrep, _, err := confirmStage(n, o, s, false)
+	return rep, ifaces, nrep, err
+}
+
+// ConfirmStageKept is ConfirmStageTo with CheckStageKept's Explored.
+func ConfirmStageKept[W any](n Naive, o Whole, s Stage[W]) (WholeReport, []*Interface[W], NaiveReport, *Explored[W],
+	error) {
+	return confirmStage(n, o, s, true)
+}
+
+func confirmStage[W any](n Naive, o Whole, s Stage[W], keep bool) (WholeReport, []*Interface[W], NaiveReport,
+	*Explored[W], error) {
+	rep, ifaces, kept, err := checkStage(o, s, keep)
 	nv := &naive[W]{sys: s.Sys, st: &s}
 	res := nv.explore(n)
 	var errs []string
@@ -856,7 +868,7 @@ func ConfirmStageTo[W any](n Naive, o Whole, s Stage[W]) (WholeReport, []*Interf
 		err = errors.Join(err, fmt.Errorf("%w: %s: %w", ErrDisagree, s.Sys.Name, res.errs))
 	}
 	if !rep.Complete || !res.rep.Complete || len(ifaces) == 0 {
-		return rep, ifaces, res.rep, err
+		return rep, ifaces, res.rep, kept, err
 	}
 	in := ifaces[0]
 	if math.Abs(in.Whole-res.whole) > 1e-9*max(1, math.Abs(res.whole)) {
@@ -894,7 +906,24 @@ func ConfirmStageTo[W any](n Naive, o Whole, s Stage[W]) (WholeReport, []*Interf
 	if d := joinDisagree(s.Sys.Name, errs); d != nil {
 		err = errors.Join(err, d)
 	}
-	return rep, ifaces, res.rep, err
+	return rep, ifaces, res.rep, kept, err
+}
+
+// ConfirmIgnores is e.CheckIgnores, confirmed by the second checker: the stage explored again by it with ignores in
+// place of its Ignores, and ConfirmWhole's comparisons.
+func ConfirmIgnores[W any](n Naive, o Whole, e *Explored[W], ignores []Msg) (WholeReport, NaiveReport, error) {
+	rep, err := e.CheckIgnores(o, ignores)
+	s := e.stage
+	s.Ignores = ignores
+	nv := &naive[W]{sys: s.Sys, st: &s}
+	res := nv.explore(n)
+	if d := compareReports(s.Sys, rep, res.rep); d != nil {
+		err = errors.Join(err, d)
+	}
+	if res.errs != nil {
+		err = errors.Join(err, fmt.Errorf("%w: %s: %w", ErrDisagree, s.Sys.Name, res.errs))
+	}
+	return rep, res.rep, err
 }
 
 // sameInterface walks d and in at once from their starts: after every word, the same labels out and the same ends;

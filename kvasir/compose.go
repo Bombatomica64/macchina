@@ -122,9 +122,21 @@ func CheckStage[W any](o Whole, s Stage[W]) (WholeReport, *Interface[W], error) 
 // CheckStageTo explores a stage: CheckWhole's checks, and its Interface for each audience (Stage.To, or the one of
 // Shows and Signals).
 func CheckStageTo[W any](o Whole, s Stage[W]) (WholeReport, []*Interface[W], error) {
+	rep, ifaces, _, err := checkStage(o, s, false)
+	return rep, ifaces, err
+}
+
+// CheckStageKept is CheckStageTo, and what its exploration found kept for Explored.CheckIgnores: the stage checked
+// again with other events to ignore, without exploring it again.
+func CheckStageKept[W any](o Whole, s Stage[W]) (WholeReport, []*Interface[W], *Explored[W], error) {
+	return checkStage(o, s, true)
+}
+
+func checkStage[W any](o Whole, s Stage[W], keep bool) (WholeReport, []*Interface[W], *Explored[W], error) {
 	st := &stage[W]{Stage: s, labels: map[string]int{"": 0}, labelList: []Label{{}}, obs: map[string]int{},
-		published: map[string]Msg{}}
-	return explore(o, s.Sys, st)
+		published: map[string]Msg{}, keep: keep}
+	rep, ifaces, err := explore(o, s.Sys, st)
+	return rep, ifaces, st.kept, err
 }
 
 // audiences are the stage's audiences: To, or one of Shows and Signals.
@@ -145,6 +157,8 @@ type stage[W any] struct {
 	obs       map[string]int
 	obsList   []W
 	published map[string]Msg
+	keep      bool         // keep what CheckStageKept returns
+	kept      *Explored[W] // and it, once explored
 }
 
 // visit checks a new state of the stage: the events it must ignore, and, at rest, what it leaves.
@@ -162,8 +176,12 @@ func (st *stage[W]) visit(s SysState[W], id uint32, ends *[]byte, report func(na
 		st.weights[id] = wt
 	}
 	st.mu.Unlock()
+	var wb []byte // the world's bytes, once for every ignored event
+	if len(st.Ignores) > 0 {
+		wb = appendState(nil, s.World)
+	}
 	for _, m := range st.Ignores {
-		if err := st.Sys.ignores(s.World, m, st.Harmless); err != nil {
+		if err := st.Sys.ignores(s.World, wb, m, st.Harmless); err != nil {
 			report("ignores "+m.Type+" "+m.ID, err.Error(), id)
 		}
 	}
@@ -481,13 +499,13 @@ func minimize(start int, next [][]Edge, end []int) (int, [][]Edge, []int, []int)
 // ignores says m, another stage's event, changes nothing in w: Carried leaves w as it is, and every member that takes
 // it ends its run at once, publishing nothing and leaving w as it is. With harmless, a member's run of it may go on
 // (its commands, every answer each may get) as long as it publishes nothing and every way it ends leaves w as it is or
-// changed harmlessly.
-func (sys *System[W]) ignores(w W, m Msg, harmless func(before, after W) bool) error {
+// changed harmlessly. wb is w's bytes (appendState).
+func (sys *System[W]) ignores(w W, wb []byte, m Msg, harmless func(before, after W) bool) error {
 	var out []sent[W]
 	s := SysState[W]{World: w, Queues: map[string][]queued{}, Running: map[string]*running{}, sent: &out}
 	sys.publish(&s, m)
 	if harmless != nil {
-		return sys.ignoresHarmlessly(w, s, &out, harmless, 0)
+		return sys.ignoresHarmlessly(w, wb, s, &out, harmless, 0)
 	}
 	for n := 0; len(s.Queues) > 0; n++ {
 		if n > 1000 { // a run of it that waits: its event comes back without counting, for ever
@@ -511,7 +529,7 @@ func (sys *System[W]) ignores(w W, m Msg, harmless func(before, after W) bool) e
 	if len(out) > 1 {
 		return fmt.Errorf("a run of it published %s", out[1].msg.Type)
 	}
-	if !bytes.Equal(appendState(nil, s.World), appendState(nil, w)) {
+	if !bytes.Equal(appendState(nil, s.World), wb) {
 		return fmt.Errorf("it changes the world")
 	}
 	return nil
@@ -519,13 +537,13 @@ func (sys *System[W]) ignores(w W, m Msg, harmless func(before, after W) bool) e
 
 // ignoresHarmlessly runs the members' runs of an ignored event every way they may go (deliveries, every answer, no
 // outside event, no crash: a crash cuts them as it cuts any run) and checks each end.
-func (sys *System[W]) ignoresHarmlessly(w W, s SysState[W], out *[]sent[W], harmless func(before, after W) bool,
-	depth int) error {
+func (sys *System[W]) ignoresHarmlessly(w W, wb []byte, s SysState[W], out *[]sent[W],
+	harmless func(before, after W) bool, depth int) error {
 	if depth > 1000 {
 		return fmt.Errorf("a run of it doesn't end")
 	}
 	var evs []SysEvent
-	for _, e := range sys.events(s) {
+	for _, e := range sys.eventsIn(s, nil) { // no outside: its events are not taken
 		if e.Kind == "deliver" || e.Kind == "answer" {
 			evs = append(evs, e)
 		}
@@ -534,7 +552,7 @@ func (sys *System[W]) ignoresHarmlessly(w W, s SysState[W], out *[]sent[W], harm
 		if len(s.Running) > 0 {
 			return fmt.Errorf("a run of it is stuck")
 		}
-		if !bytes.Equal(appendState(nil, s.World), appendState(nil, w)) && !harmless(w, s.World) {
+		if !bytes.Equal(appendState(nil, s.World), wb) && !harmless(w, s.World) {
 			return fmt.Errorf("it changes the world")
 		}
 		return nil
@@ -550,7 +568,7 @@ func (sys *System[W]) ignoresHarmlessly(w W, s SysState[W], out *[]sent[W], harm
 		if n.Running == nil {
 			n.Running = map[string]*running{}
 		}
-		if err := sys.ignoresHarmlessly(w, n, out, harmless, depth+1); err != nil {
+		if err := sys.ignoresHarmlessly(w, wb, n, out, harmless, depth+1); err != nil {
 			return err
 		}
 	}

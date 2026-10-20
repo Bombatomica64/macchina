@@ -66,6 +66,8 @@ const (
 	plantedQueueFails = "a delivery skipped as a duplicate by its event, whatever its failures"
 	plantedMinimize   = "the interface refined once"
 	plantedNoClosure  = "the interface's subsets without their internal steps"
+	// in the ignoring pass (ignoring.go)
+	plantedReplayLeaves = "the ignoring pass's states without the leaves of the exploration's tree"
 )
 
 // wnode is what is kept of a state: how it was first reached (its parent, the index of the step in its parent's
@@ -187,13 +189,12 @@ func explore[W any](o Whole, sys *System[W], st *stage[W]) (WholeReport, []*Inte
 		ends = make([][]byte, workers)
 	)
 	// the first violation of each condition, with its path
-	type violation struct{ name, text string }
 	var (
 		vmu        sync.Mutex
 		violations []violation
 		found      = map[string]bool{}
 	)
-	report := func(name, why string, id uint32) {
+	record := func(name, why string, id uint32, ignores bool) {
 		vmu.Lock()
 		defer vmu.Unlock()
 		if found[name] {
@@ -201,11 +202,13 @@ func explore[W any](o Whole, sys *System[W], st *stage[W]) (WholeReport, []*Inte
 		}
 		found[name] = true
 		violations = append(violations, violation{name, fmt.Sprintf("%s: %s: %s\n%s", sys.Name, name, why,
-			wholePath(sys, nodes, id))})
+			wholePath(sys, nodes, id)), ignores})
 	}
+	report := func(name, why string, id uint32) { record(name, why, id, false) }
+	reportIgnores := func(name, why string, id uint32) { record(name, why, id, true) }
 	check := func(s SysState[W], id uint32, w int) {
 		if st != nil {
-			st.visit(s, id, &ends[w], report)
+			st.visit(s, id, &ends[w], reportIgnores)
 		}
 		for _, inv := range sys.Invariants {
 			if err := inv.Check(s.World); err != nil {
@@ -488,6 +491,28 @@ func explore[W any](o Whole, sys *System[W], st *stage[W]) (WholeReport, []*Inte
 	heap()
 	rep.PeakHeap, rep.Elapsed = peak.Load(), time.Since(start)
 
+	if st != nil && st.keep {
+		kept := &Explored[W]{stage: st.Stage, nodes: nodes, rep: rep}
+		for _, v := range violations {
+			if !v.ignores {
+				kept.violations = append(kept.violations, v)
+			}
+		}
+		st.kept = kept
+	}
+	rep, err := verdict(sys, rep, violations)
+	return rep, iface, err
+}
+
+// violation is the first violation of a condition, with its path; ignores: of a stage's Ignores.
+type violation struct {
+	name, text string
+	ignores    bool
+}
+
+// verdict is rep with its violations, the known bugs apart, and the error: the violations, the known bugs that no
+// longer show, an exploration not complete.
+func verdict[W any](sys *System[W], rep WholeReport, violations []violation) (WholeReport, error) {
 	var err error
 	foundBug := map[string]bool{}
 	slices.SortFunc(violations, func(a, b violation) int { return strings.Compare(a.name, b.name) })
@@ -509,7 +534,7 @@ func explore[W any](o Whole, sys *System[W], st *stage[W]) (WholeReport, []*Inte
 	} else {
 		err = errors.Join(err, fmt.Errorf("kvasir: %s: not all explored: %s, %d states", sys.Name, rep.Stopped, rep.States))
 	}
-	return rep, iface, err
+	return rep, err
 }
 
 // safeMove is sys.moveIn, a panic of a model's load or effect (an index its world doesn't have) an error.

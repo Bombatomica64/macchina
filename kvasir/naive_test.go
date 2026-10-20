@@ -393,11 +393,73 @@ func TestTheSecondCheckerConfirmsTheStages(t *testing.T) {
 	}
 }
 
+// otherIgnores are the events a random stage's ignoring pass checks: those its Ignores may have, the ones it has left
+// out first, then the rest, and another stage's of a type a member takes.
+func otherIgnores(st Stage[rworld]) []Msg {
+	var out []Msg
+	cands := []Msg{{Type: rtype(rtypes - 1), ID: "other"}, {Type: rtype(rtypes - 2), ID: "other"},
+		{Type: "nobody's", ID: "other"}, {Type: rtype(1), ID: "later"}}
+	for _, m := range cands {
+		if !slices.Contains(st.Ignores, m) {
+			out = append(out, m)
+		}
+	}
+	return out
+}
+
+// The ignoring pass (Explored.CheckIgnores) is the stage's exploration again with the other events to ignore: on
+// random stages, the same report as CheckStageTo's with them (states, edges, states at rest, completeness, conditions
+// broken, known bugs), and the second checker's, exploring the stage with them again.
+func TestTheIgnoringPassIsTheExplorationAgain(t *testing.T) {
+	t.Parallel()
+	done, broke := 0, 0
+	for seed := range seeds {
+		st := rstage(seed)
+		if !small(st.Sys) {
+			continue
+		}
+		o := Whole{Workers: 2, MaxStates: rmax}
+		first, _, kept, _ := CheckStageKept(o, st)
+		if !first.Complete {
+			continue
+		}
+		ignores := otherIgnores(st)
+		rep, nrep, err := ConfirmIgnores(Naive{Raw: true, MaxStates: 20 * rmax}, o, kept, ignores)
+		if errors.Is(err, ErrDisagree) {
+			t.Errorf("seed %d: %s", seed, disagreement(err))
+			continue
+		}
+		again := st
+		again.Ignores = ignores
+		want, _, werr := CheckStageTo(o, again)
+		if rep.States != want.States || rep.Edges != want.Edges || rep.Settled != want.Settled ||
+			rep.Complete != want.Complete || !slices.Equal(rep.Broken, want.Broken) ||
+			len(rep.Bugs) != len(want.Bugs) || (err == nil) != (werr == nil) {
+			t.Errorf("seed %d: the ignoring pass %d states, %d edges, %d at rest, broken %q, %d bugs, error %v; "+
+				"explored again %d, %d, %d, broken %q, %d bugs, error %v", seed, rep.States, rep.Edges, rep.Settled,
+				rep.Broken, len(rep.Bugs), err != nil, want.States, want.Edges, want.Settled, want.Broken, len(want.Bugs),
+				werr != nil)
+		}
+		done++
+		if slices.ContainsFunc(nrep.Broken, func(b string) bool { return strings.HasPrefix(b, "ignores ") }) {
+			broke++
+		}
+	}
+	t.Logf("%d random ignoring passes confirmed (%d with an ignored event that changes something)", done, broke)
+	if done < int(seeds)*3/4 {
+		t.Errorf("only %d random stages small enough", done)
+	}
+	if broke == 0 {
+		t.Errorf("no ignoring pass broke an Ignores check: the test sees nothing")
+	}
+}
+
 // The second checker sees a mistake planted in the explorer: each of these, on the random systems, makes them
 // disagree somewhere.
 func TestTheSecondCheckerSeesAPlantedMistake(t *testing.T) {
 	defer func() { planted = "" }()
-	for _, p := range []string{plantedCollisions, plantedQueueFails, plantedMinimize, plantedNoClosure} {
+	for _, p := range []string{plantedCollisions, plantedQueueFails, plantedMinimize, plantedNoClosure,
+		plantedReplayLeaves} {
 		planted = p
 		caught := -1
 		for seed := range uint64(200) {
@@ -406,7 +468,16 @@ func TestTheSecondCheckerSeesAPlantedMistake(t *testing.T) {
 			if !small(rsystem(seed)) || !small(rstage(seed).Sys) {
 				continue
 			}
-			if p == plantedMinimize || p == plantedNoClosure {
+			if p == plantedReplayLeaves {
+				st := rstage(seed)
+				o := Whole{Workers: 1, MaxStates: rmax}
+				var rep WholeReport
+				var kept *Explored[rworld]
+				if rep, _, kept, _ = CheckStageKept(o, st); rep.Complete {
+					rep, _, err = ConfirmIgnores(Naive{Raw: true, MaxStates: 20 * rmax}, o, kept, otherIgnores(st))
+				}
+				complete = rep.Complete
+			} else if p == plantedMinimize || p == plantedNoClosure {
 				var rep WholeReport
 				rep, _, _, err = ConfirmStageTo(Naive{Raw: true, MaxStates: 20 * rmax}, Whole{Workers: 1, MaxStates: rmax},
 					rstage(seed))

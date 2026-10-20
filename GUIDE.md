@@ -60,7 +60,11 @@ Independent components multiply. When a world doesn't finish (`kvasir.CheckWhole
   earlier parts taken from the interface's sinks;
 - `Stage.Ignores`: every event another stage published that this one never hears from the stage before must change
   nothing here, checked in every state. Run the earlier stages again with the later stages' events; the last stage
-  checks its own in its single pass.
+  checks its own in its single pass. The second pass needn't explore again: `Ignores` changes no step, so
+  `CheckStageKept` keeps the tree the exploration reached its states by (about 12 bytes a state) and
+  `Explored.CheckIgnores` steps along it once a state, checking the new events on each distinct world: the same
+  report as exploring again, without its every successor, interface or backward pass (`ConfirmIgnores` confirms it
+  with the second checker).
 
 It is the whole exploration, not an approximation, when those checks pass and a stage's part of the world changes only
 by its own members, its outside and the labels. **Validate it once** with planted mistakes (mutation testing): put
@@ -161,10 +165,11 @@ distinguishable pairs, and its weights are summed again. `ConfirmWhole` and `Con
 fail (`ErrDisagree`) on any difference in states, edges, states at rest, conditions broken, states that can't come to
 rest, completeness, or interface. In macchina the two are compared on hundreds of random systems and stages (locks,
 waits, interruptions, shared queues, crashes, bounded faults, Carried, dead events; inputs carrying crashes,
-audiences, signals, ignored events, weights). Four mistakes planted in the explorer are each caught: 12-bit
-fingerprints, a delivery skipped as a duplicate whatever its failures, `minimize` stopped after one round, and subsets
-without their internal steps. `minimize` is also checked on random automata. A repository confirms its own small
-worlds with `ConfirmWhole`/`ConfirmStageTo` in place of `CheckWhole`/`CheckStageTo`.
+audiences, signals, ignored events, weights). Five mistakes planted in the explorer are each caught: 12-bit
+fingerprints, a delivery skipped as a duplicate whatever its failures, `minimize` stopped after one round, subsets
+without their internal steps, and an ignoring pass that skips the tree's leaves. `minimize` is also checked on random
+automata. A repository confirms its own small worlds with `ConfirmWhole`/`ConfirmStageTo` in place of
+`CheckWhole`/`CheckStageTo`.
 
 What it found in the explorer, on random stages and before any of them merged: an input carrying a crash took its
 world (computed before the crash) after the crash, losing what the crash left (a host's end, a dead event's `Carried`):
