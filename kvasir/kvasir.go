@@ -113,7 +113,8 @@ func PublishType(o Out) (string, bool) {
 type Consumer[S any] struct {
 	// Name is the bus consumer's (several consumers may share one reducer).
 	Name string
-	// Takes are the event types it takes.
+	// Takes are the event types it takes: DeadType for every consumer's dead events, DeadOf(name) for name's alone
+	// (delivered as that type).
 	Takes   []string
 	Machine macchina.Machine[S, In, Out]
 	// Initial are the states a run may start from: what the handler's load can return, abstracted.
@@ -279,6 +280,12 @@ func head[S any](r Run[S]) string {
 func (c *Consumer[S]) Check() (Report, error) {
 	if c.Name == "" || c.Machine == nil || len(c.Initial) == 0 || c.Deliveries == nil {
 		return Report{}, fmt.Errorf("kvasir: consumer %q: needs a Name, a Machine, Initial and Deliveries", c.Name)
+	}
+	if slices.Contains(c.Takes, DeadType) && slices.ContainsFunc(c.Takes, func(t string) bool {
+		return strings.HasPrefix(t, DeadType+".")
+	}) {
+		return Report{}, fmt.Errorf("kvasir: consumer %q: takes %s and a consumer's own (%s): the first is all of them",
+			c.Name, DeadType, DeadOf("<name>"))
 	}
 	budget := c.Budget
 	if budget == 0 {

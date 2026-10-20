@@ -19,7 +19,8 @@ import (
 //
 // The bus is JetStream's as the consumers see it: each member runs one event at a time; any event in its queue may
 // come next (a NAKed one comes back later, after others); a run that fails NAKs its event, which comes back until its
-// MaxDeliver-th failure sends it to dead (the event DeadType, for the members that take it), and a run that waits
+// MaxDeliver-th failure sends it to dead (the event DeadType, for the members that take it or DeadOf its consumer),
+// and a run that waits
 // (a wait fact: a lock held by another run) NAKs it without counting; a crash (a pod killed,
 // an OOM) cuts every run short and counts as a failure, the world keeping what the cut runs wrote. Ids are not
 // deduplicated: a publish of an id already on the bus lands again (JetStream drops it only within two minutes), so
@@ -76,8 +77,39 @@ type System[W any] struct {
 	Carried func(W, Msg) W
 }
 
-// DeadType is the event a member's give-up publishes (the bus's give-up).
+// DeadType is the event a member's give-up publishes (the bus's give-up). A member that takes it takes every
+// consumer's; one that takes DeadOf(name) only name's.
 const DeadType = "dead"
+
+// DeadOf is the type a member takes for the dead events of the consumer name alone (its queue's: a Shares pod's dead
+// events are its queue's): "dead.<name>". Its runs are delivered as that type, the event's Type staying DeadType, as
+// on a bus whose dead events go out on a subject per consumer with one envelope type. A member that acts only on its
+// own dead events, taking DeadType, would have each of the others' delivered too, every one interleaving with its
+// runs for nothing.
+func DeadOf(name string) string { return DeadType + "." + name }
+
+// DeadFrom is the consumer whose give-up a dead event is (its data's "consumer", as the bus publishes it); "" for
+// another event.
+func DeadFrom(m Msg) string {
+	if m.Type != DeadType {
+		return ""
+	}
+	d, _ := m.Data.(map[string]any)
+	c, _ := d["consumer"].(string)
+	return c
+}
+
+// Taken is the type of takes m is delivered as: DeadOf its consumer for a dead event taken so, else m's type; "" when
+// takes has neither.
+func Taken(takes []string, m Msg) string {
+	if c := DeadFrom(m); c != "" && slices.Contains(takes, DeadOf(c)) {
+		return DeadOf(c)
+	}
+	if slices.Contains(takes, m.Type) {
+		return m.Type
+	}
+	return ""
+}
 
 // EnvEvent is an event the outside publishes, and the world after it. For a stage after the first (compose.go), it
 // may be a step of the stage before it: its world, a crash (Crash: every run cut short, in that world), then its
@@ -254,7 +286,7 @@ func (s SysState[W]) clone() SysState[W] {
 	return s
 }
 
-// publish puts m in the queue of every member that takes its type.
+// publish puts m in the queue of every member that takes it (Taken).
 func (sys *System[W]) publish(s *SysState[W], m Msg) {
 	if s.sent != nil {
 		*s.sent = append(*s.sent, sent[W]{before: s.World, msg: m})
@@ -263,7 +295,7 @@ func (sys *System[W]) publish(s *SysState[W], m Msg) {
 		s.World = sys.Carried(s.World, m)
 	}
 	for _, mb := range sys.Members {
-		if mb.shares == "" && slices.Contains(mb.takes, m.Type) {
+		if mb.shares == "" && Taken(mb.takes, m) != "" {
 			s.Queues[mb.name] = append(s.Queues[mb.name], queued{Msg: m})
 		}
 	}

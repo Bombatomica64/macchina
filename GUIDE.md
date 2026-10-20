@@ -24,7 +24,10 @@ and `rebuild/kvasir-explained.html` for people). Its paths are cited below as ex
 2. **Each component that keeps state between runs gets a lifecycle model** (`kvasir.System`): its members (the real
    reducers, each with a hand-written `load`, what its handler reads from the world, and `effect`, how each command
    may change the world), a small world standing for the database, the bus (any queued event may come next, a failed
-   run NAKs, the MaxDeliver-th failure goes to dead, a wait NAKs without counting, one crash anywhere cuts every run),
+   run NAKs, the MaxDeliver-th failure goes to dead, a wait NAKs without counting, one crash anywhere cuts every run;
+   a member that acts only on one consumer's dead events, its own, takes `kvasir.DeadOf(name)`, not `DeadType`: every
+   other consumer's dead event delivered to it would interleave with its runs for nothing: in the reference system, a writer's
+   stage 31 times larger on a world with one fault),
    and the outside's events (`Env`, with a budget so the exploration ends). Checked: invariants in every state,
    `Settled` conditions at rest, and that every state can still come to rest (no loop for ever). **The loads and
    effects are the one place the proof is about a copy of the code**: keep them small and write them by reading the

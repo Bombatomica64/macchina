@@ -174,8 +174,12 @@ func (nv *naive[W]) carry(s *nstate[W], m Msg, out *[]sent[W]) {
 	if nv.sys.Carried != nil {
 		s.World = nv.sys.Carried(s.World, m)
 	}
+	var from string // a dead event's consumer
+	if d, ok := m.Data.(map[string]any); ok && m.Type == DeadType {
+		from, _ = d["consumer"].(string)
+	}
 	for _, mb := range nv.sys.Members {
-		if mb.shares != "" || !slices.Contains(mb.takes, m.Type) {
+		if mb.shares != "" || !slices.Contains(mb.takes, m.Type) && (from == "" || !slices.Contains(mb.takes, "dead."+from)) {
 			continue
 		}
 		s.Queues[mb.name] = append(s.Queues[mb.name], queued{Msg: m})

@@ -273,3 +273,77 @@ func TestACrashInputKeepsWhatTheCrashLeaves(t *testing.T) {
 		t.Fatalf("%v %q", err, rep.Broken)
 	}
 }
+
+// A member that takes DeadOf a consumer has only that consumer's dead events delivered, as that type; one that takes
+// DeadType has every consumer's. Here two consumers fail every event they take, to dead; at rest, "own" heard only
+// a's, "all" both.
+func TestAMemberTakesOneConsumersDeadEvents(t *testing.T) {
+	type dw struct {
+		Sent bool     `json:"sent,omitempty"`
+		Own  []string `json:"own,omitempty"` // what "own" was delivered: the type, and whose dead event
+		All  []string `json:"all,omitempty"`
+	}
+	failing := func(name string) kvasir.Member[dw] {
+		c := &kvasir.Consumer[struct{}]{Name: name, Takes: []string{"go"},
+			Machine: macchina.StepFunc[struct{}, kvasir.In, kvasir.Out](func(s struct{}, in kvasir.In) (struct{}, []kvasir.Out) {
+				return s, []kvasir.Out{kvasir.Fail("always")}
+			}),
+			Initial: []struct{}{{}}}
+		return kvasir.Join(c, func(w dw, m kvasir.Msg) (struct{}, kvasir.In) {
+			return struct{}{}, kvasir.Delivery(m.Type, nil)
+		}, func(dw, struct{}, kvasir.Out) []kvasir.Outcome[dw] { return nil })
+	}
+	hearing := func(name string, takes string, heard func(*dw) *[]string) kvasir.Member[dw] {
+		c := &kvasir.Consumer[string]{Name: name, Takes: []string{takes},
+			Machine: macchina.StepFunc[string, kvasir.In, kvasir.Out](func(s string, in kvasir.In) (string, []kvasir.Out) {
+				if in.Name == kvasir.Deliver {
+					return s, []kvasir.Out{kvasir.Do("hear", in.Type+" from "+s)}
+				}
+				return s, nil
+			}),
+			Initial:    []string{"a"},
+			Deliveries: func(string) []kvasir.In { return []kvasir.In{kvasir.Delivery(takes, nil)} },
+			Answers:    func(string, kvasir.Out) []kvasir.In { return []kvasir.In{kvasir.Fact("heard", nil)} }}
+		if _, err := c.Check(); err != nil {
+			t.Fatal(err)
+		}
+		return kvasir.Join(c, func(w dw, m kvasir.Msg) (string, kvasir.In) {
+			return kvasir.DeadFrom(m), kvasir.Delivery(kvasir.Taken(c.Takes, m), nil)
+		}, func(w dw, _ string, o kvasir.Out) []kvasir.Outcome[dw] {
+			n := w
+			h := heard(&n)
+			*h = append(slices.Clone(*h), o.Payload.(string))
+			slices.Sort(*h)
+			return []kvasir.Outcome[dw]{{Fact: kvasir.Fact("heard", nil), World: n}}
+		})
+	}
+	sys := &kvasir.System[dw]{Name: "own dead", Initial: []dw{{}}, Reliable: true, Crashes: -1, MaxDeliver: 1,
+		Members: []kvasir.Member[dw]{failing("a"), failing("b"),
+			hearing("own", kvasir.DeadOf("a"), func(w *dw) *[]string { return &w.Own }),
+			hearing("all", kvasir.DeadType, func(w *dw) *[]string { return &w.All })},
+		Env: func(w dw) []kvasir.EnvEvent[dw] {
+			if w.Sent {
+				return nil
+			}
+			return []kvasir.EnvEvent[dw]{{Msg: kvasir.Msg{Type: "go", ID: "go"}, World: dw{Sent: true}}}
+		},
+		Settled: []macchina.Invariant[dw]{{Name: "each heard its dead events", Check: func(w dw) error {
+			own, all := []string{"dead.a from a"}, []string{"dead from a", "dead from b"}
+			if w.Sent && (!slices.Equal(w.Own, own) || !slices.Equal(w.All, all)) {
+				return fmt.Errorf("own heard %q, all %q", w.Own, w.All)
+			}
+			return nil
+		}}}}
+	if rep, err := kvasir.CheckWhole(kvasir.Whole{Workers: 1}, sys); err != nil || !rep.Complete {
+		t.Fatalf("%v %q", err, rep.Broken)
+	}
+	// dead and a consumer's own together: the second is in the first
+	both := &kvasir.Consumer[struct{}]{Name: "both", Takes: []string{kvasir.DeadType, kvasir.DeadOf("a")},
+		Machine: macchina.StepFunc[struct{}, kvasir.In, kvasir.Out](func(s struct{}, _ kvasir.In) (struct{}, []kvasir.Out) {
+			return s, nil
+		}),
+		Initial: []struct{}{{}}, Deliveries: func(struct{}) []kvasir.In { return nil }}
+	if _, err := both.Check(); err == nil {
+		t.Error("a consumer taking dead and dead.a passed")
+	}
+}

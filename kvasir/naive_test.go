@@ -13,7 +13,7 @@ import (
 
 // Random systems, small, for the second checker (naive.go) to confirm the explorer on: members whose reducers write
 // the world, take a lock (released by their host's end, a crash too), publish, fail, wait and get interrupted, a
-// shared queue, crashes, bounded faults, a reliable outside, Carried, dead events; and, as stages, the outside of a
+// shared queue, crashes, bounded faults, a reliable outside, Carried, dead events (all, or one consumer's); and, as stages, the outside of a
 // later stage (inputs that carry crashes, the clock), audiences, signals, ends at rest, ignored events and weights.
 
 // rworld is a random system's world: four values (V[3] the lock), the outside's events left, a later stage's place in
@@ -66,8 +66,11 @@ func genMember(r *rand.Rand, name string) rmember {
 			m.takes = append(m.takes, rtype(i))
 		}
 	}
-	if r.IntN(4) == 0 {
+	switch r.IntN(6) {
+	case 0:
 		m.takes = append(m.takes, DeadType)
+	case 1: // one consumer's dead events alone (a member that isn't there: none)
+		m.takes = append(m.takes, DeadOf(fmt.Sprintf("m%d", r.IntN(3))))
 	}
 	if len(m.takes) == 0 {
 		m.takes = []string{rtype(r.IntN(rtypes))}
@@ -127,7 +130,7 @@ func (m rmember) consumer() *Consumer[rrun] {
 
 // member joins m to a system: its load reads its value; its commands' outcomes; its host releases the lock it holds.
 func (m rmember) member() Member[rworld] {
-	load := func(w rworld, msg Msg) (rrun, In) { return rrun{R: w.V[m.read]}, Delivery(msg.Type, nil) }
+	load := func(w rworld, msg Msg) (rrun, In) { return rrun{R: w.V[m.read]}, Delivery(Taken(m.takes, msg), nil) }
 	effect := func(w rworld, s rrun, o Out) []Outcome[rworld] {
 		var outs []Outcome[rworld]
 		fail := Outcome[rworld]{Fact: Fact(Error, nil), World: w}
