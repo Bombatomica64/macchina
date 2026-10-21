@@ -1,7 +1,7 @@
 package kvasir
 
 import (
-	"cmp"
+	"bytes"
 	"encoding/binary"
 	"math"
 	"reflect"
@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unsafe"
 )
 
 // A state's fingerprint is its bytes as stateEncoder writes them, hashed: what json.Marshal of the state would say, in
@@ -16,17 +17,25 @@ import (
 // JSON: the same exported fields (json:"-" left out), nil apart from empty where JSON tells them apart, and an
 // interface's dynamic type besides its value (which JSON can't tell apart), so two states taken for one are two whose
 // JSON is one; it may be finer, which only explores a state twice.
+//
+// Each type's encoder is built once, from its reflect.Type: a struct's fields as their offsets, a slice's or an
+// array's elements by their size, so encoding reads the value's memory where it is (no reflect.Value a field, no copy
+// of a map's keys and values one by one, no value boxed in an interface to be read).
 
-// encodeFunc appends v's bytes to b.
-type encodeFunc func(b []byte, v reflect.Value) []byte
+// encodeFunc appends the bytes of the value at p to b. It reads the value only while it runs.
+type encodeFunc func(b []byte, p unsafe.Pointer) []byte
+
+// encoder is a type's encoder, its id (what an interface's dynamic type is written as) and whether an interface
+// holding one of its values holds the value itself (a pointer's shape) or a pointer to it.
+type encoder struct {
+	enc    encodeFunc
+	id     uint32
+	direct bool
+}
 
 var (
-	encoders sync.Map // reflect.Type → encodeFunc
-	typeIDs  sync.Map // reflect.Type → uint32: an interface's dynamic type
-	nextType struct {
-		sync.Mutex
-		n uint32
-	}
+	encoders sync.Map // reflect.Type → *encoder
+	nextType uint32   // the last id given, under buildMu
 	timeType = reflect.TypeFor[time.Time]()
 )
 
@@ -35,34 +44,55 @@ func appendState(b []byte, v any) []byte {
 	if v == nil {
 		return append(b, 0)
 	}
-	rv := reflect.ValueOf(v)
-	return encoderOf(rv.Type())(b, rv)
+	e := encoderOf(reflect.TypeOf(v))
+	word := (*[2]unsafe.Pointer)(unsafe.Pointer(&v))[1]
+	if e.direct { // its own variable: a pointer to it escapes, and only here is one allocated
+		w := word
+		return e.enc(b, unsafe.Pointer(&w))
+	}
+	return e.enc(b, word)
+}
+
+// appendOf is appendState(b, *v), without boxing *v in an interface (a copy of it on the heap): the same bytes. v must
+// not point into the caller's stack frame for that (encodeFunc is a dynamic call, so v escapes): a buffer kept on the
+// heap that the caller copies its value into, as a worker's.
+func appendOf[T any](b []byte, v *T) []byte {
+	t := reflect.TypeFor[T]()
+	if t.Kind() == reflect.Interface { // appendState encodes its dynamic value
+		return appendState(b, any(*v))
+	}
+	return encoderOf(t).enc(b, unsafe.Pointer(v))
 }
 
 // encoderOf is t's encoder, built once: under buildMu, a recursive type's encoder calling itself through a
 // placeholder that only the builder sees until the encoder is whole, then published.
-func encoderOf(t reflect.Type) encodeFunc {
-	if f, ok := encoders.Load(t); ok {
-		return f.(encodeFunc)
+func encoderOf(t reflect.Type) *encoder {
+	if e, ok := encoders.Load(t); ok {
+		return e.(*encoder)
 	}
 	buildMu.Lock()
 	defer buildMu.Unlock()
-	building := map[reflect.Type]*encodeFunc{}
-	f := encoderBuilding(t, building)
-	for t, f := range building {
-		encoders.Store(t, *f)
+	if e, ok := encoders.Load(t); ok {
+		return e.(*encoder)
 	}
-	return f
+	building := map[reflect.Type]*encodeFunc{}
+	encoderBuilding(t, building)
+	for t, f := range building {
+		nextType++
+		encoders.Store(t, &encoder{enc: *f, id: nextType, direct: direct(t)})
+	}
+	e, _ := encoders.Load(t)
+	return e.(*encoder)
 }
 
 var buildMu sync.Mutex
 
 func encoderBuilding(t reflect.Type, building map[reflect.Type]*encodeFunc) encodeFunc {
-	if f, ok := encoders.Load(t); ok {
-		return f.(encodeFunc)
+	if e, ok := encoders.Load(t); ok {
+		return e.(*encoder).enc
 	}
 	if p, ok := building[t]; ok {
-		return func(b []byte, v reflect.Value) []byte { return (*p)(b, v) }
+		return func(b []byte, v unsafe.Pointer) []byte { return (*p)(b, v) }
 	}
 	p := new(encodeFunc)
 	building[t] = p
@@ -70,18 +100,12 @@ func encoderBuilding(t reflect.Type, building map[reflect.Type]*encodeFunc) enco
 	return *p
 }
 
-func typeID(t reflect.Type) uint32 {
-	if id, ok := typeIDs.Load(t); ok {
-		return id.(uint32)
-	}
-	nextType.Lock()
-	defer nextType.Unlock()
-	if id, ok := typeIDs.Load(t); ok {
-		return id.(uint32)
-	}
-	nextType.n++
-	typeIDs.Store(t, nextType.n)
-	return nextType.n
+// direct says an interface holding a value of t holds the value itself in its data word (a pointer, a map, a chan, a
+// func, a struct or an array of one of them alone), not a pointer to it: a zero value boxed then has a nil data word,
+// while a boxed copy of a value held by pointer is never at nil.
+func direct(t reflect.Type) bool {
+	z := reflect.New(t).Elem().Interface()
+	return (*[2]unsafe.Pointer)(unsafe.Pointer(&z))[1] == nil
 }
 
 func appendString(b []byte, s string) []byte {
@@ -89,108 +113,127 @@ func appendString(b []byte, s string) []byte {
 	return append(b, s...)
 }
 
+// sliceHeader is a slice's memory: reflect's own reading of it (a nil slice is one with no data).
+type sliceHeader struct {
+	data     unsafe.Pointer
+	len, cap int
+}
+
 // newEncoder builds t's encoder, sub giving the encoders of the types it holds (an interface's dynamic type's comes
 // from encoderOf when encoding: it is known only then).
 func newEncoder(t reflect.Type, sub func(reflect.Type) encodeFunc) encodeFunc {
 	if t == timeType {
-		return func(b []byte, v reflect.Value) []byte {
-			tm := v.Interface().(time.Time)
+		return func(b []byte, p unsafe.Pointer) []byte {
+			tm := (*time.Time)(p)
 			b = binary.AppendVarint(b, tm.UnixNano())
 			return appendString(b, tm.Location().String())
 		}
 	}
 	switch t.Kind() {
 	case reflect.Bool:
-		return func(b []byte, v reflect.Value) []byte {
-			if v.Bool() {
+		return func(b []byte, p unsafe.Pointer) []byte {
+			if *(*bool)(p) {
 				return append(b, 1)
 			}
 			return append(b, 0)
 		}
 	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
-		return func(b []byte, v reflect.Value) []byte { return binary.AppendVarint(b, v.Int()) }
+		switch t.Size() {
+		case 1:
+			return func(b []byte, p unsafe.Pointer) []byte { return binary.AppendVarint(b, int64(*(*int8)(p))) }
+		case 2:
+			return func(b []byte, p unsafe.Pointer) []byte { return binary.AppendVarint(b, int64(*(*int16)(p))) }
+		case 4:
+			return func(b []byte, p unsafe.Pointer) []byte { return binary.AppendVarint(b, int64(*(*int32)(p))) }
+		}
+		return func(b []byte, p unsafe.Pointer) []byte { return binary.AppendVarint(b, *(*int64)(p)) }
 	case reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64, reflect.Uintptr:
-		return func(b []byte, v reflect.Value) []byte { return binary.AppendUvarint(b, v.Uint()) }
-	case reflect.Float32, reflect.Float64:
-		return func(b []byte, v reflect.Value) []byte {
-			return binary.LittleEndian.AppendUint64(b, math.Float64bits(v.Float()))
+		switch t.Size() {
+		case 1:
+			return func(b []byte, p unsafe.Pointer) []byte { return binary.AppendUvarint(b, uint64(*(*uint8)(p))) }
+		case 2:
+			return func(b []byte, p unsafe.Pointer) []byte { return binary.AppendUvarint(b, uint64(*(*uint16)(p))) }
+		case 4:
+			return func(b []byte, p unsafe.Pointer) []byte { return binary.AppendUvarint(b, uint64(*(*uint32)(p))) }
+		}
+		return func(b []byte, p unsafe.Pointer) []byte { return binary.AppendUvarint(b, *(*uint64)(p)) }
+	case reflect.Float32:
+		return func(b []byte, p unsafe.Pointer) []byte {
+			return binary.LittleEndian.AppendUint64(b, math.Float64bits(float64(*(*float32)(p))))
+		}
+	case reflect.Float64:
+		return func(b []byte, p unsafe.Pointer) []byte {
+			return binary.LittleEndian.AppendUint64(b, math.Float64bits(*(*float64)(p)))
 		}
 	case reflect.String:
-		return func(b []byte, v reflect.Value) []byte { return appendString(b, v.String()) }
+		return func(b []byte, p unsafe.Pointer) []byte { return appendString(b, *(*string)(p)) }
 	case reflect.Slice:
 		if t.Elem().Kind() == reflect.Uint8 { // []byte: JSON's base64, here its bytes
-			return func(b []byte, v reflect.Value) []byte {
-				if v.IsNil() {
+			return func(b []byte, p unsafe.Pointer) []byte {
+				h := (*sliceHeader)(p)
+				if h.data == nil {
 					return append(b, 0)
 				}
 				b = append(b, 1)
-				return appendString(b, string(v.Bytes()))
+				return appendString(b, unsafe.String((*byte)(h.data), h.len))
 			}
 		}
-		elem := sub(t.Elem())
-		return func(b []byte, v reflect.Value) []byte {
-			if v.IsNil() {
+		elem, size := sub(t.Elem()), t.Elem().Size()
+		return func(b []byte, p unsafe.Pointer) []byte {
+			h := (*sliceHeader)(p)
+			if h.data == nil {
 				return append(b, 0)
 			}
 			b = append(b, 1)
-			b = binary.AppendUvarint(b, uint64(v.Len()))
-			for i := range v.Len() {
-				b = elem(b, v.Index(i))
+			b = binary.AppendUvarint(b, uint64(h.len))
+			for i := range h.len {
+				b = elem(b, unsafe.Add(h.data, uintptr(i)*size))
 			}
 			return b
 		}
 	case reflect.Array:
-		elem := sub(t.Elem())
-		return func(b []byte, v reflect.Value) []byte {
-			for i := range v.Len() {
-				b = elem(b, v.Index(i))
+		elem, size, n := sub(t.Elem()), t.Elem().Size(), t.Len()
+		return func(b []byte, p unsafe.Pointer) []byte {
+			for i := range n {
+				b = elem(b, unsafe.Add(p, uintptr(i)*size))
 			}
 			return b
 		}
 	case reflect.Map:
-		key, val := sub(t.Key()), sub(t.Elem())
-		stringKeys := t.Key().Kind() == reflect.String
-		return func(b []byte, v reflect.Value) []byte {
-			if v.IsNil() {
-				return append(b, 0)
-			}
-			b = append(b, 1)
-			b = binary.AppendUvarint(b, uint64(v.Len()))
-			keys := v.MapKeys()
-			if stringKeys {
-				slices.SortFunc(keys, func(x, y reflect.Value) int { return strings.Compare(x.String(), y.String()) })
-			} else { // the keys' own bytes give the order
-				slices.SortFunc(keys, func(x, y reflect.Value) int {
-					return cmp.Compare(string(key(nil, x)), string(key(nil, y)))
-				})
-			}
-			for _, k := range keys {
-				b = key(b, k)
-				b = val(b, v.MapIndex(k))
-			}
-			return b
-		}
+		return mapEncoder(t, sub)
 	case reflect.Pointer:
 		elem := sub(t.Elem())
-		return func(b []byte, v reflect.Value) []byte {
-			if v.IsNil() {
+		return func(b []byte, p unsafe.Pointer) []byte {
+			e := *(*unsafe.Pointer)(p)
+			if e == nil {
 				return append(b, 0)
 			}
-			return elem(append(b, 1), v.Elem())
+			return elem(append(b, 1), e)
 		}
 	case reflect.Interface:
-		return func(b []byte, v reflect.Value) []byte {
-			if v.IsNil() {
+		empty := t.NumMethod() == 0
+		return func(b []byte, p unsafe.Pointer) []byte {
+			words := (*[2]unsafe.Pointer)(p) // its type (or itab) and its data
+			if words[0] == nil {
 				return append(b, 0)
 			}
-			e := v.Elem()
-			b = binary.AppendUvarint(b, uint64(typeID(e.Type())))
-			return encoderOf(e.Type())(b, e)
+			var dt reflect.Type
+			if empty {
+				dt = reflect.TypeOf(*(*any)(p))
+			} else {
+				dt = reflect.NewAt(t, p).Elem().Elem().Type()
+			}
+			e := encoderOf(dt)
+			b = binary.AppendUvarint(b, uint64(e.id))
+			if e.direct {
+				return e.enc(b, unsafe.Pointer(&words[1]))
+			}
+			return e.enc(b, words[1])
 		}
 	case reflect.Struct:
 		type field struct {
-			index int
-			enc   encodeFunc
+			off uintptr
+			enc encodeFunc
 		}
 		var fields []field
 		for i := range t.NumField() {
@@ -198,16 +241,91 @@ func newEncoder(t reflect.Type, sub func(reflect.Type) encodeFunc) encodeFunc {
 			if !sf.IsExported() || sf.Tag.Get("json") == "-" {
 				continue
 			}
-			fields = append(fields, field{i, sub(sf.Type)})
+			fields = append(fields, field{sf.Offset, sub(sf.Type)})
 		}
-		return func(b []byte, v reflect.Value) []byte {
+		return func(b []byte, p unsafe.Pointer) []byte {
 			for _, f := range fields {
-				b = f.enc(b, v.Field(f.index))
+				b = f.enc(b, unsafe.Add(p, f.off))
 			}
 			return b
 		}
 	case reflect.Func, reflect.Chan, reflect.UnsafePointer:
-		return func(b []byte, v reflect.Value) []byte { return append(b, 0) } // JSON can't encode them either
+		return func(b []byte, p unsafe.Pointer) []byte { return append(b, 0) } // JSON can't encode them either
 	}
 	panic("kvasir: no fingerprint for " + t.String())
+}
+
+// mapEncoder is a map's encoder: its entries in the order of their keys (a string key's own order, another key's
+// bytes'), each key's bytes then its value's. The entries are copied once into two slices to be read in place, the
+// slices reused from one map to the next (a pool: maps are encoded at once by every worker, and in one another).
+func mapEncoder(t reflect.Type, sub func(reflect.Type) encodeFunc) encodeFunc {
+	kt, vt := t.Key(), t.Elem()
+	key, val := sub(kt), sub(vt)
+	ks, vs := kt.Size(), vt.Size()
+	kslice, vslice := reflect.SliceOf(kt), reflect.SliceOf(vt)
+	stringKeys := kt.Kind() == reflect.String
+	var pool sync.Pool // of *mapScratch
+	return func(b []byte, p unsafe.Pointer) []byte {
+		m := reflect.NewAt(t, p).Elem()
+		if m.IsNil() {
+			return append(b, 0)
+		}
+		b = append(b, 1)
+		n := m.Len()
+		b = binary.AppendUvarint(b, uint64(n))
+		if n == 0 {
+			return b
+		}
+		sc, _ := pool.Get().(*mapScratch)
+		if sc == nil {
+			sc = new(mapScratch)
+		}
+		if !sc.keys.IsValid() || sc.keys.Len() < n {
+			sc.keys, sc.vals = reflect.MakeSlice(kslice, n, n), reflect.MakeSlice(vslice, n, n)
+		}
+		it := &sc.it
+		it.Reset(m)
+		for i := 0; i < n && it.Next(); i++ {
+			sc.keys.Index(i).SetIterKey(it)
+			sc.vals.Index(i).SetIterValue(it)
+		}
+		it.Reset(reflect.Value{})
+		kp, vp := sc.keys.UnsafePointer(), sc.vals.UnsafePointer()
+		order := sc.order[:0]
+		for i := range n {
+			order = append(order, i)
+		}
+		if stringKeys {
+			slices.SortFunc(order, func(x, y int) int {
+				return strings.Compare(*(*string)(unsafe.Add(kp, uintptr(x)*ks)), *(*string)(unsafe.Add(kp, uintptr(y)*ks)))
+			})
+		} else { // the keys' own bytes give the order
+			kb, ends := sc.kb[:0], append(sc.ends[:0], 0)
+			for i := range n {
+				kb = key(kb, unsafe.Add(kp, uintptr(i)*ks))
+				ends = append(ends, len(kb))
+			}
+			slices.SortFunc(order, func(x, y int) int {
+				return bytes.Compare(kb[ends[x]:ends[x+1]], kb[ends[y]:ends[y+1]])
+			})
+			sc.kb, sc.ends = kb, ends
+		}
+		for _, i := range order {
+			b = key(b, unsafe.Add(kp, uintptr(i)*ks))
+			b = val(b, unsafe.Add(vp, uintptr(i)*vs))
+		}
+		sc.order = order
+		pool.Put(sc)
+		return b
+	}
+}
+
+// mapScratch is what a map's encoder reuses: its entries' copies (a slice of its keys, one of its values: at least as
+// long as the map, what is past it left from an earlier one), their order, the keys' bytes.
+type mapScratch struct {
+	keys, vals reflect.Value
+	it         reflect.MapIter
+	order      []int
+	kb         []byte
+	ends       []int
 }

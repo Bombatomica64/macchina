@@ -243,9 +243,12 @@ func explore[W any](o Whole, sys *System[W], st *stage[W]) (WholeReport, []*Inte
 		vmu.Unlock()
 		stop.Store(true)
 	}
-	// add records s, reached from node from by its idx-th step, unless it was seen; buf is the worker's
-	add := func(buf *[]byte, s SysState[W], from uint32, idx, d, r, w int) (uint32, bool) {
-		*buf = appendState((*buf)[:0], s)
+	// add records s, reached from node from by its idx-th step, unless it was seen; buf and box are the worker's (box
+	// a state's place on the heap, to read its bytes without boxing it: appendOf)
+	add := func(buf *[]byte, box *SysState[W], s SysState[W], from uint32, idx, d, r, w int) (uint32, bool) {
+		*box = s
+		*buf = appendOf((*buf)[:0], box)
+		*box = SysState[W]{}
 		f := fingerprint{maphash.Bytes(s1, *buf), maphash.Bytes(s2, *buf) | 1}
 		if planted == plantedCollisions {
 			f = fingerprint{f[0] & 0xfff, 1}
@@ -288,9 +291,10 @@ func explore[W any](o Whole, sys *System[W], st *stage[W]) (WholeReport, []*Inte
 		active int
 	)
 	var buf0 []byte
+	box0 := new(SysState[W])
 	for r, w := range sys.Initial {
 		s := SysState[W]{World: w}
-		if id, isNew := add(&buf0, s, ^uint32(0), 0, 0, r, 0); isNew {
+		if id, isNew := add(&buf0, box0, s, ^uint32(0), 0, 0, r, 0); isNew {
 			stack = append(stack, wframe[W]{s: s, id: id})
 		}
 	}
@@ -300,6 +304,8 @@ func explore[W any](o Whole, sys *System[W], st *stage[W]) (WholeReport, []*Inte
 		go func() {
 			defer wg.Done()
 			var buf []byte
+			box := new(SysState[W])
+			var out []sent[W] // what a step published, for a stage's labels
 			var fresh []wframe[W]
 			var succ []uint32
 			var labs [][]uint64
@@ -333,8 +339,8 @@ func explore[W any](o Whole, sys *System[W], st *stage[W]) (WholeReport, []*Inte
 				succ, labs, inputs = succ[:0], labs[:0], inputs[:0]
 				for i, e := range evs {
 					from := f.s
-					var out []sent[W]
 					if st != nil {
+						out = out[:0]
 						from.sent = &out
 					}
 					s2, err := safeMove(sys, from, e, env)
@@ -343,7 +349,7 @@ func explore[W any](o Whole, sys *System[W], st *stage[W]) (WholeReport, []*Inte
 						continue
 					}
 					s2.sent = nil
-					id, isNew := add(&buf, s2, f.id, i, d, r, w)
+					id, isNew := add(&buf, box, s2, f.id, i, d, r, w)
 					succ = append(succ, id)
 					if st != nil {
 						var in bool

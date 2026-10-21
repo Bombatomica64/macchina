@@ -275,7 +275,7 @@ func (sys *System[W]) member(name string) *Member[W] {
 func (s SysState[W]) clone() SysState[W] {
 	q := make(map[string][]queued, len(s.Queues))
 	for k, v := range s.Queues {
-		q[k] = slices.Clone(v)
+		q[k] = append(make([]queued, 0, len(v)+1), v...) // room for a publish
 	}
 	r := make(map[string]*running, len(s.Running))
 	for k, v := range s.Running {
@@ -359,26 +359,27 @@ func (sys *System[W]) envOf(s SysState[W]) []EnvEvent[W] {
 // eventsIn is events, with env the outside's events in s (envOf): an exploration computes them once a state, for its
 // events and each of its outside's steps (a stage's outside, the interface before it, is most of its steps).
 func (sys *System[W]) eventsIn(s SysState[W], env []EnvEvent[W]) []SysEvent {
-	var evs []SysEvent
+	evs := make([]SysEvent, 0, len(env)+len(sys.Members)+1)
 	for i, e := range env {
 		evs = append(evs, SysEvent{Kind: "env", Index: i, Name: e.Msg.Type})
 	}
+	var keys [2][]byte // a queue's events' bytes
 	for _, mb := range sys.Members {
 		r := s.Running[mb.name]
 		if r == nil {
 			// a queue is canonical: an event the same as the one before it (a duplicate, its failures too) would only
 			// lead to the same state
 			q := s.Queues[mb.qname()]
-			var prev []byte
 			for i := range q {
-				key := appendState(nil, q[i])
-				if planted == plantedQueueFails {
-					key = appendState(nil, q[i].Msg)
+				if len(q) > 1 { // keys[i%2] the event's bytes, keys[1-i%2] the one's before it
+					keys[i%2] = appendOf(keys[i%2][:0], &q[i])
+					if planted == plantedQueueFails {
+						keys[i%2] = appendOf(keys[i%2][:0], &q[i].Msg)
+					}
+					if i > 0 && bytes.Equal(keys[i%2], keys[1-i%2]) {
+						continue
+					}
 				}
-				if i > 0 && bytes.Equal(key, prev) {
-					continue
-				}
-				prev = key
 				evs = append(evs, SysEvent{Kind: "deliver", Member: mb.name, Index: i, Name: q[i].Msg.Type})
 			}
 			continue
@@ -516,10 +517,17 @@ func (sys *System[W]) moveIn(s SysState[W], e SysEvent, env []EnvEvent[W]) SysSt
 // canonical is a queue in the order of its events' bytes: any queued event may come next, so two queues with the same
 // events in another order are one state (the exploration would otherwise count every order of the same events).
 func canonical(q []queued) []queued {
+	var b []byte
+	ends := make([]int, len(q)+1)
+	for i := range q {
+		b = appendOf(b, &q[i])
+		ends[i+1] = len(b)
+	}
+	all := string(b)
 	keys := make([]string, len(q))
 	idx := make([]int, len(q))
 	for i := range q {
-		keys[i], idx[i] = string(appendState(nil, q[i])), i
+		keys[i], idx[i] = all[ends[i]:ends[i+1]], i
 	}
 	if slices.IsSortedFunc(idx, func(a, b int) int { return strings.Compare(keys[a], keys[b]) }) {
 		return q

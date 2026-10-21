@@ -107,7 +107,7 @@ func (e *Explored[W]) CheckIgnores(o Whole, ignores []Msg) (WholeReport, error) 
 		go func() {
 			defer wg.Done()
 			var fresh []wframe[W]
-			var buf []byte
+			sc := new(scratch[W])
 			for {
 				smu.Lock()
 				for len(stack) == 0 && active > 0 {
@@ -123,11 +123,11 @@ func (e *Explored[W]) CheckIgnores(o Whole, ignores []Msg) (WholeReport, error) 
 				active++
 				smu.Unlock()
 
-				buf = appendState(buf[:0], f.s.World)
-				fp := fingerprint{maphash.Bytes(s1, buf), maphash.Bytes(s2, buf) | 1}
+				sc.wb = sc.worldBytes(sc.wb, f.s.World)
+				fp := fingerprint{maphash.Bytes(s1, sc.wb), maphash.Bytes(s2, sc.wb) | 1}
 				if _, isNew := worlds[fp[0]%seenShards].lookup(fp, func() uint32 { return 0 }); isNew {
 					for _, m := range ignores {
-						if err := sys.ignores(f.s.World, buf, m, e.stage.Harmless); err != nil {
+						if err := sys.ignores(f.s.World, sc, m, e.stage.Harmless); err != nil {
 							report("ignores "+m.Type+" "+m.ID, err.Error(), f.id)
 						}
 					}
@@ -167,4 +167,59 @@ func (e *Explored[W]) CheckIgnores(o Whole, ignores []Msg) (WholeReport, error) 
 	smu.Unlock()
 	rep.Elapsed = time.Since(start)
 	return verdict(sys, rep, violations)
+}
+
+// checkedWorlds are the worlds whose ignored events a stage's exploration checked, by fingerprint (a state's check
+// reads only its world, stage.visit), in shards as the explorer's seen states (seenShard), with its memory bounded: a
+// shard full forgets what it had and starts again, and a world forgotten is only checked again, to the same verdict
+// (the models' steps are pure). At most checkedMax fingerprints, 16 bytes each, in all.
+type checkedWorlds struct {
+	shards [seenShards]checkedShard
+}
+
+const checkedMax = 1 << 22 // 64 MB
+
+type checkedShard struct {
+	mu   sync.Mutex
+	fps  []fingerprint
+	used int
+	_    [24]byte // apart from the next shard's lock
+}
+
+// add says f is new, adding it.
+func (c *checkedWorlds) add(f fingerprint) bool {
+	sh := &c.shards[f[0]%seenShards]
+	sh.mu.Lock()
+	defer sh.mu.Unlock()
+	if 4*(sh.used+1) > 3*len(sh.fps) {
+		n := max(2*len(sh.fps), 64)
+		if n > checkedMax/seenShards { // full: forget
+			n = len(sh.fps)
+			clear(sh.fps)
+			sh.used = 0
+		} else {
+			old := sh.fps
+			sh.fps, sh.used = make([]fingerprint, n), 0
+			for _, o := range old {
+				if o != (fingerprint{}) {
+					sh.insert(o)
+				}
+			}
+		}
+	}
+	return sh.insert(f)
+}
+
+func (sh *checkedShard) insert(f fingerprint) bool {
+	mask := uint64(len(sh.fps) - 1)
+	for i := (f[0] >> 8) & mask; ; i = (i + 1) & mask {
+		switch sh.fps[i] {
+		case f:
+			return false
+		case fingerprint{}:
+			sh.fps[i] = f
+			sh.used++
+			return true
+		}
+	}
 }
