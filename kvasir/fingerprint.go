@@ -16,7 +16,10 @@ import (
 // a compact form, a few times faster (CheckWhole's states are fingerprinted millions of times). Never coarser than the
 // JSON: the same exported fields (json:"-" left out), nil apart from empty where JSON tells them apart, and an
 // interface's dynamic type besides its value (which JSON can't tell apart), so two states taken for one are two whose
-// JSON is one; it may be finer, which only explores a state twice.
+// JSON is one; it may be finer, which only explores a state twice. Nor finer where it would count one state twice: a
+// slice or map field with omitempty, which JSON leaves out nil or empty, is written alike for both (as nil), as the
+// reducers' len reads them (a slice cloned or re-sliced to empty is the state a nil one is: macchina#26). Elsewhere
+// (no omitempty, an element, a map's value) JSON writes null apart from [] or {}, and so does the encoder.
 //
 // Each type's encoder is built once, from its reflect.Type: a struct's fields as their offsets, a slice's or an
 // array's elements by their size, so encoding reads the value's memory where it is (no reflect.Value a field, no copy
@@ -241,7 +244,11 @@ func newEncoder(t reflect.Type, sub func(reflect.Type) encodeFunc) encodeFunc {
 			if !sf.IsExported() || sf.Tag.Get("json") == "-" {
 				continue
 			}
-			fields = append(fields, field{sf.Offset, sub(sf.Type)})
+			enc := sub(sf.Type)
+			if omitEmpty(sf.Tag) {
+				enc = emptyAsNil(sf.Type, enc)
+			}
+			fields = append(fields, field{sf.Offset, enc})
 		}
 		return func(b []byte, p unsafe.Pointer) []byte {
 			for _, f := range fields {
@@ -253,6 +260,41 @@ func newEncoder(t reflect.Type, sub func(reflect.Type) encodeFunc) encodeFunc {
 		return func(b []byte, p unsafe.Pointer) []byte { return append(b, 0) } // JSON can't encode them either
 	}
 	panic("kvasir: no fingerprint for " + t.String())
+}
+
+// omitEmpty says a field's json tag has omitempty.
+func omitEmpty(tag reflect.StructTag) bool {
+	_, opts, _ := strings.Cut(tag.Get("json"), ",")
+	for opts != "" {
+		var o string
+		o, opts, _ = strings.Cut(opts, ",")
+		if o == "omitempty" {
+			return true
+		}
+	}
+	return false
+}
+
+// emptyAsNil is enc for a field with omitempty: a slice or a map of length zero written as a nil one (what JSON writes
+// for both: nothing), anything else as enc writes it.
+func emptyAsNil(t reflect.Type, enc encodeFunc) encodeFunc {
+	switch t.Kind() {
+	case reflect.Slice:
+		return func(b []byte, p unsafe.Pointer) []byte {
+			if (*sliceHeader)(p).len == 0 {
+				return append(b, 0)
+			}
+			return enc(b, p)
+		}
+	case reflect.Map:
+		return func(b []byte, p unsafe.Pointer) []byte {
+			if *(*unsafe.Pointer)(p) == nil || reflect.NewAt(t, p).Elem().Len() == 0 {
+				return append(b, 0)
+			}
+			return enc(b, p)
+		}
+	}
+	return enc
 }
 
 // mapEncoder is a map's encoder: its entries in the order of their keys (a string key's own order, another key's

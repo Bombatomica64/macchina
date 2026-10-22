@@ -393,6 +393,95 @@ func TestTheSecondCheckerConfirmsTheStages(t *testing.T) {
 	}
 }
 
+// nworld is a world whose countries end nil or empty by the path they took, as another system's value reducer's do
+// (macchina#26): a plan with none leaves them nil, a plan with one leaves them empty once its calendar is read (a
+// slice cloned from past its last element is empty, not nil). Left has omitempty, so JSON writes both alike, as
+// nothing; Kept hasn't, so JSON writes null apart from [].
+type nworld struct {
+	Left  []string `json:"left,omitempty"`
+	Kept  []string `json:"kept"`
+	Plans int      `json:"plans,omitempty"` // the plans the outside has left
+}
+
+// countries is the field the world's countries are in: Left, or Kept.
+func (w *nworld) countries(kept bool) *[]string {
+	if kept {
+		return &w.Kept
+	}
+	return &w.Left
+}
+
+// nilOrEmpty is the system: the outside publishes a plan, with a country or none; the calendar reads the first
+// country's calendar and takes it off the list.
+func nilOrEmpty(kept bool) *System[nworld] {
+	calendar := &Consumer[struct{}]{
+		Name: "calendar", Takes: []string{"plan"},
+		Machine: macchina.StepFunc[struct{}, In, Out](func(s struct{}, in In) (struct{}, []Out) {
+			switch in.Name {
+			case Deliver:
+				return s, []Out{Do("read", nil)}
+			case Error:
+				return s, []Out{Fail("read failed")}
+			}
+			return s, nil
+		}),
+		Initial:    []struct{}{{}},
+		Deliveries: func(struct{}) []In { return []In{Delivery("plan", nil)} },
+		Answers:    func(struct{}, Out) []In { return []In{Fact("read", nil)} },
+	}
+	member := Join(calendar, func(w nworld, m Msg) (struct{}, In) {
+		return struct{}{}, Delivery(m.Type, nil)
+	}, func(w nworld, _ struct{}, _ Out) []Outcome[nworld] {
+		read := w
+		c := read.countries(kept)
+		*c = slices.Clone((*c)[min(1, len(*c)):])
+		return []Outcome[nworld]{{Fact: Fact("read", nil), World: read}, {Fact: Fact(Error, nil), World: w}}
+	})
+	env := func(w nworld) []EnvEvent[nworld] {
+		if w.Plans == 0 {
+			return nil
+		}
+		one, none := nworld{}, nworld{}
+		*one.countries(kept) = []string{"IT"}
+		*none.countries(kept) = slices.Clone([]string(nil))
+		return []EnvEvent[nworld]{{Msg: Msg{Type: "plan", ID: "plan:IT"}, World: one},
+			{Msg: Msg{Type: "plan", ID: "plan:none"}, World: none}}
+	}
+	return &System[nworld]{Name: fmt.Sprintf("nil or empty, kept %v", kept), Members: []Member[nworld]{member},
+		Initial: []nworld{{Plans: 1}}, Env: env, Reliable: true}
+}
+
+// A state that holds a slice as nil on one path and as empty on another is the state JSON says it is: one where its
+// field has omitempty (JSON writes neither, the reducers' len reads 0 in both), two where it hasn't (null and []).
+// The explorer, the second checker and System.Check count the same states either way (macchina#26: the explorer
+// counted two where the others counted one), and the field without omitempty one state more for each the two paths
+// meet at.
+func TestNilAndEmptyAreOneStateWhereJSONSaysSo(t *testing.T) {
+	t.Parallel()
+	var states [2]int
+	for i, kept := range []bool{false, true} {
+		sys := nilOrEmpty(kept)
+		rep, nrep, err := ConfirmWhole(Naive{Raw: true}, Whole{Workers: 2}, sys)
+		if !rep.Complete || err != nil {
+			t.Fatalf("%s: complete %v, %v", sys.Name, rep.Complete, err)
+		}
+		srep, err := sys.Check()
+		if err != nil {
+			t.Fatalf("%s: System.Check: %v", sys.Name, err)
+		}
+		if rep.States != nrep.States || rep.States != srep.States {
+			t.Errorf("%s: the explorer %d states, the second checker %d, System.Check %d", sys.Name, rep.States,
+				nrep.States, srep.States)
+		}
+		t.Logf("%s: %d states, %d edges, %d at rest", sys.Name, rep.States, rep.Edges, rep.Settled)
+		states[i] = rep.States
+	}
+	if states[1] <= states[0] {
+		t.Errorf("with omitempty %d states, without %d: nil and empty taken for one where JSON tells them apart",
+			states[0], states[1])
+	}
+}
+
 // otherIgnores are the events a random stage's ignoring pass checks: those its Ignores may have, the ones it has left
 // out first, then the rest, and another stage's of a type a member takes.
 func otherIgnores(st Stage[rworld]) []Msg {
