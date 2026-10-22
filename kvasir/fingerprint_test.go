@@ -93,7 +93,13 @@ func refAppend(b []byte, v reflect.Value) []byte {
 			if !sf.IsExported() || sf.Tag.Get("json") == "-" {
 				continue
 			}
-			b = refAppend(b, v.Field(i))
+			f := v.Field(i)
+			if (f.Kind() == reflect.Slice || f.Kind() == reflect.Map) && f.Len() == 0 &&
+				slices.Contains(strings.Split(sf.Tag.Get("json"), ",")[1:], "omitempty") {
+				b = append(b, 0) // as nil: JSON leaves both out
+				continue
+			}
+			b = refAppend(b, f)
 		}
 		return b
 	case reflect.Func, reflect.Chan, reflect.UnsafePointer:
@@ -134,6 +140,10 @@ type (
 		List *flist
 		At   time.Time
 		Any  any
+		OS   []string       `json:"os,omitempty"`
+		OM   map[string]int `json:",omitempty"`
+		OB   []byte         `json:"ob,string,omitempty"`
+		OP   *[]int         `json:"op,omitempty"`
 	}
 	fkey struct {
 		A int
@@ -160,6 +170,8 @@ func TestTheEncoderReadsMemoryAsReflectReadsValues(t *testing.T) {
 		map[string]int{"b": 2, "a": 1, "c": 3}, []any{nil, 1, "1", onePtr{&n}, &n, map[string]any{"k": []any{1.5}}},
 		errors.New("e"), ferr{"why"}, time.Date(2026, 10, 21, 3, 0, 0, 5, time.UTC), struct{}{},
 		fkinds{}, benchWorld(), benchWorld().World,
+		fkinds{OS: []string{}, OM: map[string]int{}, OB: []byte{}, OP: &[]int{}, M: map[int]string{}, Bs: []byte{}},
+		fkinds{OS: []string{"a"}, OM: map[string]int{"a": 1}, OB: []byte{1}, OP: new([]int)},
 		fkinds{B: true, I8: -1, I16: -300, I32: 1 << 20, I: -1 << 40, U8: 200, U16: 60000, U32: 1 << 31, U: 1 << 50,
 			UP: 12, F32: -2.25, F64: math.Inf(1), S: "ü", Bs: []byte{0, 1}, Arr: [3]int16{1, -1, 2}, P: &n, PP: &ps,
 			M: map[int]string{3: "c", -1: "a", 10: "x"}, MK: map[fkey][]int{{1, "a"}: {1}, {0, "b"}: nil, {1, ""}: {}},
@@ -191,5 +203,49 @@ func TestTheEncoderReadsMemoryAsReflectReadsValues(t *testing.T) {
 	var a any = fkey{1, "a"}
 	if !bytes.Equal(appendOf(nil, &a), appendState(nil, a)) {
 		t.Errorf("appendOf of an interface and appendState disagree")
+	}
+}
+
+// The encoder tells nil from empty exactly where JSON does (macchina#26): not in a slice or map field with
+// omitempty, which JSON leaves out either way and the reducers' len reads alike; elsewhere (no omitempty, an element,
+// a map's value, behind a pointer) JSON writes null apart from [] and {}, and the encoder writes them apart too.
+func TestTheEncoderTellsNilFromEmptyWhereJSONDoes(t *testing.T) {
+	type (
+		omitS struct {
+			S []string `json:"s,omitempty"`
+		}
+		omitM struct {
+			M map[string]int `json:",omitempty"`
+		}
+		omitB struct {
+			B []byte `json:"b,omitempty"`
+		}
+		omitP struct {
+			P *[]string `json:"p,omitempty"`
+		}
+		keptS struct{ S []string }
+		keptM struct{ M map[string]int }
+		keptB struct{ B []byte }
+		inRun struct {
+			R Run[omitS] `json:"r"`
+		}
+	)
+	empty := []string{"IT"}[1:]
+	pairs := [][2]any{
+		{omitS{}, omitS{S: empty}}, {omitS{}, omitS{S: slices.Clone(empty)}}, {omitM{}, omitM{M: map[string]int{}}},
+		{omitB{}, omitB{B: []byte{}}}, {omitS{}, omitS{S: []string{""}}}, {omitM{}, omitM{M: map[string]int{"": 0}}},
+		{omitP{P: new([]string)}, omitP{P: &empty}}, {omitP{}, omitP{P: new([]string)}},
+		{keptS{}, keptS{S: empty}}, {keptM{}, keptM{M: map[string]int{}}}, {keptB{}, keptB{B: []byte{}}},
+		{[][]string{nil}, [][]string{{}}}, {map[string][]string{"k": nil}, map[string][]string{"k": {}}},
+		{[]omitS{{}}, []omitS{{S: empty}}}, {map[string]omitS{"k": {}}, map[string]omitS{"k": {S: empty}}},
+		{inRun{}, inRun{R: Run[omitS]{S: omitS{S: empty}, Queue: []Out{}, Published: []string{}, Fails: empty}}},
+		{SysState[omitS]{}, SysState[omitS]{Queues: map[string][]queued{}, Running: map[string]*running{}}},
+	}
+	for i, p := range pairs {
+		a, b := mustJSON(p[0]), mustJSON(p[1])
+		sameJSON := bytes.Equal(a, b)
+		if same := bytes.Equal(appendState(nil, p[0]), appendState(nil, p[1])); same != sameJSON {
+			t.Errorf("pair %d (%T): JSON %s and %s, the encoder same %v", i, p[0], a, b, same)
+		}
 	}
 }

@@ -138,7 +138,11 @@ In the order it mattered in the reference system:
 
 - **Each world only with the models it is about**: an idle component in the same world multiplies the states for
   nothing (773,593 → past 5 million with two idle ones).
-- **A compact fingerprint, not JSON** (kvasir's binary encoder; 64% of the time had been `json.Marshal`).
+- **A compact fingerprint, not JSON** (kvasir's binary encoder; 64% of the time had been `json.Marshal`). It tells
+  states apart exactly where their JSON does, never less (that would lose states) and not more where the two would
+  count one state twice: a nil and an empty slice or map are one state in a field with `omitempty` (JSON writes
+  neither, a reducer's `len` reads 0 in both, and a slice cloned or re-sliced to empty is ordinary Go), two elsewhere
+  (`null` and `[]`). The second checker and `System.Check`, keyed by the JSON, count the same states (macchina#26).
 - **All cores** (`Whole.Workers`), and memory per state: about 50–80 bytes with `CheckWhole`.
 - **Stages** before more memory: four times the memory gave four times the states and no end; stages turned 41
   million states into 1.9 million, and finished a world that 48 GiB couldn't.
