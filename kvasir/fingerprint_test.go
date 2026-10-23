@@ -90,7 +90,7 @@ func refAppend(b []byte, v reflect.Value) []byte {
 	case reflect.Struct:
 		for i := range t.NumField() {
 			sf := t.Field(i)
-			if !sf.IsExported() || sf.Tag.Get("json") == "-" {
+			if !encoded(sf) {
 				continue
 			}
 			f := v.Field(i)
@@ -153,6 +153,18 @@ type (
 		V    int
 		Next *flist
 	}
+	fin struct {
+		N   int
+		hid int
+		S   []string `json:",omitempty"`
+	}
+	fhidden int
+	fembeds struct {
+		fin
+		*flist
+		fhidden
+		Out int
+	}
 	onePtr  struct{ P *int }
 	oneArr  [1]*int
 	myBytes []byte
@@ -169,7 +181,7 @@ func TestTheEncoderReadsMemoryAsReflectReadsValues(t *testing.T) {
 		[2]string{"a", "b"}, &n, onePtr{&n}, onePtr{}, oneArr{&n}, map[string]int(nil), map[string]int{},
 		map[string]int{"b": 2, "a": 1, "c": 3}, []any{nil, 1, "1", onePtr{&n}, &n, map[string]any{"k": []any{1.5}}},
 		errors.New("e"), ferr{"why"}, time.Date(2026, 10, 21, 3, 0, 0, 5, time.UTC), struct{}{},
-		fkinds{}, benchWorld(), benchWorld().World,
+		fkinds{}, benchWorld(), benchWorld().World, fembeds{}, fembeds{fin{1, 2, []string{}}, &flist{V: 3}, 4, 5},
 		fkinds{OS: []string{}, OM: map[string]int{}, OB: []byte{}, OP: &[]int{}, M: map[int]string{}, Bs: []byte{}},
 		fkinds{OS: []string{"a"}, OM: map[string]int{"a": 1}, OB: []byte{1}, OP: new([]int)},
 		fkinds{B: true, I8: -1, I16: -300, I32: 1 << 20, I: -1 << 40, U8: 200, U16: 60000, U32: 1 << 31, U: 1 << 50,
@@ -240,6 +252,37 @@ func TestTheEncoderTellsNilFromEmptyWhereJSONDoes(t *testing.T) {
 		{[]omitS{{}}, []omitS{{S: empty}}}, {map[string]omitS{"k": {}}, map[string]omitS{"k": {S: empty}}},
 		{inRun{}, inRun{R: Run[omitS]{S: omitS{S: empty}, Queue: []Out{}, Published: []string{}, Fails: empty}}},
 		{SysState[omitS]{}, SysState[omitS]{Queues: map[string][]queued{}, Running: map[string]*running{}}},
+	}
+	for i, p := range pairs {
+		a, b := mustJSON(p[0]), mustJSON(p[1])
+		sameJSON := bytes.Equal(a, b)
+		if same := bytes.Equal(appendState(nil, p[0]), appendState(nil, p[1])); same != sameJSON {
+			t.Errorf("pair %d (%T): JSON %s and %s, the encoder same %v", i, p[0], a, b, same)
+		}
+	}
+}
+
+// An embedded struct whose type is unexported is in the bytes as in JSON, which writes its exported fields as the
+// outer struct's (macchina#28): two states apart only there are two, not one; its unexported fields and an embedded
+// value of an unexported non-struct type, which JSON leaves out, are left out.
+func TestTheEncoderReadsAnUnexportedEmbeddedStructAsJSONDoes(t *testing.T) {
+	type (
+		inner  struct{ N int }
+		byVal  struct{ inner }
+		byPtr  struct{ *inner }
+		tagged struct {
+			inner `json:"in"`
+		}
+		skipped struct {
+			inner `json:"-"`
+		}
+		deeper struct{ byVal }
+	)
+	pairs := [][2]any{
+		{byVal{inner{1}}, byVal{inner{2}}}, {byPtr{&inner{1}}, byPtr{&inner{2}}}, {byPtr{}, byPtr{&inner{}}},
+		{tagged{inner{1}}, tagged{inner{2}}}, {skipped{inner{1}}, skipped{inner{2}}}, {deeper{}, deeper{byVal{inner{1}}}},
+		{fembeds{}, fembeds{fin: fin{N: 1}}}, {fembeds{}, fembeds{fin: fin{hid: 1}}}, {fembeds{}, fembeds{fhidden: 1}},
+		{fembeds{}, fembeds{fin: fin{S: []string{}}}}, {fembeds{}, fembeds{flist: &flist{}}},
 	}
 	for i, p := range pairs {
 		a, b := mustJSON(p[0]), mustJSON(p[1])
