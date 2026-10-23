@@ -1,0 +1,11 @@
+/* The page around MacchinaView: ground, text, focus, links, scrollbars. Every colour is a token of the view's table
+   (web/README.md, Theme), so a theme restyles the page and the view together. Edit the theme block, not this one. */
+* { box-sizing: border-box; }
+html { background: var(--gall); scrollbar-color: var(--walnut-2) var(--gall); color-scheme: dark; }
+body { margin: 0; color: var(--linen); background: var(--gall); font: 15px/1.5 var(--ui); font-variant-numeric: tabular-nums; -webkit-font-smoothing: antialiased; }
+::selection { background: var(--gold); color: var(--gall); }
+:focus-visible { outline: 2px solid var(--gold); outline-offset: 3px; border-radius: 3px; }
+a { color: var(--gold); text-underline-offset: .2em; }
+main { max-width: 1360px; margin: 0 auto; padding: 8px 0 72px; }
+@media (max-width: 720px) { :root { --pad: 16px; } .mv-head .mv-title { font-size: 26px; } }
+@media (prefers-reduced-motion: reduce) { * { animation-duration: .01ms !important; transition-duration: .01ms !important; } }

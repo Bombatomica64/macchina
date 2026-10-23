@@ -8,7 +8,7 @@
   --madder: #d8452c; --madder-ink: #f58a6c; --madder-deep: #5e1a10;
   --woad-1: #2b4f7c; --woad-2: #4a78ad; --woad-3: #8fb3dc; --weld: #e5bd3e; --lichen: #a26fac; --lichen-pink: #d99ab8;
   --green: #8aa556; --sea: #6fb0a8; --gold: #f6d372;
-  --card-fill: var(--card-fill); --chip-fill: #2a2119; --chip-lit-fill: #3a2d12;
+  --card-fill: rgba(59, 42, 28, .55); --chip-fill: #2a2119; --chip-lit-fill: #3a2d12;
   --pop-fill: #241b13; --pop-shadow: rgba(0, 0, 0, .55);
   --start-fill: #2c3a1c; --start-ink: #c5d99a;
   --off-machine: var(--madder);

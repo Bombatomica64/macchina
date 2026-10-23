@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="@LANG@">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>@TITLE@</title>
+<style id="view">
+@CSS@
+</style>
+<style id="page">
+@PAGE@
+</style>
+<!-- THEME: edit this block (or the --theme file and rebuild). Only custom properties of web/README.md's Theme table. -->
+<style id="theme">
+@THEME@
+</style>
+</head>
+<body>
+<main id="machine"><noscript><p>This page draws the machine with a script.</p></noscript></main>
+<script id="machine-data" type="application/json">@DATA@</script>
+<script>
+@JS@
+MacchinaView.render(document.getElementById('machine'),
+  JSON.parse(document.getElementById('machine-data').textContent));
+</script>
+</body>
+</html>

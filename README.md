@@ -178,6 +178,22 @@ if err := macchina.CheckGolden("docs/hermod.mmd", d.Mermaid()); err != nil {
 
 Regenerate committed diagrams with `MACCHINA_UPDATE=1 go test ./...`.
 
+### An animated page of a system
+
+`Mermaid()` draws the phases of one reducer. To draw a whole system (services,
+components, the numbered events between them, runs stepped and replayed), use
+MacchinaView and build one offline page from its contract
+([web/README.md](web/README.md)):
+
+```
+web/build-page.sh --theme theme.css contract.json > machine.html
+```
+
+Build the contract from the code (`kvasir.Edges` gives the routes), not by hand.
+The theme is a separate block of custom properties (`--theme`), so the page can wear a
+repo's own tokens and be edited afterwards. Agents: `.claude/skills/machine-page/SKILL.md`
+has the steps. It needs `python3`.
+
 ## Examples
 
 The tests check the kit on three small machines (`examples_test.go`):
