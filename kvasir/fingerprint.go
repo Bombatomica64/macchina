@@ -14,7 +14,7 @@ import (
 
 // A state's fingerprint is its bytes as stateEncoder writes them, hashed: what json.Marshal of the state would say, in
 // a compact form, a few times faster (CheckWhole's states are fingerprinted millions of times). Never coarser than the
-// JSON: the same exported fields (json:"-" left out), nil apart from empty where JSON tells them apart, and an
+// JSON: the same exported fields (json:"-" left out, an unexported embedded struct's own taken in), nil apart from empty where JSON tells them apart, and an
 // interface's dynamic type besides its value (which JSON can't tell apart), so two states taken for one are two whose
 // JSON is one; it may be finer, which only explores a state twice. Nor finer where it would count one state twice: a
 // slice or map field with omitempty, which JSON leaves out nil or empty, is written alike for both (as nil), as the
@@ -241,7 +241,7 @@ func newEncoder(t reflect.Type, sub func(reflect.Type) encodeFunc) encodeFunc {
 		var fields []field
 		for i := range t.NumField() {
 			sf := t.Field(i)
-			if !sf.IsExported() || sf.Tag.Get("json") == "-" {
+			if !encoded(sf) {
 				continue
 			}
 			enc := sub(sf.Type)
@@ -260,6 +260,23 @@ func newEncoder(t reflect.Type, sub func(reflect.Type) encodeFunc) encodeFunc {
 		return func(b []byte, p unsafe.Pointer) []byte { return append(b, 0) } // JSON can't encode them either
 	}
 	panic("kvasir: no fingerprint for " + t.String())
+}
+
+// encoded says a struct's field is in its bytes: one JSON writes, exported and not json:"-", or embedded as a struct
+// (or a pointer to one) whose type is unexported, whose exported fields JSON writes as the outer struct's
+// (macchina#28).
+func encoded(sf reflect.StructField) bool {
+	if sf.Tag.Get("json") == "-" {
+		return false
+	}
+	if sf.IsExported() {
+		return true
+	}
+	t := sf.Type
+	if t.Kind() == reflect.Pointer {
+		t = t.Elem()
+	}
+	return sf.Anonymous && t.Kind() == reflect.Struct
 }
 
 // omitEmpty says a field's json tag has omitempty.
