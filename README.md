@@ -226,6 +226,17 @@ system stage by stage along its events (`kvasir/example_test.go` shows all four 
 
 How to apply it to a codebase, in order, with what "done" means and when to stop: [GUIDE.md](GUIDE.md).
 
+## game and lp: strategies and exact LP on explicit state graphs
+
+`game` solves explicit games (Max: declared controllable decisions; Min: the environment; Random: known exact
+distributions) for reachability, safety, Büchi, co-Büchi, parity, discounted, mean-payoff and stochastic
+reachability objectives, exactly, with positional strategies for both players and certificates a separate checker
+verifies; `FromGraph` builds an arena from an explored state graph with a per-event owner classification. `lp`
+solves linear programs exactly with checkable certificates. Both follow the reductions of OpenAI's "Strongly
+polynomial linear programming" where they are practical and say where they use classical reference algorithms
+instead: [docs/games.md](docs/games.md). Neither is used by the explorers, and `scripts/vendor-into.sh` does not
+copy them.
+
 ## Distribution
 
 Consumers such as `example.local` build in Docker and CI with public modules
