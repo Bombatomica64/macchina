@@ -110,6 +110,10 @@ const (
 	Adversarial
 	// Cooperative resolves Random vertices by Max.
 	Cooperative
+	// AlmostSure keeps the probabilities and asks whether Max wins with probability 1: values are 1 where Max wins
+	// almost surely and 0 where Min makes Max lose with positive probability. Supported for Büchi (the classical
+	// attractor algorithm, certificate CertAlmostSureBuchi); the other objectives are unsupported under it.
+	AlmostSure
 )
 
 func (c Chance) String() string {
@@ -120,6 +124,8 @@ func (c Chance) String() string {
 		return "adversarial"
 	case Cooperative:
 		return "cooperative"
+	case AlmostSure:
+		return "almost-sure"
 	}
 	return fmt.Sprintf("chance(%d)", int(c))
 }
@@ -161,12 +167,17 @@ const (
 	// from a won vertex has even maximal priority, with MinStrategy fixed every cycle reachable from a lost
 	// vertex has odd maximal priority.
 	CertParityRegions = "parity_regions"
+	// CertAlmostSureBuchi: Büchi under Chance AlmostSure. Level is 0 at won vertices; at lost ones the round k >= 1
+	// of the attractor algorithm that removed it, and Rank its distance to the round's trap (rank 0: the trap,
+	// which holds no target vertex). See checkAlmostSureBuchi.
+	CertAlmostSureBuchi = "almost_sure_buchi"
 )
 
 // Certificate is the evidence Check verifies.
 type Certificate struct {
 	Kind           string
 	HLower, HUpper []*big.Rat
+	Level, Rank    []int // CertAlmostSureBuchi only
 }
 
 // Solution is the outcome: the value of every vertex for Max, positional strategies of both players that are
@@ -207,7 +218,20 @@ func Solve(a *Arena, obj Objective, opt Options) (*Solution, error) {
 	}
 	var s *Solution
 	var err error
-	resolved := a.Deterministic() || opt.Chance != Probabilistic
+	resolved := a.Deterministic() || opt.Chance == Adversarial || opt.Chance == Cooperative
+	if opt.Chance == AlmostSure && obj.Kind.qualitative() && obj.Kind != Buchi {
+		return nil, lp.Unsupported("%s under Chance AlmostSure is not implemented (Büchi is)", obj.Kind)
+	}
+	switch {
+	case obj.Kind == Buchi && opt.Chance == AlmostSure:
+		s = solveAlmostSureBuchi(a, obj.Target)
+	case obj.Kind == Buchi || obj.Kind == CoBuchi || obj.Kind == Parity:
+		if !resolved {
+			return nil, lp.Unsupported("%s on an arena with random vertices: quantitative stochastic parity (the "+
+				"paper's priority mean payoff) is not implemented; use Chance: AlmostSure (Büchi) or Adversarial", obj.Kind)
+		}
+		s, err = solveQualitative(a, obj, opt)
+	}
 	switch obj.Kind {
 	case Reachability, Safety:
 		if resolved {
@@ -217,12 +241,7 @@ func Solve(a *Arena, obj Objective, opt Options) (*Solution, error) {
 		}
 	case StochasticReach:
 		s, err = solveReachType(a, obj, opt)
-	case Buchi, CoBuchi, Parity:
-		if !resolved {
-			return nil, lp.Unsupported("%s on an arena with random vertices: quantitative stochastic parity (the "+
-				"paper's priority mean payoff) is not implemented; use Chance: Adversarial for sure winning", obj.Kind)
-		}
-		s, err = solveQualitative(a, obj, opt)
+	case Buchi, CoBuchi, Parity: // above
 	case Discounted:
 		s, err = solveDiscounted(a, obj.Lambda, opt)
 	case MeanPayoff:

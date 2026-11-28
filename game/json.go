@@ -117,6 +117,8 @@ type certJSON struct {
 	Kind   string   `json:"kind"`
 	HLower []string `json:"h_lower,omitempty"`
 	HUpper []string `json:"h_upper,omitempty"`
+	Levels []int    `json:"levels,omitempty"` // almost_sure_buchi, one per vertex in arena order
+	Ranks  []int    `json:"ranks,omitempty"`
 }
 
 type solutionJSON struct {
@@ -137,7 +139,8 @@ func fmtRats(v []*big.Rat) []string {
 // SolutionJSON writes s in the shared outcome format (vertex ids, successor ids).
 func SolutionJSON(a *Arena, s *Solution) ([]byte, error) {
 	sj := solutionJSON{Values: map[string]string{}, StrategyMax: map[string]int{}, StrategyMin: map[string]int{},
-		Certificate: certJSON{Kind: s.Certificate.Kind, HLower: fmtRats(s.Certificate.HLower), HUpper: fmtRats(s.Certificate.HUpper)}}
+		Certificate: certJSON{Kind: s.Certificate.Kind, HLower: fmtRats(s.Certificate.HLower), HUpper: fmtRats(s.Certificate.HUpper),
+			Levels: s.Certificate.Level, Ranks: s.Certificate.Rank}}
 	for v := 0; v < a.NumVertices(); v++ {
 		id := strconv.Itoa(a.Vertex(v).ID)
 		sj.Values[id] = s.Values[v].RatString()
@@ -168,7 +171,7 @@ func ParseSolution(a *Arena, obj Objective, data []byte) (*Solution, error) {
 	}
 	s := &Solution{Objective: obj, Values: make([]*big.Rat, a.NumVertices()),
 		MaxStrategy: newStrategy(a.NumVertices()), MinStrategy: newStrategy(a.NumVertices()),
-		Certificate: Certificate{Kind: sj.Certificate.Kind}}
+		Certificate: Certificate{Kind: sj.Certificate.Kind, Level: sj.Certificate.Levels, Rank: sj.Certificate.Ranks}}
 	for id, x := range sj.Values {
 		n, err := strconv.Atoi(id)
 		if err != nil {
