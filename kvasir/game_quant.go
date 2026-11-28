@@ -758,3 +758,6 @@ func cmpFrac(a, b, c, d int64) int {
 	}
 	return new(big.Int).Mul(big.NewInt(a), big.NewInt(d)).Cmp(new(big.Int).Mul(big.NewInt(c), big.NewInt(b)))
 }
+
+func ratOne() *big.Rat          { return big.NewRat(1, 1) }
+func ratFrac(a, b int) *big.Rat { return big.NewRat(int64(a), int64(b)) }

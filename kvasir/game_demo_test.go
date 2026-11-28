@@ -1,13 +1,17 @@
 package kvasir_test
 
 import (
+	"errors"
 	"fmt"
 	"math/big"
+	"os"
 	"testing"
 	"time"
 
 	"github.com/Bombatomica64/macchina"
+	"github.com/Bombatomica64/macchina/game"
 	"github.com/Bombatomica64/macchina/kvasir"
+	"github.com/Bombatomica64/macchina/lp"
 )
 
 // A production-shaped retry and compensation workflow, the game layer's demonstration (docs/games-kvasir.md).
@@ -294,6 +298,55 @@ func TestDemoQuantitative(t *testing.T) {
 		// blind to its attempts, the writer can't retry safely: compensating at once is the best it can do
 		if c.blind != (cs.Value.Cmp(succ.PolicyValue) == 0) {
 			t.Errorf("blind %v: compensating at once %s, the best policy %s", c.blind, cs.Value.RatString(), succ.PolicyValue.RatString())
+		}
+	}
+}
+
+// The demo's questions with package game's solvers in place of the acyclic one (KVASIR_GAME_LP=1: they take
+// seconds to minutes): the same values, and the cost of each route.
+func TestDemoWithPackageGame(t *testing.T) {
+	if os.Getenv("KVASIR_GAME_LP") == "" {
+		t.Skip("KVASIR_GAME_LP=1 runs it")
+	}
+	probs := map[string]map[string]string{"push": {"ok": "17/20", "transient": "1/10", "rejected": "1/20"}}
+	ticks := 1
+	if os.Getenv("KVASIR_GAME_LP") == "2" {
+		ticks = 2
+	}
+	sys := demoOf(ticks, false, false, true, true, 3)
+	a, err := kvasir.BuildArena(kvasir.Game[dw]{Sys: sys, Probabilities: probs}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pushed := func(w dw) bool { return w.Pushed }
+	ref, err := kvasir.SuccessProbability(a, pushed, kvasir.QuantOptions{Solver: kvasir.AcyclicSolver{}, MaxPolicies: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	refMP, err := kvasir.RetryOverhead(a, kvasir.Redeliveries(sys), kvasir.QuantOptions{Solver: kvasir.AcyclicSolver{}, MaxPolicies: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("acyclic: P %s in %v (check %v); mean payoff %s in %v (check %v)", ref.Value.RatString(), ref.Solve, ref.Check,
+		refMP.Value.RatString(), refMP.Solve, refMP.Check)
+	for _, m := range []game.Method{game.StrategyIteration, game.Halving} {
+		s := kvasir.GameSolver{Options: game.Options{Method: m}}
+		got, err := kvasir.SuccessProbability(a, pushed, kvasir.QuantOptions{Solver: s, MaxPolicies: 1})
+		if errors.Is(err, lp.ErrUnsupported) {
+			t.Logf("%v: %v", m, err) // the paper's route lacks Proposition 11 in package game: said, not hidden
+			continue
+		}
+		if err != nil {
+			t.Fatalf("%v: %v", m, err)
+		}
+		mp, err := kvasir.RetryOverhead(a, kvasir.Redeliveries(sys), kvasir.QuantOptions{Solver: s, MaxPolicies: 1})
+		if err != nil {
+			t.Fatalf("%v: %v", m, err)
+		}
+		t.Logf("%v: P %s in %v (check %v); mean payoff %s in %v (check %v)", m, got.Value.RatString(), got.Solve, got.Check,
+			mp.Value.RatString(), mp.Solve, mp.Check)
+		if got.Value.Cmp(ref.Value) != 0 || mp.Value.Cmp(refMP.Value) != 0 {
+			t.Errorf("%v disagrees with the acyclic solver", m)
 		}
 	}
 }
