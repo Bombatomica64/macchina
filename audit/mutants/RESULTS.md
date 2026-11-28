@@ -44,7 +44,7 @@ s33 s34 were re-run after the isolated tests were added.
 
 ## Certificate-mutation tests (audit/*_certmut_test.go)
 
-- LP: 4,700+ corruptions of both backends' certificates on all 55 lp vectors (each entry of x, y, d +-2^-200,
+- LP: 5,348 corruptions (4,638 invalid, all rejected; 710 still valid, e.g. another optimal x, all accepted) of both backends' certificates on all 55 lp vectors (each entry of x, y, d +-2^-200,
   negated, zeroed, nil; support rotated; lengths +-1; value +-2^-200; x pushed 2^-200 beyond each row; status
   relabelled; Farkas y = 0; ray d = 0): lp.Check agrees with the audit's independent validity predicate on every
   one. Plus 30 hand cases each breaking exactly one condition (TestLPCheckIsolatedDefects).
