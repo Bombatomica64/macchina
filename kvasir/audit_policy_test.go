@@ -103,3 +103,80 @@ func TestAuditRandomizedObservationPolicyWinsWhereSettleFindsNone(t *testing.T) 
 		t.Fatal("the random host loses")
 	}
 }
+
+// twoWorlds: the outside picks Kind 1 or 2, unseen by the worker, which chooses a or b (empty observation). Kind 1:
+// a is fine, b breaks the world. Kind 2: a takes one more command, then is fine; b is fine at once. The policy
+// "always a" wins (safe); the solver's strategy picks b in Kind 2 (the shorter way to rest), so it is not uniform.
+func twoWorlds() *System[hw] {
+	w := Join(consumerOf("w", []string{"job"}, func(_ nothing, in In) []Out {
+		switch in.Name {
+		case Deliver:
+			return []Out{Choose("k", nil, "a", "b")}
+		case "a", "b":
+			return []Out{Do("act:"+in.Name, nil)}
+		case "slow":
+			return []Out{Do("more", nil)}
+		}
+		return nil
+	}, "fine", "slow", "broken"), func(_ hw, m Msg) (nothing, In) { return nothing{}, Delivery(m.Type, nil) },
+		func(w hw, _ nothing, o Out) []Outcome[hw] {
+			if outs := ChoiceOutcomes(w, o); outs != nil {
+				return outs
+			}
+			n := w
+			switch {
+			case o.Name == "act:b" && w.Kind == 1:
+				n.Done = false
+				n.Kind = 9 // broken
+				return []Outcome[hw]{{Fact: Fact("broken", nil), World: n}}
+			case o.Name == "act:a" && w.Kind == 2:
+				return []Outcome[hw]{{Fact: Fact("slow", nil), World: n}}
+			}
+			n.Done = true
+			return []Outcome[hw]{{Fact: Fact("fine", nil), World: n}}
+		})
+	return &System[hw]{
+		Name: "two worlds", Members: []Member[hw]{w}, Initial: []hw{{}},
+		Env: func(w hw) []EnvEvent[hw] {
+			if w.Sent {
+				return nil
+			}
+			return []EnvEvent[hw]{
+				{Msg: Msg{Type: "job", ID: "job:1"}, World: hw{Sent: true, Kind: 1}},
+				{Msg: Msg{Type: "job", ID: "job:1"}, World: hw{Sent: true, Kind: 2}},
+			}
+		},
+		Reliable: true, Crashes: -1,
+		Invariants: []macchina.Invariant[hw]{{Name: "not broken", Check: func(w hw) error {
+			if w.Kind == 9 {
+				return fmt.Errorf("broken")
+			}
+			return nil
+		}}},
+	}
+}
+
+// CONFIRMED (misleading answer): when the strategy is not uniform and the policies outnumber MaxPolicies, Settle
+// returns no policy and the counterexample against its best-effort policy; but that policy can win, and then there
+// is no counterexample either. Here (MaxPolicies 1, two policies) the answer is Wins, Policy nil, Counter nil,
+// PolicySource "none: ... the strategy needs information the observations don't carry", while the best-effort policy
+// ("always a", CounterAgainst-to-be) passes CheckPolicy. The default MaxPolicies (4096) is passed by 8 keys of 3
+// alternatives.
+func TestAuditSettleDropsAWinningBestEffortPolicy(t *testing.T) {
+	q := SettleQuestion{Fair: Adversarial, Safe: true, MaxPolicies: 1}
+	ans, err := Settle(Game[hw]{Sys: twoWorlds()}, q)
+	if err != nil {
+		t.Fatal(err)
+	}
+	best := ans.Arena.strategyPolicy(ans.Sol)
+	if _, uniform := ans.Arena.uniform(ans.Sol); uniform {
+		t.Fatal("the strategy is uniform: the test does not reach the enumeration")
+	}
+	if err := ans.Arena.CheckPolicy(best, q); err != nil {
+		t.Fatalf("the best-effort policy %v loses: %v", best, err)
+	}
+	if !ans.Wins || ans.Policy != nil || ans.Counter != nil {
+		t.Fatalf("fixed? wins %v policy %v counter %v", ans.Wins, ans.Policy, ans.Counter)
+	}
+	t.Logf("BUG: answer without policy or counterexample (%q), though %v wins (CheckPolicy)", ans.PolicySource, best)
+}
