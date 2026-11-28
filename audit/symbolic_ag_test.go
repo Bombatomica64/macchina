@@ -15,13 +15,13 @@ import (
 func agProducer() *symbolic.Model {
 	return &symbolic.Model{
 		Name: "producer", Params: []string{"N"}, Vars: []string{"made"},
-		Assume:    []symbolic.Constraint{Ge(V("N"), K(0))},
+		Assume:    []symbolic.Constraint{jGe(jV("N"), jK(0))},
 		Locations: []string{"run", "done"},
-		Init:      []symbolic.Init{{Loc: "run", Set: map[string]symbolic.Expr{"made": K(0)}}},
+		Init:      []symbolic.Init{{Loc: "run", Set: map[string]symbolic.Expr{"made": jK(0)}}},
 		Transitions: []symbolic.Transition{
-			{Event: "make", From: "run", To: "run", Guard: []symbolic.Constraint{Lt(V("made"), V("N"))},
-				Update: map[string]symbolic.Expr{"made": V("made").Plus(1)}, Emits: []string{"item"}},
-			{Event: "fin", From: "run", To: "done", Guard: []symbolic.Constraint{Ge(V("made"), V("N"))}},
+			{Event: "make", From: "run", To: "run", Guard: []symbolic.Constraint{jLt(jV("made"), jV("N"))},
+				Update: map[string]symbolic.Expr{"made": jV("made").Plus(1)}, Emits: []string{"item"}},
+			{Event: "fin", From: "run", To: "done", Guard: []symbolic.Constraint{jGe(jV("made"), jV("N"))}},
 		},
 		Terminal: []string{"done"},
 	}
@@ -31,27 +31,27 @@ func agConsumer() *symbolic.Model {
 	return &symbolic.Model{
 		Name: "consumer", Params: []string{"N"}, Vars: []string{"got"},
 		Locations: []string{"idle"},
-		Init:      []symbolic.Init{{Loc: "idle", Set: map[string]symbolic.Expr{"got": K(0)}}},
+		Init:      []symbolic.Init{{Loc: "idle", Set: map[string]symbolic.Expr{"got": jK(0)}}},
 		Transitions: []symbolic.Transition{
-			{Event: "take", From: "idle", To: "idle", Input: "item", Update: map[string]symbolic.Expr{"got": V("got").Plus(1)}},
+			{Event: "take", From: "idle", To: "idle", Input: "item", Update: map[string]symbolic.Expr{"got": jV("got").Plus(1)}},
 		},
 		Quiescent: []string{"idle"},
 		Properties: []symbolic.Property{
-			{Name: "got<=N", Must: []symbolic.Constraint{Le(V("got"), V("N"))}},                    // true, needs the contract
-			{Name: "got<=N-1 (false)", Must: []symbolic.Constraint{Le(V("got"), V("N").Plus(-1))}}, // false for N>=0... at got=N
+			{Name: "got<=N", Must: []symbolic.Constraint{jLe(jV("got"), jV("N"))}},                    // true, needs the contract
+			{Name: "got<=N-1 (false)", Must: []symbolic.Constraint{jLe(jV("got"), jV("N").Plus(-1))}}, // false for N>=0... at got=N
 		},
 	}
 }
 
 var agJoint = []symbolic.Property{
-	{Name: "got<=made", Must: []symbolic.Constraint{Le(V("got"), V("made"))}},
-	{Name: "got>=made (false)", Must: []symbolic.Constraint{Ge(V("got"), V("made"))}},
-	{Name: "queue = made - got", Must: []symbolic.Constraint{Eq(V(symbolic.Queue("item")), V("made").Sub(V("got")))}},
+	{Name: "got<=made", Must: []symbolic.Constraint{jLe(jV("got"), jV("made"))}},
+	{Name: "got>=made (false)", Must: []symbolic.Constraint{jGe(jV("got"), jV("made"))}},
+	{Name: "queue = made - got", Must: []symbolic.Constraint{jEq(jV(symbolic.Queue("item")), jV("made").Sub(jV("got")))}},
 }
 
 func TestAGProvenAgreesWithWholeExhaustive(t *testing.T) {
 	a, b := agProducer(), agConsumer()
-	contract := []symbolic.Constraint{Le(V(symbolic.Sent("item")), V("N"))}
+	contract := []symbolic.Constraint{jLe(jV(symbolic.Sent("item")), jV("N"))}
 	rep, err := symbolic.AssumeGuarantee(a, b, contract, agJoint, symbolic.AGOptions{})
 	if err != nil {
 		t.Fatal(err)
@@ -127,7 +127,7 @@ func TestAGCircularPairRejected(t *testing.T) {
 	a, b := agProducer(), agConsumer()
 	a.Transitions = append(a.Transitions, symbolic.Transition{Event: "back", From: "run", To: "run", Input: "ack"})
 	b.Transitions[0].Emits = []string{"ack"}
-	if _, err := symbolic.AssumeGuarantee(a, b, []symbolic.Constraint{Le(V(symbolic.Sent("item")), V("N"))}, nil, symbolic.AGOptions{}); err == nil {
+	if _, err := symbolic.AssumeGuarantee(a, b, []symbolic.Constraint{jLe(jV(symbolic.Sent("item")), jV("N"))}, nil, symbolic.AGOptions{}); err == nil {
 		t.Errorf("AUDIT: a circular pair was accepted")
 	}
 	if _, err := symbolic.Compose(a, b); err == nil {
@@ -138,7 +138,7 @@ func TestAGCircularPairRejected(t *testing.T) {
 // A contract A breaks: nothing on B's side or jointly may be Proven, and the contract is Disproven or Unknown.
 func TestAGBrokenContractProvesNothing(t *testing.T) {
 	a, b := agProducer(), agConsumer()
-	contract := []symbolic.Constraint{Le(V(symbolic.Sent("item")), V("N").Plus(-1))} // false: A emits N items
+	contract := []symbolic.Constraint{jLe(jV(symbolic.Sent("item")), jV("N").Plus(-1))} // false: A emits N items
 	rep, err := symbolic.AssumeGuarantee(a, b, contract, agJoint, symbolic.AGOptions{})
 	if err != nil {
 		t.Fatal(err)
@@ -159,9 +159,9 @@ func TestAGBrokenContractProvesNothing(t *testing.T) {
 func TestAGContractOverNonInterfaceNamesRejected(t *testing.T) {
 	a, b := agProducer(), agConsumer()
 	for _, c := range [][]symbolic.Constraint{
-		{Le(V("made"), V("N"))},                 // A's state, not the interface
-		{Le(V(symbolic.Sent("other")), V("N"))}, // a label B does not take
-		{Le(V(symbolic.Queue("item")), V("N"))}, // B side's queue
+		{jLe(jV("made"), jV("N"))},                 // A's state, not the interface
+		{jLe(jV(symbolic.Sent("other")), jV("N"))}, // a label B does not take
+		{jLe(jV(symbolic.Queue("item")), jV("N"))}, // B side's queue
 	} {
 		if rep, err := symbolic.AssumeGuarantee(a, b, c, nil, symbolic.AGOptions{}); err == nil {
 			if v, ok := rep.Verdict("contract"); ok && v.Status == symbolic.Proven {
@@ -182,9 +182,9 @@ func TestAGWholeRestIgnoresQueue(t *testing.T) {
 	a := agProducer()
 	b := &symbolic.Model{ // takes "item" only in a location it never reaches
 		Name: "deaf", Vars: []string{"got"}, Locations: []string{"idle", "busy"},
-		Init: []symbolic.Init{{Loc: "idle", Set: map[string]symbolic.Expr{"got": K(0)}}},
+		Init: []symbolic.Init{{Loc: "idle", Set: map[string]symbolic.Expr{"got": jK(0)}}},
 		Transitions: []symbolic.Transition{
-			{Event: "take", From: "busy", To: "busy", Input: "item", Update: map[string]symbolic.Expr{"got": V("got").Plus(1)}},
+			{Event: "take", From: "busy", To: "busy", Input: "item", Update: map[string]symbolic.Expr{"got": jV("got").Plus(1)}},
 		},
 		Quiescent: []string{"idle"},
 	}

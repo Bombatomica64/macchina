@@ -185,12 +185,12 @@ func ssReplay(t *testing.T, m *symbolic.Model, cx *symbolic.Counterexample) []sy
 }
 
 var (
-	V  = symbolic.V
-	K  = symbolic.K
-	Le = symbolic.Le
-	Ge = symbolic.Ge
-	Lt = symbolic.Lt
-	Eq = symbolic.Eq
+	jV  = symbolic.V
+	jK  = symbolic.K
+	jLe = symbolic.Le
+	jGe = symbolic.Ge
+	jLt = symbolic.Lt
+	jEq = symbolic.Eq
 )
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -199,24 +199,24 @@ var (
 func counterModel() *symbolic.Model {
 	return &symbolic.Model{
 		Name: "counter", Params: []string{"N"}, Vars: []string{"x"},
-		Assume:    []symbolic.Constraint{Ge(V("N"), K(0))},
+		Assume:    []symbolic.Constraint{jGe(jV("N"), jK(0))},
 		Locations: []string{"run", "done"},
-		Init:      []symbolic.Init{{Loc: "run", Set: map[string]symbolic.Expr{"x": K(0)}}},
+		Init:      []symbolic.Init{{Loc: "run", Set: map[string]symbolic.Expr{"x": jK(0)}}},
 		Transitions: []symbolic.Transition{
-			{Event: "inc", From: "run", To: "run", Guard: []symbolic.Constraint{Le(V("x"), V("N"))}, Update: map[string]symbolic.Expr{"x": V("x").Plus(1)}},
-			{Event: "stop", From: "run", To: "done", Guard: []symbolic.Constraint{Ge(V("x"), V("N").Plus(1))}},
+			{Event: "inc", From: "run", To: "run", Guard: []symbolic.Constraint{jLe(jV("x"), jV("N"))}, Update: map[string]symbolic.Expr{"x": jV("x").Plus(1)}},
+			{Event: "stop", From: "run", To: "done", Guard: []symbolic.Constraint{jGe(jV("x"), jV("N").Plus(1))}},
 		},
 		Terminal: []string{"done"},
 		Properties: []symbolic.Property{
-			{Name: "x<=N", Must: []symbolic.Constraint{Le(V("x"), V("N"))}},           // false: x reaches N+1
-			{Name: "x<=N+1", Must: []symbolic.Constraint{Le(V("x"), V("N").Plus(1))}}, // true
+			{Name: "x<=N", Must: []symbolic.Constraint{jLe(jV("x"), jV("N"))}},           // false: x reaches N+1
+			{Name: "x<=N+1", Must: []symbolic.Constraint{jLe(jV("x"), jV("N").Plus(1))}}, // true
 		},
 	}
 }
 
 func TestSymNonInductiveGivenInvariantIsNotProven(t *testing.T) {
 	m := counterModel()
-	inv := &symbolic.Invariant{All: []symbolic.Constraint{Le(V("x"), V("N"))}} // true at init, not inductive
+	inv := &symbolic.Invariant{All: []symbolic.Constraint{jLe(jV("x"), jV("N"))}} // true at init, not inductive
 	rep, err := symbolic.Check(m, symbolic.Options{Invariant: inv})
 	if err != nil {
 		t.Fatal(err)
@@ -259,19 +259,19 @@ func TestSymIntegerRoundingSoundAndUsed(t *testing.T) {
 	// x steps by 1 while 2x <= 2N-1 (over Z: x <= N-1), so x <= N over Z; over Q, x could reach N + 1/2.
 	m := &symbolic.Model{
 		Name: "half", Params: []string{"N"}, Vars: []string{"x"},
-		Assume:    []symbolic.Constraint{Ge(V("N"), K(0))},
+		Assume:    []symbolic.Constraint{jGe(jV("N"), jK(0))},
 		Locations: []string{"run"},
-		Init:      []symbolic.Init{{Loc: "run", Set: map[string]symbolic.Expr{"x": K(0)}}},
+		Init:      []symbolic.Init{{Loc: "run", Set: map[string]symbolic.Expr{"x": jK(0)}}},
 		Transitions: []symbolic.Transition{
-			{Event: "inc", From: "run", To: "run", Guard: []symbolic.Constraint{Le(V("x").Times(2), V("N").Times(2).Plus(-1))}, Update: map[string]symbolic.Expr{"x": V("x").Plus(1)}},
+			{Event: "inc", From: "run", To: "run", Guard: []symbolic.Constraint{jLe(jV("x").Times(2), jV("N").Times(2).Plus(-1))}, Update: map[string]symbolic.Expr{"x": jV("x").Plus(1)}},
 		},
 		Properties: []symbolic.Property{
-			{Name: "x<=N", Must: []symbolic.Constraint{Le(V("x"), V("N"))}},
-			{Name: "x<=N-1 (false at N=0)", Must: []symbolic.Constraint{Le(V("x"), V("N").Plus(-1))}},
-			{Name: "2x<=2N-1 (false: x=N reachable)", Must: []symbolic.Constraint{Le(V("x").Times(2), V("N").Times(2).Plus(-1))}},
+			{Name: "x<=N", Must: []symbolic.Constraint{jLe(jV("x"), jV("N"))}},
+			{Name: "x<=N-1 (false at N=0)", Must: []symbolic.Constraint{jLe(jV("x"), jV("N").Plus(-1))}},
+			{Name: "2x<=2N-1 (false: x=N reachable)", Must: []symbolic.Constraint{jLe(jV("x").Times(2), jV("N").Times(2).Plus(-1))}},
 		},
 	}
-	rep, err := symbolic.Check(m, symbolic.Options{Candidates: symbolic.Invariant{All: []symbolic.Constraint{Le(V("x"), V("N"))}}})
+	rep, err := symbolic.Check(m, symbolic.Options{Candidates: symbolic.Invariant{All: []symbolic.Constraint{jLe(jV("x"), jV("N"))}}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -304,15 +304,15 @@ func TestSymRoundingNonIntegralGoalRejected(t *testing.T) {
 	// obligation for a goal the rounded combination does not reach, and check it is rejected.
 	m := &symbolic.Model{
 		Name: "round", Vars: []string{"x"}, Locations: []string{"l"},
-		Init:        []symbolic.Init{{Loc: "l", Set: map[string]symbolic.Expr{"x": K(0)}}},
+		Init:        []symbolic.Init{{Loc: "l", Set: map[string]symbolic.Expr{"x": jK(0)}}},
 		Transitions: []symbolic.Transition{{Event: "e", From: "l", To: "l"}},
-		Properties:  []symbolic.Property{{Name: "x<=-1 (false)", Must: []symbolic.Constraint{Le(V("x"), K(-1))}}},
+		Properties:  []symbolic.Property{{Name: "x<=-1 (false)", Must: []symbolic.Constraint{jLe(jV("x"), jK(-1))}}},
 	}
 	// invariant 2x <= 1 (true: x = 0). Rows of the invariant at l: [2x <= 1]. A rounded combination y = 1/2 gives
 	// x <= floor(1/2) = 0, not <= -1: must be rejected.
 	cert := &symbolic.Certificate{
 		Model:      m.Hash(),
-		Invariant:  symbolic.Invariant{All: []symbolic.Constraint{Le(V("x").Times(2), K(1))}},
+		Invariant:  symbolic.Invariant{All: []symbolic.Constraint{jLe(jV("x").Times(2), jK(1))}},
 		Properties: []string{"x<=-1 (false)"},
 		Obligations: map[string]symbolic.Multipliers{
 			"init/0/0":               {Y: []string{"2", "0"}}, // x = 0 as x<=0, -x<=0: 2*(x<=0) gives 2x <= 0 <= 1
@@ -337,9 +337,9 @@ func TestSymParameterOnlyTruthNotProven(t *testing.T) {
 	// which the default instance search (0..6) never tries.
 	m := &symbolic.Model{
 		Name: "param", Params: []string{"N"}, Vars: []string{"x"}, Locations: []string{"l"},
-		Init:        []symbolic.Init{{Loc: "l", Set: map[string]symbolic.Expr{"x": K(0)}}},
+		Init:        []symbolic.Init{{Loc: "l", Set: map[string]symbolic.Expr{"x": jK(0)}}},
 		Transitions: []symbolic.Transition{{Event: "e", From: "l", To: "l"}},
-		Properties:  []symbolic.Property{{Name: "x<=N", Must: []symbolic.Constraint{Le(V("x"), V("N"))}}},
+		Properties:  []symbolic.Property{{Name: "x<=N", Must: []symbolic.Constraint{jLe(jV("x"), jV("N"))}}},
 	}
 	rep, err := symbolic.Check(m, symbolic.Options{})
 	if err != nil {
@@ -367,10 +367,10 @@ func TestSymParameterOnlyTruthNotProven(t *testing.T) {
 func TestSymUnsatisfiableAssumeProvesFalse(t *testing.T) {
 	m := &symbolic.Model{
 		Name: "vacuous", Params: []string{"N"}, Vars: []string{"x"},
-		Assume:      []symbolic.Constraint{Ge(V("N"), K(1)), Le(V("N"), K(0))},
+		Assume:      []symbolic.Constraint{jGe(jV("N"), jK(1)), jLe(jV("N"), jK(0))},
 		Locations:   []string{"l", "never"},
-		Init:        []symbolic.Init{{Loc: "l", Set: map[string]symbolic.Expr{"x": K(0)}}},
-		Transitions: []symbolic.Transition{{Event: "e", From: "l", To: "l", Update: map[string]symbolic.Expr{"x": V("x").Plus(1)}}},
+		Init:        []symbolic.Init{{Loc: "l", Set: map[string]symbolic.Expr{"x": jK(0)}}},
+		Transitions: []symbolic.Transition{{Event: "e", From: "l", To: "l", Update: map[string]symbolic.Expr{"x": jV("x").Plus(1)}}},
 		Properties:  []symbolic.Property{{Name: "false", Must: []symbolic.Constraint{symbolic.False()}}},
 	}
 	rep, err := symbolic.Check(m, symbolic.Options{})
@@ -416,10 +416,10 @@ func TestSymReducerNeverWrapsFuzz(t *testing.T) {
 		a, b, k := pick(), pick(), pick()
 		x, y := pick(), pick()
 		// guard a*x + b*y + k <= 0; update z := a*x + b*y + k
-		e := V("x").Times(a).Add(V("y").Times(b)).Plus(k)
+		e := jV("x").Times(a).Add(jV("y").Times(b)).Plus(k)
 		m := &symbolic.Model{
 			Name: "wrap", Vars: []string{"x", "y", "z"}, Locations: []string{"l", "yes"},
-			Init: []symbolic.Init{{Loc: "l", Set: map[string]symbolic.Expr{"x": K(0), "y": K(0), "z": K(0)}}},
+			Init: []symbolic.Init{{Loc: "l", Set: map[string]symbolic.Expr{"x": jK(0), "y": jK(0), "z": jK(0)}}},
 			Transitions: []symbolic.Transition{
 				{Event: "g", From: "l", To: "yes", Guard: []symbolic.Constraint{{E: e}}},
 				{Event: "u", From: "l", To: "l", Update: map[string]symbolic.Expr{"z": e}},
@@ -469,15 +469,15 @@ func TestSymReducerNeverWrapsFuzz(t *testing.T) {
 func TestSymProvenTerminationButReducerOverflows(t *testing.T) {
 	m := &symbolic.Model{
 		Name: "doubling", Params: []string{"N"}, Vars: []string{"c", "x"},
-		Assume:    []symbolic.Constraint{Ge(V("N"), K(0))},
+		Assume:    []symbolic.Constraint{jGe(jV("N"), jK(0))},
 		Locations: []string{"run", "done"},
-		Init:      []symbolic.Init{{Loc: "run", Set: map[string]symbolic.Expr{"c": V("N"), "x": K(1)}}},
+		Init:      []symbolic.Init{{Loc: "run", Set: map[string]symbolic.Expr{"c": jV("N"), "x": jK(1)}}},
 		Transitions: []symbolic.Transition{
-			{Event: "dbl", From: "run", To: "run", Guard: []symbolic.Constraint{Ge(V("c"), K(1))}, Update: map[string]symbolic.Expr{"c": V("c").Plus(-1), "x": V("x").Times(2)}},
-			{Event: "end", From: "run", To: "done", Guard: []symbolic.Constraint{Le(V("c"), K(0))}},
+			{Event: "dbl", From: "run", To: "run", Guard: []symbolic.Constraint{jGe(jV("c"), jK(1))}, Update: map[string]symbolic.Expr{"c": jV("c").Plus(-1), "x": jV("x").Times(2)}},
+			{Event: "end", From: "run", To: "done", Guard: []symbolic.Constraint{jLe(jV("c"), jK(0))}},
 		},
 		Terminal:   []string{"done"},
-		Properties: []symbolic.Property{{Name: "x>=1", Must: []symbolic.Constraint{Ge(V("x"), K(1))}}},
+		Properties: []symbolic.Property{{Name: "x>=1", Must: []symbolic.Constraint{jGe(jV("x"), jK(1))}}},
 	}
 	trep, err := symbolic.Terminates(m, nil, symbolic.Options{})
 	if err != nil {
@@ -510,12 +510,12 @@ func countdown() *symbolic.Model {
 	// c from N down to 0 by "dec" (N events), then "fin" to done: N+1 events to the target.
 	return &symbolic.Model{
 		Name: "countdown", Params: []string{"N"}, Vars: []string{"c"},
-		Assume:    []symbolic.Constraint{Ge(V("N"), K(0))},
+		Assume:    []symbolic.Constraint{jGe(jV("N"), jK(0))},
 		Locations: []string{"run", "done"},
-		Init:      []symbolic.Init{{Loc: "run", Set: map[string]symbolic.Expr{"c": V("N")}}},
+		Init:      []symbolic.Init{{Loc: "run", Set: map[string]symbolic.Expr{"c": jV("N")}}},
 		Transitions: []symbolic.Transition{
-			{Event: "dec", From: "run", To: "run", Guard: []symbolic.Constraint{Ge(V("c"), K(1))}, Update: map[string]symbolic.Expr{"c": V("c").Plus(-1)}},
-			{Event: "fin", From: "run", To: "done", Guard: []symbolic.Constraint{Eq(V("c"), K(0))}},
+			{Event: "dec", From: "run", To: "run", Guard: []symbolic.Constraint{jGe(jV("c"), jK(1))}, Update: map[string]symbolic.Expr{"c": jV("c").Plus(-1)}},
+			{Event: "fin", From: "run", To: "done", Guard: []symbolic.Constraint{jEq(jV("c"), jK(0))}},
 		},
 		Terminal: []string{"done"},
 	}
@@ -526,7 +526,7 @@ func TestSymWithinOffByOne(t *testing.T) {
 	for _, tc := range []struct {
 		bound symbolic.Expr
 		want  bool // true over every N >= 0
-	}{{V("N"), false}, {V("N").Plus(1), true}, {V("N").Plus(2), true}, {V("N").Times(2), false}, {K(0), false}} {
+	}{{jV("N"), false}, {jV("N").Plus(1), true}, {jV("N").Plus(2), true}, {jV("N").Times(2), false}, {jK(0), false}} {
 		rep, err := symbolic.Within(m, nil, tc.bound, symbolic.Options{})
 		if err != nil {
 			t.Fatal(err)
@@ -577,8 +577,8 @@ func TestSymStuckStateBlocksTerminationAndWithin(t *testing.T) {
 	// run -> done needs c = 0 exactly, but dec goes by 2 from N: odd N gets stuck at c = 1 (over Z), and over Q a
 	// ranking exists (c decreases by 2). No ranking function can hide the stuck state.
 	m := countdown()
-	m.Transitions[0].Guard = []symbolic.Constraint{Ge(V("c"), K(2))}
-	m.Transitions[0].Update = map[string]symbolic.Expr{"c": V("c").Plus(-2)}
+	m.Transitions[0].Guard = []symbolic.Constraint{jGe(jV("c"), jK(2))}
+	m.Transitions[0].Update = map[string]symbolic.Expr{"c": jV("c").Plus(-2)}
 	trep, err := symbolic.Terminates(m, nil, symbolic.Options{})
 	if err != nil {
 		t.Fatal(err)
@@ -595,11 +595,11 @@ func TestSymStuckStateBlocksTerminationAndWithin(t *testing.T) {
 			}
 		}
 	}
-	wrep, err := symbolic.Within(m, nil, V("N").Plus(10), symbolic.Options{})
+	wrep, err := symbolic.Within(m, nil, jV("N").Plus(10), symbolic.Options{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if v := ssVerdict(t, wrep, symbolic.ClaimWithin(V("N").Plus(10))); v.Status == symbolic.Proven {
+	if v := ssVerdict(t, wrep, symbolic.ClaimWithin(jV("N").Plus(10))); v.Status == symbolic.Proven {
 		t.Errorf("AUDIT: Within Proven with a stuck state")
 	}
 }
@@ -608,9 +608,9 @@ func TestSymStuckStateBlocksTerminationAndWithin(t *testing.T) {
 // c - 2 >= 0 bounds the loop: Proven, and verified exhaustively.
 func TestSymTerminationExhaustive(t *testing.T) {
 	m := countdown()
-	m.Init[0].Set["c"] = V("N").Times(2)
-	m.Transitions[0].Guard = []symbolic.Constraint{Ge(V("c"), K(2))}
-	m.Transitions[0].Update = map[string]symbolic.Expr{"c": V("c").Plus(-2)}
+	m.Init[0].Set["c"] = jV("N").Times(2)
+	m.Transitions[0].Guard = []symbolic.Constraint{jGe(jV("c"), jK(2))}
+	m.Transitions[0].Update = map[string]symbolic.Expr{"c": jV("c").Plus(-2)}
 	trep, err := symbolic.Terminates(m, nil, symbolic.Options{})
 	if err != nil {
 		t.Fatal(err)
@@ -695,30 +695,30 @@ func randModel(rng *rand.Rand, id int) *symbolic.Model {
 	term := func() symbolic.Expr {
 		switch rng.IntN(5) {
 		case 0:
-			return K(int64(rng.IntN(5) - 2))
+			return jK(int64(rng.IntN(5) - 2))
 		case 1:
-			return V("N").Plus(int64(rng.IntN(3) - 1))
+			return jV("N").Plus(int64(rng.IntN(3) - 1))
 		case 2:
-			return V(vars[rng.IntN(2)]).Plus(int64(rng.IntN(5) - 2))
+			return jV(vars[rng.IntN(2)]).Plus(int64(rng.IntN(5) - 2))
 		case 3:
-			return V(vars[rng.IntN(2)]).Times(int64(rng.IntN(3) + 1)).Sub(V("N"))
+			return jV(vars[rng.IntN(2)]).Times(int64(rng.IntN(3) + 1)).Sub(jV("N"))
 		}
-		return V("x").Add(V("y")).Plus(int64(rng.IntN(3) - 1))
+		return jV("x").Add(jV("y")).Plus(int64(rng.IntN(3) - 1))
 	}
 	cons := func() symbolic.Constraint {
 		switch rng.IntN(4) {
 		case 0:
-			return Eq(V(vars[rng.IntN(2)]), term())
+			return jEq(jV(vars[rng.IntN(2)]), term())
 		case 1:
-			return Lt(V(vars[rng.IntN(2)]), term())
+			return jLt(jV(vars[rng.IntN(2)]), term())
 		}
-		return Le(term(), term())
+		return jLe(term(), term())
 	}
 	m := &symbolic.Model{
 		Name: fmt.Sprintf("rand-%d", id), Params: []string{"N"}, Vars: vars,
-		Assume:    []symbolic.Constraint{Ge(V("N"), K(0)), Le(V("N"), K(int64(3+rng.IntN(4))))}, // finite instances
+		Assume:    []symbolic.Constraint{jGe(jV("N"), jK(0)), jLe(jV("N"), jK(int64(3+rng.IntN(4))))}, // finite instances
 		Locations: locs,
-		Init:      []symbolic.Init{{Loc: "a", Set: map[string]symbolic.Expr{"x": K(0), "y": V("N")}}},
+		Init:      []symbolic.Init{{Loc: "a", Set: map[string]symbolic.Expr{"x": jK(0), "y": jV("N")}}},
 		Terminal:  []string{"end"},
 	}
 	evs := []string{"p", "q", "r"}
@@ -734,7 +734,7 @@ func randModel(rng *rand.Rand, id int) *symbolic.Model {
 			if rng.IntN(2) == 0 {
 				e := term()
 				tr.Update[v] = e
-				tr.Guard = append(tr.Guard, Ge(e, K(-2)), Le(e, V("N").Plus(2)))
+				tr.Guard = append(tr.Guard, jGe(e, jK(-2)), jLe(e, jV("N").Plus(2)))
 			}
 		}
 		m.Transitions = append(m.Transitions, tr)
@@ -768,7 +768,7 @@ func TestSymRandomModelsSoundness(t *testing.T) {
 				return symbolic.Terminates(m, nil, symbolic.Options{MaxStates: 3000})
 			},
 			func() (*symbolic.Report, error) {
-				return symbolic.Within(m, nil, V("N").Times(4).Plus(4), symbolic.Options{MaxStates: 3000})
+				return symbolic.Within(m, nil, jV("N").Times(4).Plus(4), symbolic.Options{MaxStates: 3000})
 			},
 		} {
 			var rep *symbolic.Report
@@ -835,16 +835,16 @@ func TestSymRandomModelsSoundness(t *testing.T) {
 func overflowingGuardModel() *symbolic.Model {
 	return &symbolic.Model{
 		Name: "guard overflow", Params: []string{"N"}, Vars: []string{"x"},
-		Assume:    []symbolic.Constraint{Ge(V("N"), K(0))},
+		Assume:    []symbolic.Constraint{jGe(jV("N"), jK(0))},
 		Locations: []string{"loop", "done"},
 		// x = N·2^60 fits int64 for N <= 7; the guard 8x <= 0 leaves int64 for N >= 1
-		Init: []symbolic.Init{{Loc: "loop", Set: map[string]symbolic.Expr{"x": V("N").Times(1 << 60)}}},
+		Init: []symbolic.Init{{Loc: "loop", Set: map[string]symbolic.Expr{"x": jV("N").Times(1 << 60)}}},
 		Transitions: []symbolic.Transition{
 			{Event: "spin", From: "loop", To: "loop"}, // an infinite run: termination is false
-			{Event: "chk", From: "loop", To: "done", Guard: []symbolic.Constraint{Le(V("x").Times(8), K(0))}},
+			{Event: "chk", From: "loop", To: "done", Guard: []symbolic.Constraint{jLe(jV("x").Times(8), jK(0))}},
 		},
 		Terminal:   []string{"done"},
-		Properties: []symbolic.Property{{Name: "x>=0", Must: []symbolic.Constraint{Ge(V("x"), K(0))}}},
+		Properties: []symbolic.Property{{Name: "x>=0", Must: []symbolic.Constraint{jGe(jV("x"), jK(0))}}},
 	}
 }
 
@@ -854,7 +854,7 @@ func TestSymOverflowDuringRefutationDoesNotCrash(t *testing.T) {
 	for name, run := range map[string]func() (*symbolic.Report, error){
 		"Check":      func() (*symbolic.Report, error) { return symbolic.Check(m, symbolic.Options{}) },
 		"Terminates": func() (*symbolic.Report, error) { return symbolic.Terminates(m, nil, symbolic.Options{}) },
-		"Within":     func() (*symbolic.Report, error) { return symbolic.Within(m, nil, V("N"), symbolic.Options{}) },
+		"Within":     func() (*symbolic.Report, error) { return symbolic.Within(m, nil, jV("N"), symbolic.Options{}) },
 	} {
 		var rep *symbolic.Report
 		var err error
@@ -888,7 +888,7 @@ func TestSymOverflowDuringRefutationDoesNotCrash(t *testing.T) {
 func fairnessModel(answerInLoop bool) *symbolic.Model {
 	m := &symbolic.Model{
 		Name: "fetch", Vars: []string{"n"}, Locations: []string{"idle", "wait", "done"},
-		Init: []symbolic.Init{{Loc: "idle", Set: map[string]symbolic.Expr{"n": K(0)}}},
+		Init: []symbolic.Init{{Loc: "idle", Set: map[string]symbolic.Expr{"n": jK(0)}}},
 		Transitions: []symbolic.Transition{
 			{Event: "req", From: "idle", To: "wait", Outputs: []symbolic.Output{{Kind: macchina.KindCommand, Name: "Fetch"}}},
 			{Event: "tick", From: "wait", To: "wait"}, // a storm while Fetch is pending
@@ -969,9 +969,9 @@ func randTermModel(rng *rand.Rand, id int) *symbolic.Model {
 	locs := []string{"a", "b", "end"}
 	m := &symbolic.Model{
 		Name: fmt.Sprintf("term-%d", id), Params: []string{"N"}, Vars: []string{"x", "y"},
-		Assume:    []symbolic.Constraint{Ge(V("N"), K(0)), Le(V("N"), K(6))},
+		Assume:    []symbolic.Constraint{jGe(jV("N"), jK(0)), jLe(jV("N"), jK(6))},
 		Locations: locs,
-		Init:      []symbolic.Init{{Loc: "a", Set: map[string]symbolic.Expr{"x": V("N"), "y": V("N")}}},
+		Init:      []symbolic.Init{{Loc: "a", Set: map[string]symbolic.Expr{"x": jV("N"), "y": jV("N")}}},
 		Terminal:  []string{"end"},
 	}
 	add := func(tr symbolic.Transition) {
@@ -980,25 +980,25 @@ func randTermModel(rng *rand.Rand, id int) *symbolic.Model {
 	}
 	for _, l := range locs[:2] {
 		if rng.IntN(10) < 8 {
-			add(symbolic.Transition{Event: "quit", From: l, To: "end", Guard: []symbolic.Constraint{Le(V("x"), K(int64(rng.IntN(2))))}})
-			add(symbolic.Transition{Event: "quit", From: l, To: "end", Guard: []symbolic.Constraint{Ge(V("x"), K(1))}})
+			add(symbolic.Transition{Event: "quit", From: l, To: "end", Guard: []symbolic.Constraint{jLe(jV("x"), jK(int64(rng.IntN(2))))}})
+			add(symbolic.Transition{Event: "quit", From: l, To: "end", Guard: []symbolic.Constraint{jGe(jV("x"), jK(1))}})
 		}
 	}
 	for i := 3 + rng.IntN(4); i > 0; i-- {
 		from, to := locs[rng.IntN(2)], locs[rng.IntN(2)]
 		switch rng.IntN(5) {
 		case 0, 1: // x down, y reset or kept
-			up := map[string]symbolic.Expr{"x": V("x").Plus(-1)}
+			up := map[string]symbolic.Expr{"x": jV("x").Plus(-1)}
 			if rng.IntN(2) == 0 {
-				up["y"] = V("N")
+				up["y"] = jV("N")
 			}
-			add(symbolic.Transition{Event: "dx", From: from, To: to, Guard: []symbolic.Constraint{Ge(V("x"), K(1))}, Update: up})
+			add(symbolic.Transition{Event: "dx", From: from, To: to, Guard: []symbolic.Constraint{jGe(jV("x"), jK(1))}, Update: up})
 		case 2:
-			add(symbolic.Transition{Event: "dy", From: from, To: to, Guard: []symbolic.Constraint{Ge(V("y"), K(1))}, Update: map[string]symbolic.Expr{"y": V("y").Plus(-1)}})
+			add(symbolic.Transition{Event: "dy", From: from, To: to, Guard: []symbolic.Constraint{jGe(jV("y"), jK(1))}, Update: map[string]symbolic.Expr{"y": jV("y").Plus(-1)}})
 		case 3: // bounded increase: may create a cycle
-			add(symbolic.Transition{Event: "iy", From: from, To: to, Guard: []symbolic.Constraint{Le(V("y"), V("N").Plus(-1))}, Update: map[string]symbolic.Expr{"y": V("y").Plus(1)}})
+			add(symbolic.Transition{Event: "iy", From: from, To: to, Guard: []symbolic.Constraint{jLe(jV("y"), jV("N").Plus(-1))}, Update: map[string]symbolic.Expr{"y": jV("y").Plus(1)}})
 		case 4: // move without change: a cycle unless from != to and the way back decreases
-			add(symbolic.Transition{Event: "mv", From: from, To: to, Guard: []symbolic.Constraint{Ge(V("x").Add(V("y")), K(int64(rng.IntN(3))))}})
+			add(symbolic.Transition{Event: "mv", From: from, To: to, Guard: []symbolic.Constraint{jGe(jV("x").Add(jV("y")), jK(int64(rng.IntN(3))))}})
 		}
 	}
 	return m
@@ -1013,7 +1013,7 @@ func TestSymRandomTerminationSoundness(t *testing.T) {
 	stats := map[string]int{}
 	for id := 0; id < n; id++ {
 		m := randTermModel(rng, id)
-		bound := V("N").Times(int64(1 + rng.IntN(3))).Plus(int64(rng.IntN(3)))
+		bound := jV("N").Times(int64(1 + rng.IntN(3))).Plus(int64(rng.IntN(3)))
 		trep, err := symbolic.Terminates(m, nil, symbolic.Options{})
 		if err != nil {
 			t.Fatalf("%s: %v", m.Name, err)
