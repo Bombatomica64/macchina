@@ -16,13 +16,20 @@ The summary first:
 - **The model is the code.** A model is written in a small typed DSL (`symbolic.Model`: locations, integer
   variables, parameters, guarded affine updates); `Model.Machine()` *is* the reducer, derived from it, and
   `Model.Spec(params)` its macchina specification. There is no second copy of the business logic to drift.
-- **Three answers, never a fourth.** Every check returns **Proven** (with a certificate that a separate, short
-  checker validates: `CheckCertificate`), **Disproven** (with a counterexample on concrete parameters, found by
-  `macchina.Explore` and replayed through the reducer with `macchina.Replay`), or **Unknown** (with the reason). An
-  obligation the LP can't certify is never reported as proven; a counterexample of an abstraction is never reported
-  as a counterexample.
+- **Four answers.** Every check returns **Proven** (with a certificate that a separate, short checker validates:
+  `CheckCertificate`), **Disproven** (with a counterexample on concrete parameters, found by `macchina.Explore` and
+  replayed through the reducer with `macchina.Replay`), **Unknown** (with the reason), or **Vacuous** (no parameter
+  value satisfies `Assume`, certified by Farkas multipliers that `CheckVacuity` checks: the claim is about no
+  instance). An obligation the LP can't certify is never reported as proven; a counterexample of an abstraction is
+  never reported as a counterexample; a claim about an empty parameter space is never reported as proven. A Proven
+  verdict may be marked **Conditional** (`Assume` has a rational point but no integer one was found).
+- **Proven means for every parameter value satisfying `Assume`, over the unbounded integers.** The reducer computes
+  in `int64` and panics with `ErrOverflow` instead of wrapping: for `Model.Machine`, a Proven claim holds of every
+  execution as long as no step overflows, and an execution that would leave `int64` ends in that panic instead. No
+  bound excluding overflow is proven.
 - **Liveness, three claims kept apart**: every execution reaches the target (no fairness), every fair execution does,
-  and the target stays reachable (`AG EF`, CheckWhole's "comes to rest").
+  and a target location stays reachable (`AG EF` over locations: **not** kvasir's "comes to rest", which also needs
+  nothing queued nor running).
 - **Two stages**, assume-guarantee style, over the counts of the labels the first stage emits: kvasir's compositional
   conditions, with an over-approximation of the interface that is documented and sufficient for safety only.
 - **Opaque reducers are untouched**: exhaustive checking stays what it was; nothing here changes `macchina` or `kvasir`.
@@ -71,18 +78,42 @@ if the model is the reducer for those counters; the package has no mechanism to 
 model agree beyond the instances explored (see "Open problems").
 
 The reducer computes in `int64` and **panics with `ErrOverflow`** rather than wrap around, so it never silently leaves
-the integers the proofs are about.
+the integers the proofs are about. During a counterexample search an instance on which the reducer panics (an
+overflow in an update, a guard or an initial state; two transitions enabled at once) tells nothing: the claims it
+would have decided stay Unknown, with the panic and the instance in the reason, and the check itself never crashes.
 
 ## The checks
 
 | Function | Claims | Proven by | Disproven by |
 |---|---|---|---|
 | `Check` | each property; `deterministic` | an inductive invariant (validated or synthesized) that implies it | `macchina.Explore` on instances, replayed |
-| `Terminates` | `every execution reaches the target`; `every fair execution reaches the target`; `the target stays reachable (AG EF)` | invariant + lexicographic ranking function + no stuck state | stuck state, fair lasso (macchina's livelock), any lasso (macchina's budget cycle), a state the target can't be reached from (complete instance) |
+| `Terminates` | `every execution reaches the target`; `every fair execution reaches the target`; `a target location stays reachable (AG EF)` | invariant + lexicographic ranking function + no stuck state | stuck state, fair lasso (macchina's livelock), any lasso (macchina's budget cycle), a state the target can't be reached from (complete instance) |
 | `Within` | every execution from an initial state reaches the target within `bound(params)` events | invariant + one ranking function bounded at the start | a path of `bound` events outside the target (macchina's budget check) |
 | `AssumeGuarantee` | A's contract, A's and B's properties, joint properties | A's invariant, B's invariant fed by the contract, an LP per pair of locations | a counterexample on the whole (`Compose`), replayed |
 
-The target is a set of locations (default: terminal and quiescent).
+The target is a set of locations (default: terminal and quiescent), never a condition on the variables.
+
+Before any of them, each check decides whether `Assume` has a point at all (below, "Assumptions"); the counterexample
+search uses `Options.Instances`, by default the combinations of 0..6 per parameter that satisfy `Assume`, the
+smallest sums first, at most 100.
+
+### Assumptions: vacuity and conditional proofs
+
+Every claim is "for every parameter value satisfying `Assume`". If no integer satisfies it, every claim is true and
+useless (a `False()` property, an infinite loop "terminating"). So each check first (`assume.go`):
+
+1. tries the instances, then the rounding of an LP's rational point of `Assume` (each parameter floor or ceil), then a
+   box around 0 (at most 65,536 candidates), for an **integer witness**. Found: the claims are about at least one
+   instance; the certificate carries the witness (`Certificate.Witness`), which `CheckCertificate` re-checks;
+2. if the LP finds no rational point, its Farkas multipliers (`Assume ⇒ 0 ≤ −1`, checked by `CheckVacuity` with the
+   checker's own rules) prove there is no integer point either: every claim is **Vacuous** (reason "vacuous:
+   assumptions unsatisfiable"), with no certificate and the multipliers in `Report.Assumptions`;
+3. a rational point and no integer witness found: integer feasibility is NP-hard in general and the search gives
+   up. The proofs go ahead, and every Proven verdict is marked **Conditional** (`Verdict.Conditional`, and said in
+   the reason): it is vacuous if `Assume` has no integer point after all.
+
+`AssumeGuarantee` inherits this per side; a joint claim is Vacuous when B's side (whose `Assume` is both stages')
+is, and Conditional when it is.
 
 ### Invariants: validation, synthesis, and what is not attempted
 
@@ -142,7 +173,7 @@ before them: impossible.
 |---|---|---|
 | `every execution reaches the target` | from every reachable state, every execution (any order of the events the reducer takes, no fairness) visits the target: no infinite run outside it, no stuck state outside it (AG AF) | both below |
 | `every fair execution reaches the target` | the same, for the executions macchina's fairness allows (every requested command is eventually answered) | AG EF, if no stuck state |
-| `the target stays reachable (AG EF)` | from every reachable state some execution reaches the target: `kvasir.CheckWhole`'s "every state can still come to rest" | – |
+| `a target location stays reachable (AG EF)` | from every reachable state some execution reaches a target location. A set of locations only: **not** `kvasir.CheckWhole`'s "every state can still come to rest", which also needs nothing queued nor running (the DSL has no running handlers, and on a `Compose` whole the target ignores the queues `q.<label>`) | – |
 
 Only the first is ever proven symbolically; the other two are then Proven as *implied*, and say so. The fair one is
 disproven only by a lasso macchina's livelock check reports on an instance, re-checked fair by the package's own
@@ -177,6 +208,11 @@ otherwise); B's part changes only by B's transitions and the labels (structural:
 emits that B doesn't take are not counted (ignored events change nothing by construction); stage-local assumptions are
 `Assume`, a parameter shared by name. The crash and dead events are not modelled.
 
+*The whole's target.* `Compose`'s terminal and quiescent locations are the pairs of goal locations, whatever is
+queued: `Terminates` on the whole proves that a target **location** stays reachable, not that the queues drain. A whole
+whose B never takes a label it was sent reaches its target with the labels queued for ever and nothing enabled, and
+the claim holds (`TestTargetReachableIgnoresQueues`); kvasir would report that state as never at rest.
+
 *What it gives up.* kvasir's `Interface` is the exact language of A's labels (a minimal automaton) with A's settled
 observations. The contract keeps only how many labels of each kind were emitted (the Parikh image, over-approximated
 by a polyhedron), not their order nor A's state at rest. That is sufficient for **safety** properties of B and joint
@@ -192,19 +228,25 @@ on concrete parameters, replayed through `Compose`'s reducer.
   `math/big`, no solver and no obligation generator) derives every obligation the claim needs from the model, the
   claimed invariant and ranking functions, and checks each one's multipliers: `y ≥ 0`, `Σ yᵢ aᵢ = g`, `Σ yᵢ bᵢ ≤ β`
   (or its floor, for an integral goal), or for an empty premise `Σ yᵢ aᵢ = 0`, `Σ yᵢ bᵢ < 0`. A missing obligation
-  rejects the certificate. The certificate names the model by the hash of its canonical JSON.
+  rejects the certificate. The certificate names the model by the hash of its canonical JSON, and may carry a
+  `Witness` (parameter values satisfying `Assume`, checked); without one it may be vacuous.
+- **Untrusted certificates.** Decoding and checking a certificate from anywhere fails with an error, never a panic
+  (`FuzzCertificate`). Rationals are parsed strictly, in the form `RatString` writes (`-7/2`): no base prefix (`010`
+  would be octal 8 to `big.Rat`), no exponent (`1e999999999` would be computed), at most 65,536 characters.
 - **The LP solver is not trusted.** A wrong solver can make a check Unknown, never a wrong Proven: its outputs are
   certificates checked independently. `Simplex` (exact, Bland's rule, a dual route for long premises) is the default;
   `LPPackage` plugs in the `lp` package (its reference simplex, or the paper's certificate pipeline).
 - **Counterexamples** come from `macchina.Explore` on the reducer, are recorded with `macchina.Recorder`, replayed with
   `macchina.Replay`, and the claim's failure is checked again on the replayed states (a property broken; a loop that
   returns to its start, outside the target; a stuck state; a path of the bound's length).
-- **The trusted base**: `Model.Validate` and `Hash`, the checker (certificate.go, about 450 lines with its comments), `withSent`,
-  `withEnv` and `Compose` for assume-guarantee (about 250 lines), Go's `math/big`. The reducer the claims are about is `Model.Machine`, the
+- **The trusted base**: `Model.Validate` and `Hash`, the checker (certificate.go, about 500 lines with its comments,
+  and `CheckVacuity` in assume.go), `withSent`, `withEnv` and `Compose` for assume-guarantee (about 250 lines), Go's
+  `math/big`. The reducer the claims are about is `Model.Machine`, the
   same transitions the checker reads.
 - **Integers.** Every proof is over the rationals (sound for the integers), plus one rounding for integral goals. The
   reducer works in `int64` and panics on overflow; a claim about every execution excludes nothing silently, but an
-  execution that would leave `int64` ends in that panic.
+  execution that would leave `int64` ends in that panic: Proven is "for every parameter value satisfying `Assume`,
+  of every execution until it would overflow `int64`".
 
 ## Where it applies in the reference system
 
@@ -281,6 +323,18 @@ space.
   counterexample; Chvátal–Gomory rounding accepted only for integral goals; Karr finding the conservation laws with no
   candidates; overflow panicking; and **80 random models**: whatever is Proven for all parameters is never contradicted
   by macchina's exhaustive exploration of 16 instances each, termination included.
+- `checker_rules_test.go`: hand-written certificates, each probing one rule of the checker: a false claim wrong in
+  exactly one way (negative multiplier, combination below the goal, too few multipliers, vacuous bound 0, a missing
+  determinism pair, rounding one too far, zero decrease, a ranking unbounded below, a lexicographic increase, the
+  deadlock negation, each Within obligation, another model, an invalid model, an unknown invariant variable) and
+  valid ones an over-strict checker would refuse (floor rounding with a negative bound); the strict rational syntax.
+  These kill the checker mutants of `audit/mutants` that once survived this suite.
+- `semantics_test.go`: AG EF on a `Compose` whole ignores the queues and is named so; an unsatisfiable `Assume` gives
+  Vacuous everywhere with checked Farkas multipliers; `2N = 1` gives Conditional; `N ≥ 10⁶` finds its witness, which
+  the certificate carries and the checker re-checks.
+- `robustness_test.go`: an overflow during the counterexample search (in a guard, in an initial state) leaves the
+  claims Unknown with the reason, never a panic or an error; decoding untrusted certificates never panics;
+  `FuzzCertificate` (`go test ./symbolic -run '^$' -fuzz FuzzCertificate -fuzztime 2m`).
 - `measure_test.go`: the table above (`SYMBOLIC_MEASURE=1`).
 
 ## Open problems

@@ -7,8 +7,8 @@
 // the checker reasons about the same transitions. There is no second copy of the business logic.
 //
 // Every check returns exactly one of Proven (with a Certificate that CheckCertificate, a small checker written apart
-// from the prover, validates), Disproven (with a counterexample replayed through Model.Machine by macchina.Replay) or
-// Unknown (with the reason).
+// from the prover, validates), Disproven (with a counterexample replayed through Model.Machine by macchina.Replay),
+// Unknown (with the reason) or Vacuous (no parameter value satisfies Assume: CheckVacuity checks why).
 package symbolic
 
 import (

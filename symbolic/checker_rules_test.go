@@ -60,10 +60,13 @@ func TestCheckerFarkasRules(t *testing.T) {
 	bad.Obligations["prop/p/done/0"] = ys("0")
 	mustReject(t, "a combination −x below the goal x", one, bad)
 
-	// as many multipliers as premises: the init obligation has two premises (x = 1 as two rows). (s02)
-	short := cloneCert(t, valid)
-	short.Obligations["init/0/0"] = ys("0")
-	mustReject(t, "one multiplier for two premises", one, short)
+	// as many multipliers as premises: the init obligation of x ≤ 1 has two premises (x = 1 as x ≤ 1, −x ≤ −1); the
+	// list without its trailing 0 still combines to the goal, and is refused all the same (s02)
+	upper := &Certificate{Model: one.Hash(), Invariant: Invariant{All: []Constraint{Le(x, K(1))}},
+		Obligations: map[string]Multipliers{"init/0/0": ys("1", "0"), "step/0/0": ys("1")}}
+	mustAccept(t, "x ≤ 1 inductive", one, upper)
+	upper.Obligations["init/0/0"] = ys("1")
+	mustReject(t, "one multiplier for two premises", one, upper)
 
 	// vacuous: guards x ≤ 0 and x ≥ 0 overlap at x = 0, so determinism is false; 0 ≤ 0 is no contradiction (s04). The
 	// two transitions are adjacent (0 and 1): a checker skipping that pair or determinism accepts any claim (s21 s22).
