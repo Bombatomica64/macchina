@@ -66,7 +66,7 @@ returning it.
 
 | Objective | Algorithm | Values | Certificate checked by `Check` |
 |---|---|---|---|
-| `reachability`, `safety` (deterministic, or Random resolved by `Chance`) | linear-time attractor (classical) | 0/1 | `gain_bias` of the mean-payoff encoding |
+| `reachability`, `safety` (deterministic, or Random resolved by `Chance`) | linear-time attractor (classical) | 0/1 | `gain_bias` of the mean-payoff encoding, biases in closed form from the attractor ranks (linear time) |
 | `reachability`, `safety`, `stochastic_reach` (stochastic) | mean-payoff encoding (paper §6: absorbing target, reward 1) | Max's optimal probability | `gain_bias` |
 | `buchi`, `cobuchi`, `parity` (max-parity) | Zielonka (classical); Büchi/co-Büchi as two-priority parity | 0/1 | `parity_regions` |
 | `discounted` (`v = ext(w + λv)`, unnormalized) | strategy iteration (default) or the paper's halving (`Method: Halving`) | exact | `bellman` |
