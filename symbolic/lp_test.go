@@ -4,6 +4,8 @@ import (
 	"math/big"
 	"math/rand/v2"
 	"testing"
+
+	"github.com/Bombatomica64/macchina/lp"
 )
 
 // checkLP checks an LP result's certificate as the shared conventions define it, with nothing of the solver.
@@ -151,5 +153,22 @@ func TestSimplexDualRouteCertificates(t *testing.T) {
 	}
 	if counts[Optimal] == 0 || counts[Infeasible] == 0 || counts[Unbounded] == 0 {
 		t.Fatalf("every outcome should show: %v", counts)
+	}
+}
+
+// The lp package behind the same interface: the same certificates on the same random LPs, by both its backends.
+func TestLPPackageBehindTheInterface(t *testing.T) {
+	r := rand.New(rand.NewPCG(5, 6))
+	for _, s := range []LPSolver{LPPackage{}, LPPackage{Options: lp.Options{Backend: lp.Certificates}}} {
+		for i := range 300 {
+			p := randLP(r)
+			res, err := s.Solve(p)
+			if err != nil {
+				t.Fatalf("%T %d: %v", s, i, err)
+			}
+			if why := checkLP(p, res); why != "" {
+				t.Fatalf("LP %d: %s", i, why)
+			}
+		}
 	}
 }

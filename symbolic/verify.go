@@ -368,30 +368,39 @@ func (c *checker) certifyTermination(tm *Termination) (string, error) {
 	return "", nil
 }
 
-// instances are the concrete parameter values to search.
+// instances are the concrete parameter values to search: Options.Instances, or every combination of 0..6
+// satisfying Assume, the smallest sums first, at most 100.
 func (c *checker) instances() []map[string]int64 {
 	if c.opt.Instances != nil {
 		return c.opt.Instances
 	}
-	var out []map[string]int64
+	var all []map[string]int64
 	var rec func(i int, cur map[string]int64)
 	rec = func(i int, cur map[string]int64) {
-		if len(out) >= 64 {
+		if len(all) >= 5000 {
 			return
 		}
 		if i == len(c.m.Params) {
 			if _, err := c.m.Instance(cur); err == nil {
-				out = append(out, maps.Clone(cur))
+				all = append(all, maps.Clone(cur))
 			}
 			return
 		}
-		for v := range int64(4) {
+		for v := range int64(7) {
 			cur[c.m.Params[i]] = v
 			rec(i+1, cur)
 		}
 	}
 	rec(0, map[string]int64{})
-	return out
+	sum := func(p map[string]int64) int64 {
+		s := int64(0)
+		for _, v := range p {
+			s += v
+		}
+		return s
+	}
+	slices.SortStableFunc(all, func(a, b map[string]int64) int { return cmp.Compare(sum(a), sum(b)) })
+	return all[:min(len(all), 100)]
 }
 
 // replay replays a trace through the model's reducer (recorded by macchina.Recorder, replayed by macchina.Replay)
@@ -451,7 +460,18 @@ func (c *checker) explore(params map[string]int64, adj func(*macchina.Spec[State
 	}
 	o.MaxStates = cmp.Or(o.MaxStates, c.opt.MaxStates)
 	o.Walks = -1
-	return macchina.Explore(spec, o), nil
+	return exploreSafely(spec, o), nil
+}
+
+// exploreSafely is macchina.Explore, nil when the reducer panics (two transitions enabled at once, an overflow): the
+// instance then tells nothing, and the claim stays as the proof left it.
+func exploreSafely(spec macchina.Spec[State, Event, Out], o macchina.Options) (rep *macchina.Report[State, Event, Out]) {
+	defer func() {
+		if recover() != nil {
+			rep = &macchina.Report[State, Event, Out]{}
+		}
+	}()
+	return macchina.Explore(spec, o)
 }
 
 func (c *checker) refuteSafety(p Property) (*Counterexample, error) {
@@ -706,12 +726,21 @@ func (c *checker) refuteSettle(params map[string]int64, target []string) (*Count
 			nodes = append(nodes, node{s: s, parent: -1})
 		}
 	}
+	panicked := false
+	step := func(s State, e Event) (s2 State, out []Out) {
+		defer func() {
+			if recover() != nil {
+				panicked = true
+			}
+		}()
+		return mc.step(s, e)
+	}
 	for i := 0; i < len(nodes); i++ {
-		if len(nodes) > c.opt.MaxStates {
+		if len(nodes) > c.opt.MaxStates || panicked {
 			return nil, nil // incomplete: no claim
 		}
 		for _, e := range mc.events(nodes[i].s) {
-			s2, out := mc.step(nodes[i].s, e)
+			s2, out := step(nodes[i].s, e)
 			j, ok := idx[key(s2)]
 			if !ok {
 				j = len(nodes)
@@ -763,7 +792,7 @@ func (c *checker) refuteSettle(params map[string]int64, target []string) (*Count
 		}
 		return nil
 	}}}
-	conf := macchina.Explore(spec, macchina.Options{MaxStates: c.opt.MaxStates, Walks: -1, SkipLiveness: true, AllowUnanswered: true})
+	conf := exploreSafely(spec, macchina.Options{MaxStates: c.opt.MaxStates, Walks: -1, SkipLiveness: true, AllowUnanswered: true})
 	if !conf.Complete {
 		return nil, nil
 	}

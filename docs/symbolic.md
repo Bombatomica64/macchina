@@ -1,0 +1,247 @@
+# Symbolic checking: proofs for every parameter value
+
+`macchina.Explore` and `kvasir.CheckWhole` prove a model on concrete worlds: a budget of 8 events, MaxAttempts 3, a
+room of 1 or 1000, four products. Whatever is proven there is proven for those values only, and the worlds grow with
+them (a budget of N events is N times the states, a pipeline of N products and a room of N is N⁴ and more). The
+`symbolic` package proves properties of a model **for every value of its parameters at once**, when the part of the
+state that grows is integers moved by affine steps: counters, budgets, retry counts, rooms and caps, queue lengths.
+
+It is not a faster explorer and it does not reduce the state explosion of an opaque model (`docs/por.md` shows where
+that time goes; a polynomial LP solver over an exponential graph doesn't change it). It replaces enumeration by
+reasoning where the reasoning is complete enough: an inductive invariant checked by linear programming covers every
+state, of every instance, with one LP per obligation.
+
+The summary first:
+
+- **The model is the code.** A model is written in a small typed DSL (`symbolic.Model`: locations, integer
+  variables, parameters, guarded affine updates); `Model.Machine()` *is* the reducer, derived from it, and
+  `Model.Spec(params)` its macchina specification. There is no second copy of the business logic to drift.
+- **Three answers, never a fourth.** Every check returns **Proven** (with a certificate that a separate, short
+  checker validates: `CheckCertificate`), **Disproven** (with a counterexample on concrete parameters, found by
+  `macchina.Explore` and replayed through the reducer with `macchina.Replay`), or **Unknown** (with the reason). An
+  obligation the LP can't certify is never reported as proven; a counterexample of an abstraction is never reported
+  as a counterexample.
+- **Liveness, three claims kept apart**: every execution reaches the target (no fairness), every fair execution does,
+  and the target stays reachable (`AG EF`, CheckWhole's "comes to rest").
+- **Two stages**, assume-guarantee style, over the counts of the labels the first stage emits: kvasir's compositional
+  conditions, with an over-approximation of the interface that is documented and sufficient for safety only.
+- **Opaque reducers are untouched**: exhaustive checking stays what it was; nothing here changes `macchina` or `kvasir`.
+
+## What a model is
+
+```go
+m := &symbolic.Model{
+	Name:      "retry with budget",
+	Params:    []string{"A", "L"},               // MaxAttempts, the event budget: any values
+	Vars:      []string{"attempt", "left"},
+	Assume:    []Constraint{Ge(V("A"), K(1)), Ge(V("L"), K(1))},
+	Locations: []string{"idle", "requesting", "backoff", "done", "failed"},
+	Init:      []Init{{Loc: "idle", Set: map[string]Expr{"attempt": K(0), "left": V("L")}}},
+	Transitions: []Transition{
+		{Event: "err", From: "requesting", To: "backoff",
+			Guard:  []Constraint{Lt(V("attempt"), V("A")), Ge(V("left"), K(2))},
+			Update: map[string]Expr{"left": V("left").Plus(-1)}},
+		// ...
+	},
+	Terminal:   []string{"done", "failed"},
+	Quiescent:  []string{"idle"},
+	Answers:    map[string][]string{"Fetch": {"ok", "err"}},
+	Properties: []Property{{Name: "attempts", Must: []Constraint{Le(V("attempt"), V("A"))}}},
+}
+```
+
+The supported subset, exactly:
+
+- the state is a location (finite) and a vector of `int64` variables; parameters are integer constants of an instance,
+  constrained by `Assume`;
+- a guard is a conjunction of affine constraints with integer coefficients (`≤`, `=`; `<` is `≤ … − 1`, exact over
+  the integers); a disjunction is two transitions;
+- an update sets some variables to affine expressions of the old state (all at once), the others keep their values;
+- two transitions on one event from one location must have disjoint guards (checked: claim `deterministic`); an event
+  no transition takes leaves the state as it is (a stray event), and `Events` lists only the events some transition
+  takes, as `macchina.Spec.Events` does;
+- outputs are static (commands, facts, decisions by name), and `Answers` is macchina's fairness;
+- properties are conjunctions of affine constraints at some locations (or everywhere); "this location is unreachable"
+  is `False()` there.
+
+What is outside it: data that is not an integer (strings, ids, sets, maps), multiplication of two variables, integer
+division and modulo, a guard that reads a collection. Such a reducer stays an ordinary Go reducer, checked
+exhaustively as before. A mixed reducer (control flow over data plus counters) can keep its counters in a model only
+if the model is the reducer for those counters; the package has no mechanism to make a hand-written reducer and a
+model agree beyond the instances explored (see "Open problems").
+
+The reducer computes in `int64` and **panics with `ErrOverflow`** rather than wrap around, so it never silently leaves
+the integers the proofs are about.
+
+## The checks
+
+| Function | Claims | Proven by | Disproven by |
+|---|---|---|---|
+| `Check` | each property; `deterministic` | an inductive invariant (validated or synthesized) that implies it | `macchina.Explore` on instances, replayed |
+| `Terminates` | `every execution reaches the target`; `every fair execution reaches the target`; `the target stays reachable (AG EF)` | invariant + lexicographic ranking function + no stuck state | stuck state, fair lasso (macchina's livelock), any lasso (macchina's budget cycle), a state the target can't be reached from (complete instance) |
+| `Within` | every execution from an initial state reaches the target within `bound(params)` events | invariant + one ranking function bounded at the start | a path of `bound` events outside the target (macchina's budget check) |
+| `AssumeGuarantee` | A's contract, A's and B's properties, joint properties | A's invariant, B's invariant fed by the contract, an LP per pair of locations | a counterexample on the whole (`Compose`), replayed |
+
+The target is a set of locations (default: terminal and quiescent).
+
+### Invariants: validation, synthesis, and what is not attempted
+
+Three routes, kept apart in the code (`invariant.go`) and here:
+
+1. **Validation of a given invariant** (`Options.Invariant`): per location a conjunction of affine constraints. Each
+   obligation is an implication `P ⇒ g·z ≤ β` (initiation: the initial states imply each constraint; consecution:
+   the invariant at a transition's source and its guard imply each constraint at its target after the update;
+   property: the invariant implies the property). Each is one LP, `max g·z` over `P`, whose dual solution is the
+   obligation's certificate (affine Farkas lemma). Over the rationals this is complete for the given invariant; over
+   the integers, one Chvátal–Gomory rounding is allowed (`g` integral, `g·z ≤ ⌊yᵀb⌋`), which proves e.g.
+   `2x ≤ 1 ⇒ x ≤ 0`.
+2. **Karr's analysis** (general synthesis, of equalities only): every affine equality that holds at a location on all
+   paths of the control graph, guards ignored. Exact linear algebra, polynomial, and complete for affine equalities of
+   the guard-free over-approximation. It finds the conservation laws (`room + spent = Cap`,
+   `waiting + inflight + done + failed = received`) with no hint.
+3. **Houdini** (template synthesis with fixed coefficients): from a finite set of candidate inequalities per location
+   (the properties, the guards, the guards shifted by their transitions' updates, Karr's equalities, bounds between
+   pairs of variables and parameters, `Options.Candidates`), the largest inductive subset, by dropping every candidate
+   one obligation refutes until none is. A candidate broken by a reachable state of a small concrete instance is
+   dropped without an LP (it is false). Every step is an LP with fixed coefficients.
+
+**Not attempted: synthesis with unknown coefficients** (`c·x ≤ d` for any `c`, Farkas multipliers times unknown `c`
+in the premise): it is bilinear. The package does not relax it (no fixing of one side by heuristics presented as a
+proof): a property that needs an invariant outside the candidates returns Unknown, with the counterexample to
+induction (a rational point of the premise breaking the goal) in the reason, so the user can add a candidate.
+
+Whichever route, the final invariant goes through validation again and its certificate through `CheckCertificate`:
+the synthesis is never trusted.
+
+### Ranking functions
+
+With the invariant fixed, "f decreases along transition t" is, by the affine Farkas lemma, linear in f's coefficients
+and the multipliers together (the premise is a fixed polyhedron), so ranking synthesis is an LP, not bilinear:
+
+- `Terminates` synthesizes a **lexicographic** affine ranking function (Alias, Darte, Feautrier, Gonnord 2010): at
+  each level one LP finds an affine `f` per location, ≥ 0 before and non-increasing along every transition still
+  unranked, decreasing by `δ_t ∈ [0, 1]`, maximizing `Σ δ_t`. The transitions any such `f` can decrease strictly can
+  all be decreased by one (a sum of solutions, scaled), so the optimum has `δ_t = 1` on exactly those; they take this
+  level and leave. It ends with every transition ranked (Proven) or a level that ranks none (Unknown: no
+  lexicographic affine ranking function exists for this invariant). Transitions whose guard can never hold are
+  certified dead (Farkas) and left out.
+- `Within` synthesizes one `f` with `f ≥ 0` before every transition out of a non-target location, a decrease of 1 along
+  each transition between two of them, and `f(z₀) + 1 ≤ bound` at every initial state: then an execution of `n`
+  events whose first `n` states are outside the target has `n ≤ f(z₀) + 1 ≤ bound`.
+- No location outside the target is stuck: for each, the invariant and the negation of one constraint of each
+  outgoing guard (a case split, at most 4096 cases; integer negation `a·z ≥ b + 1`) have no point.
+
+Soundness of the lexicographic condition: take an infinite execution staying outside the target and the smallest
+level `j` among the transitions it takes infinitely often. After some point it takes only transitions of level ≥ `j`,
+along which component `j` never increases, and those of level `j` (infinitely many) decrease it by 1 while it is ≥ 0
+before them: impossible.
+
+### Liveness: three claims, kept apart
+
+| Claim | Meaning | Implies |
+|---|---|---|
+| `every execution reaches the target` | from every reachable state, every execution (any order of the events the reducer takes, no fairness) visits the target: no infinite run outside it, no stuck state outside it (AG AF) | both below |
+| `every fair execution reaches the target` | the same, for the executions macchina's fairness allows (every requested command is eventually answered) | AG EF, if no stuck state |
+| `the target stays reachable (AG EF)` | from every reachable state some execution reaches the target: `kvasir.CheckWhole`'s "every state can still come to rest" | – |
+
+Only the first is ever proven symbolically; the other two are then Proven as *implied*, and say so. The fair one is
+disproven only by a lasso macchina's livelock check reports on an instance, re-checked fair by the package's own
+classifier (a command never answered on the loop and pending at its start or requested in it makes it unfair); AG EF
+only by a state of a completely explored instance from which the target can't be reached, confirmed by exploring
+again from that state alone (complete, the target never met). Otherwise they stay Unknown, even when the first claim
+is disproven: the retry model without its charge for stray timers has a timer storm (Disproven: every execution), but
+the storm keeps `Fetch` pending, so it is unfair, and the end stays reachable (both Unknown, no counterexample on the
+instances). That is exactly the README's distinction between a livelock and an unfair cycle.
+
+### Two stages: assume-guarantee
+
+`Compose(a, b)` is the whole system of two acyclic stages: A's transitions emit labels (`Emits`), B's transitions with
+an `Input` take one from a queue, in any order. A queue of events without data is a multiset of identical events, so
+a count: `q.<label>`, exactly kvasir's bus for them. `AssumeGuarantee(a, b, G, joint)`:
+
+1. A with a counter `sent.<label>` per label B takes (added mechanically, `withSent`) proves the **contract** `G`, an
+   affine constraint over the counters and A's parameters (A's own invariant may be stronger);
+2. B, fed by an environment that may emit any multiset of labels an A transition emits whenever `G` still holds
+   after it (`withEnv`, also mechanical), proves B's properties;
+3. **joint properties** (over both stages and the counters) follow from A's invariant and B's invariant together, one
+   LP per pair of locations; `CheckAG` checks the three certificates and the joint obligations.
+
+*Soundness.* Every run of the whole projects to a run of A with its counters (B's steps stutter there) and to a run of
+B's side (each A step is an environment step: enabled, since `G` holds in every reachable state of A, the one after the
+step included; each B step is the same step). So every reachable state of the whole has an A part reachable in A and a
+B part reachable in B's side, with the same parameters and `sent` counters: both invariants hold at once, and so does
+whatever they imply.
+
+*Against kvasir's conditions* (`compose.go`, GUIDE.md "The stages are exact"): acyclic, A takes nothing (rejected
+otherwise); B's part changes only by B's transitions and the labels (structural: B's model has nothing else); labels A
+emits that B doesn't take are not counted (ignored events change nothing by construction); stage-local assumptions are
+`Assume`, a parameter shared by name. The crash and dead events are not modelled.
+
+*What it gives up.* kvasir's `Interface` is the exact language of A's labels (a minimal automaton) with A's settled
+observations. The contract keeps only how many labels of each kind were emitted (the Parikh image, over-approximated
+by a polyhedron), not their order nor A's state at rest. That is sufficient for **safety** properties of B and joint
+invariants (an over-approximation of B's inputs keeps every reachable state); it is **not** used for B's conditions at
+rest nor "comes to rest", which need the order and A's rest: `AssumeGuarantee` does not claim them. A property B can
+only prove thanks to the order of A's labels comes back Unknown. A counterexample on B's side may be spurious (the
+environment can emit counts A can't reach in that order): it is never reported. Disproven comes only from the whole,
+on concrete parameters, replayed through `Compose`'s reducer.
+
+## Why it is sound, and what is trusted
+
+- **Certificates.** `CheckCertificate` (certificate.go, written apart from the prover: it shares the model's types and
+  `math/big`, no solver and no obligation generator) derives every obligation the claim needs from the model, the
+  claimed invariant and ranking functions, and checks each one's multipliers: `y ≥ 0`, `Σ yᵢ aᵢ = g`, `Σ yᵢ bᵢ ≤ β`
+  (or its floor, for an integral goal), or for an empty premise `Σ yᵢ aᵢ = 0`, `Σ yᵢ bᵢ < 0`. A missing obligation
+  rejects the certificate. The certificate names the model by the hash of its canonical JSON.
+- **The LP solver is not trusted.** A wrong solver can make a check Unknown, never a wrong Proven: its outputs are
+  certificates checked independently. `Simplex` (exact, Bland's rule, a dual route for long premises) is the default;
+  `LPPackage` plugs in the `lp` package (its reference simplex, or the paper's certificate pipeline).
+- **Counterexamples** come from `macchina.Explore` on the reducer, are recorded with `macchina.Recorder`, replayed with
+  `macchina.Replay`, and the claim's failure is checked again on the replayed states (a property broken; a loop that
+  returns to its start, outside the target; a stuck state; a path of the bound's length).
+- **The trusted base**: `Model.Validate` and `Hash`, the checker (about 400 lines), `withSent`, `withEnv` and `Compose`
+  for assume-guarantee (about 200 lines), Go's `math/big`. The reducer the claims are about is `Model.Machine`, the
+  same transitions the checker reads.
+- **Integers.** Every proof is over the rationals (sound for the integers), plus one rounding for integral goals. The
+  reducer works in `int64` and panics on overflow; a claim about every execution excludes nothing silently, but an
+  execution that would leave `int64` ends in that panic.
+
+## Measured against exhaustive exploration
+
+TODO(measure)
+
+## Tests
+
+- `lp_test.go`: the simplex and its dual route on thousands of random LPs, every outcome checked against the shared
+  conventions' certificate rules with no solver code; the `lp` package behind the same interface, both backends.
+- `retry_test.go`: macchina's retry example for every A and L; ≤ L events proven, L − 1 disproven with a replayed
+  path; the free-timer bug separating the three liveness claims; macchina agreeing on every instance it finishes.
+- `pipeline_test.go`: the Idunn-shaped pipeline by assume-guarantee; a wrong contract disproven on A; a contract too
+  weak left Unknown, not Disproven (B's side's counterexample is spurious); a planted bug in B disproven on the whole;
+  the whole explored by macchina on 48 instances, agreeing.
+- `adversarial_test.go`: eleven ways of breaking a certificate, each rejected (a multiplier, a negative one, a missing
+  obligation, an unproven property claimed, the invariant weakened, another model, another model with its hash forged,
+  a false vacuity, a ranking coefficient, an unranked transition, a missing deadlock case) and the JSON round trip
+  kept valid; false invariants given never prove anything; four planted mistakes each disproven with a replayed
+  counterexample; Chvátal–Gomory rounding accepted only for integral goals; Karr finding the conservation laws with no
+  candidates; overflow panicking; and **random models**: whatever is Proven for all parameters is never contradicted by
+  macchina's exhaustive exploration of 16 instances each, termination included.
+- `measure_test.go`: the table above (`SYMBOLIC_MEASURE=1`).
+
+## Open problems
+
+- **A hand-written reducer and a model.** The package proves models that are the reducer. For a reducer written in Go
+  that keeps counters among other data, there is no proof transfer: checking, on every transition of a bounded world,
+  that an abstraction of the Go reducer's step equals the model's step (a differential test) shows agreement on that
+  world only, which the exhaustive explorer already covers; it says nothing about the parameter values beyond it.
+  Making it a proof would need the Go reducer's counter part to be affine by construction, i.e. written in the DSL.
+- **Unknown coefficients.** Invariants outside the candidates (and Karr's equalities) need bilinear synthesis
+  (or a different method: abstract interpretation with polyhedra and widening, which is sound but would need its own
+  certificate path). Not done.
+- **Fair termination.** Proven only through unconditional termination. A ranking argument under macchina's fairness
+  (Streett-style, a decrease required only along answered commands) would prove the free-timer retry; not done.
+- **Data.** Symmetric workers and messages with data (ids, payloads) are outside the DSL; counter abstraction applies
+  only to events without data, as here. The crash and dead events of kvasir are not modelled in `Compose`.
+- **Stages beyond two, and kvasir's own stages.** `AssumeGuarantee` is for two DSL stages; a chain is the same rule
+  applied along it. Checking a contract against an opaque kvasir stage's `Interface` (a minimal automaton) would be an
+  invariant of the automaton's states over label counts: possible, not done.
