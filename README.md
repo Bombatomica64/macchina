@@ -236,6 +236,17 @@ reducer (`Model.Machine()`, `Model.Spec(params)` for macchina); `symbolic.Check`
 concrete parameters, replayed through the reducer) or Unknown. Opaque reducers keep exhaustive checking, unchanged.
 What it proves, how, and what it doesn't: [docs/symbolic.md](docs/symbolic.md).
 
+## game and lp: strategies and exact LP on explicit state graphs
+
+`game` solves explicit games (Max: declared controllable decisions; Min: the environment; Random: known exact
+distributions) for reachability, safety, Büchi, co-Büchi, parity, discounted, mean-payoff and stochastic
+reachability objectives, exactly, with positional strategies for both players and certificates a separate checker
+verifies; `FromGraph` builds an arena from an explored state graph with a per-event owner classification. `lp`
+solves linear programs exactly with checkable certificates. Both follow the reductions of OpenAI's "Strongly
+polynomial linear programming" where they are practical and say where they use classical reference algorithms
+instead: [docs/games.md](docs/games.md). Neither is used by the explorers, and `scripts/vendor-into.sh` does not
+copy them.
+
 ## Distribution
 
 Consumers such as `example.local` build in Docker and CI with public modules
