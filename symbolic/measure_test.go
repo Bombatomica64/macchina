@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/Bombatomica64/macchina"
+	"github.com/Bombatomica64/macchina/lp"
 )
 
 // cpu is the process's CPU time (user + system): wall clock is unusable on a shared, loaded machine.
@@ -52,7 +53,7 @@ func TestMeasureAgainstExhaustive(t *testing.T) {
 	out("\n## pipeline: harvester ; batcher (N products, room Cap, retry budget R)")
 	out("| instance | states | edges | CPU | result |")
 	out("|---|---|---|---|---|")
-	for _, in := range [][3]int64{{2, 2, 1}, {4, 4, 2}, {6, 6, 2}, {8, 8, 3}, {10, 10, 3}, {12, 12, 4}} {
+	for _, in := range [][3]int64{{2, 2, 1}, {4, 4, 2}, {6, 6, 2}, {8, 8, 3}, {12, 12, 4}, {24, 24, 8}, {32, 32, 12}} {
 		spec, _ := w.Spec(map[string]int64{"N": in[0], "Cap": in[1], "R": in[2]})
 		var rep *macchina.Report[State, Event, Out]
 		d := measure(func() {
@@ -85,7 +86,7 @@ func TestMeasureAgainstExhaustive(t *testing.T) {
 	for _, s := range []struct {
 		name string
 		lp   LPSolver
-	}{{"lp package, reference simplex", LPPackage{}}} {
+	}{{"lp package, reference simplex", LPPackage{}}, {"lp package, certificate pipeline", LPPackage{Options: lp.Options{Backend: lp.Certificates}}}} {
 		var rr *Report
 		d := measure(func() { rr, _ = Check(m, Options{Solver: s.lp}) })
 		out("\nretry properties with %s: %s, %d LPs, %s", s.name, d.Round(time.Millisecond), rr.LPs, rr.Verdicts[0].Status)

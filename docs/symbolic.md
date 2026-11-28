@@ -199,16 +199,71 @@ on concrete parameters, replayed through `Compose`'s reducer.
 - **Counterexamples** come from `macchina.Explore` on the reducer, are recorded with `macchina.Recorder`, replayed with
   `macchina.Replay`, and the claim's failure is checked again on the replayed states (a property broken; a loop that
   returns to its start, outside the target; a stuck state; a path of the bound's length).
-- **The trusted base**: `Model.Validate` and `Hash`, the checker (about 400 lines), `withSent`, `withEnv` and `Compose`
-  for assume-guarantee (about 200 lines), Go's `math/big`. The reducer the claims are about is `Model.Machine`, the
+- **The trusted base**: `Model.Validate` and `Hash`, the checker (certificate.go, about 450 lines with its comments), `withSent`,
+  `withEnv` and `Compose` for assume-guarantee (about 250 lines), Go's `math/big`. The reducer the claims are about is `Model.Machine`, the
   same transitions the checker reads.
 - **Integers.** Every proof is over the rationals (sound for the integers), plus one rounding for integral goals. The
   reducer works in `int64` and panics on overflow; a claim about every execution excludes nothing silently, but an
   execution that would leave `int64` ends in that panic.
 
+## Where it applies in the reference system
+
+Every lifecycle model in the reference system (`cmd/app/lifecycle_*_test.go`) is data-rich: rows with stages, families, ids,
+batches as lists. About a quarter of their world fields are integers, and those are exactly the budgets, caps and
+retries the exhaustive worlds pin to small values: `Ticks` (2 to 8), `Room`/`Cap`/`Spent` (a room of 1 or 1000),
+`Attempts`/`MaxAttempts` (2), `InsertCap`/`DeleteCap`/`Budget`. The invariants about them are affine
+("the batches never pass the model's caps": `Spent ≤ Cap`; "a product is sent at most max_attempts times a step":
+`Sends ≤ 2·MaxAttempts`). The symbolic route fits the consumers whose control is such a counter core (a rate limiter,
+a retry loop with a budget, a batcher with a room), written in the DSL so that the derived reducer is the one that
+runs; the data-rich rest stays exhaustive. `pipeline_test.go` is that shape (harvester ; batcher with room, cap and
+retry budget), proven for every N, Cap and R, where `TestIdunnBatchesAtRest` explores worlds of 1 to 4 products. The
+package does not, and cannot soundly, lift the reference system's existing Go reducers: see "Open problems".
+
 ## Measured against exhaustive exploration
 
-TODO(measure)
+CPU time (user + system, from `getrusage`; the shared machine's load made wall clock meaningless), `GOMAXPROCS=4`,
+`SYMBOLIC_MEASURE=1 go test ./symbolic -run Measure`. Exhaustive: `macchina.Explore` on the derived reducer's spec,
+complete, every check passing. Symbolic: the whole verdict set, certificates checked.
+
+**Retry with budget** (`retry_test.go`: A attempts, a budget of L events, stray timers charged):
+
+| instance | states | edges | CPU | result |
+|---|---|---|---|---|
+| A=3 L=8 | 57 | 71 | 1 ms | complete, every check passes |
+| A=3 L=64 | 617 | 799 | 4 ms | complete, every check passes |
+| A=8 L=256 | 6,217 | 8,200 | 54 ms | complete, every check passes |
+| A=16 L=1024 | 49,425 | 65,552 | 409 ms | complete, every check passes |
+| A=32 L=4096 | 394,273 | 524,320 | 3.15 s | complete, every check passes |
+| **every A ≥ 1, L ≥ 1**, symbolic | – | – | 266 ms | 761 LPs: both properties, determinism, AG AF termination, ≤ L events, all Proven |
+
+**Pipeline** (`pipeline_test.go`: harvester ; batcher, N products, room Cap, retry budget R; exhaustive on the whole,
+`Compose`):
+
+| instance | states | edges | CPU | result |
+|---|---|---|---|---|
+| N=2 Cap=2 R=1 | 27 | 42 | 2 ms | complete, every property holds |
+| N=4 Cap=4 R=2 | 206 | 498 | 4 ms | complete, every property holds |
+| N=8 Cap=8 R=3 | 2,382 | 7,757 | 85 ms | complete, every property holds |
+| N=12 Cap=12 R=4 | 11,968 | 44,064 | 396 ms | complete, every property holds |
+| N=24 Cap=24 R=8 | 253,099 | 1,073,928 | 7.7 s | complete, every property holds |
+| N=32 Cap=32 R=12 | 998,217 | 4,405,172 | 30.4 s | complete, every property holds |
+| **every N, Cap, R ≥ 0**, assume-guarantee (two stages) | – | – | 1.75 s | 697 LPs, 10/10 Proven (contract, A's and B's properties, determinism, 2 joint) |
+| **every N, Cap, R ≥ 0**, symbolic on the product | – | – | 1.92 s | 811 LPs, 6/6 Proven |
+
+What each can prove: exhaustive exploration proves the instance it was given, and its cost grows with the parameters
+(the pipeline's states grow about as N⁴: ×4 from N=24 to N=32); it also checks what the symbolic side cannot (any Go
+reducer, data, kvasir's bus with crashes, dead events and "comes to rest" on the explored world). The symbolic proof
+costs the same for every instance and covers all of them, but only for models in the DSL, and only what its
+invariants and ranking functions can express; below about ten thousand states the exhaustive check is cheaper. On
+this two-stage pipeline the assume-guarantee proof and the proof on the product cost about the same: the product of
+one-location stages is no bigger, so the split pays only when the stages' locations multiply.
+
+The LP solver: the same retry properties took 62 ms with the `lp` package's reference simplex (251 LPs, all certified,
+the same verdicts) and 77 s with its certificate pipeline (the paper's reductions over a simplex side oracle: about
+0.3 s an LP, same verdicts). The LPs here are small (tens of variables, a few hundred rows at most); the solver's
+asymptotics don't matter at that size, and the strongly polynomial bound would not change any verdict: it only
+removes the solver's worst case, never the number of obligations, which grows with the model, not with its state
+space.
 
 ## Tests
 
@@ -224,8 +279,8 @@ TODO(measure)
   a false vacuity, a ranking coefficient, an unranked transition, a missing deadlock case) and the JSON round trip
   kept valid; false invariants given never prove anything; four planted mistakes each disproven with a replayed
   counterexample; Chvátal–Gomory rounding accepted only for integral goals; Karr finding the conservation laws with no
-  candidates; overflow panicking; and **random models**: whatever is Proven for all parameters is never contradicted by
-  macchina's exhaustive exploration of 16 instances each, termination included.
+  candidates; overflow panicking; and **80 random models**: whatever is Proven for all parameters is never contradicted
+  by macchina's exhaustive exploration of 16 instances each, termination included.
 - `measure_test.go`: the table above (`SYMBOLIC_MEASURE=1`).
 
 ## Open problems
