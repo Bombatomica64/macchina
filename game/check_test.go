@@ -92,7 +92,7 @@ func TestCheckRejectsWrongQuestion(t *testing.T) {
 	if err := Check(a, Objective{Kind: Reachability, Target: []int{3, 2, 3}}, Probabilistic, rs); err != nil {
 		t.Errorf("same target set rejected: %v", err)
 	}
-	for _, tg := range [][]int{{3}, {2}, {2, 3, 1}, nil} {
+	for _, tg := range [][]int{{3}, {2}, {2, 3, 1}, {1, 3}, {2, 0}, nil} {
 		if Check(a, Objective{Kind: Reachability, Target: tg}, Probabilistic, rs) == nil {
 			t.Errorf("solution for target {2,3} accepted for target %v", tg)
 		}
@@ -110,6 +110,61 @@ func TestCheckRejectsWrongQuestion(t *testing.T) {
 	}
 	if Check(nil, disc, Probabilistic, ds) == nil || Check(a, disc, Probabilistic, nil) == nil {
 		t.Error("nil arena or solution accepted")
+	}
+}
+
+// TestCheckRejectsInvalidQuestions: a question outside the model is rejected even when the solution echoes it
+// and its certificate's equations hold for it (lambda = 1 or 2 makes the Bellman operator no contraction, an
+// unknown target vertex or kind is no question at all).
+func TestCheckRejectsInvalidQuestions(t *testing.T) {
+	loop := func(w string) *Arena {
+		a := New()
+		v := a.AddVertex(Max, "v")
+		a.AddEdge(v, v, lp.R(w), "")
+		return a
+	}
+	bell := func(obj Objective, v string) *Solution {
+		return &Solution{Objective: obj, Values: []*big.Rat{lp.R(v)}, MaxStrategy: Strategy{0}, MinStrategy: Strategy{-1},
+			Certificate: Certificate{Kind: CertBellman}}
+	}
+	for _, c := range []struct {
+		name string
+		a    *Arena
+		obj  Objective
+		v    string
+	}{
+		{"lambda 1, value 5 on a weight-0 loop", loop("0"), Objective{Kind: Discounted, Lambda: lp.R("1")}, "5"},
+		{"lambda 2, value -1 on a weight-1 loop", loop("1"), Objective{Kind: Discounted, Lambda: lp.R("2")}, "-1"},
+		{"lambda -1, value 1/2 on a weight-1 loop", loop("1"), Objective{Kind: Discounted, Lambda: lp.R("-1")}, "1/2"},
+	} {
+		if Check(c.a, c.obj, Probabilistic, bell(c.obj, c.v)) == nil {
+			t.Errorf("%s: accepted", c.name)
+		}
+	}
+	if err := Check(loop("1"), Objective{Kind: Discounted, Lambda: lp.R("1/2")}, Probabilistic,
+		bell(Objective{Kind: Discounted, Lambda: lp.R("1/2")}, "2")); err != nil {
+		t.Errorf("the valid lambda = 1/2 certificate rejected: %v", err)
+	}
+	a := choiceArena()
+	reach := Objective{Kind: Reachability, Target: []int{3}}
+	rs := mustSolve(t, a, reach, Options{})
+	bad := cloneSol(rs)
+	bad.Objective.Target = []int{3, 9}
+	if Check(a, bad.Objective, Probabilistic, bad) == nil {
+		t.Error("target vertex 9 of a 4-vertex arena accepted")
+	}
+	mp := mustSolve(t, a, Objective{Kind: MeanPayoff}, Options{})
+	bad = cloneSol(mp)
+	bad.Objective.Kind = "average-ish"
+	if Check(a, bad.Objective, Probabilistic, bad) == nil {
+		t.Error("an unknown objective kind accepted with a mean-payoff certificate")
+	}
+	// a bellman certificate for a non-discounted question that happens to carry a lambda
+	ds := mustSolve(t, a, Objective{Kind: Discounted, Lambda: lp.R("1/2")}, Options{})
+	bad = cloneSol(ds)
+	bad.Objective.Kind = MeanPayoff
+	if Check(a, bad.Objective, Probabilistic, bad) == nil {
+		t.Error("a bellman certificate accepted for a mean-payoff question with a lambda")
 	}
 }
 
