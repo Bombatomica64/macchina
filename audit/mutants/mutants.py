@@ -79,7 +79,7 @@ MUTANTS = [
     ("g34", GM, "case CertGainBias:\n\t\treturn checkGainBias(a, s, owner, strat, prob)", "case CertGainBias:\n\t\treturn nil", 0, "gain_bias accepted unchecked"),
     ("g35", GM, "for v := 0; v < n; v++ {\n\t\t\tfor _, x := range actsAt(v, side.fixed) {", "for v := 1; v < n; v++ {\n\t\t\tfor _, x := range actsAt(v, side.fixed) {", 0, "gain_bias: vertex 0 unchecked"),
     # ------------------------------------------------------------------ symbolic/certificate.go
-    ("s01", SY, "if !okY || y.Sign() < 0 {", "if !okY || y.Sign() < -1 {", 0, "negative multipliers accepted"),
+    ("s01", SY, "if err != nil || y.Sign() < 0 {", "if err != nil || y.Sign() < -1 {", 0, "negative multipliers accepted"),
     ("s02", SY, "if len(m.Y) != len(premise) {", "if len(m.Y) > len(premise) {", 0, "fewer multipliers than premises accepted"),
     ("s03", SY, "if s.Sign() != 0 {", "if s.Sign() > 0 {", 0, "vacuous: negative combination accepted"),
     ("s04", SY, "if bound.Sign() >= 0 {", "if bound.Sign() > 0 {", 0, "vacuous: bound 0 accepted (0 <= 0 is no contradiction)"),
