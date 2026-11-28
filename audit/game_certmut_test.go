@@ -235,7 +235,7 @@ func TestGameCertificateMutationsOnVectors(t *testing.T) {
 func oneVertexLoop(owner game.Owner, w string) *game.Arena {
 	a := game.New()
 	v := a.AddVertex(owner, "v")
-	a.AddEdge(v, v, rat(w), "loop")
+	a.AddEdge(v, v, ratS(w), "loop")
 	return a
 }
 
@@ -248,7 +248,7 @@ func TestGameCheckTrustsTheSolutionsObjective(t *testing.T) {
 	var found []string
 	// (1) lambda = 1: one Max vertex with a weight-0 self-loop; value 5 is a fixed point of v = 0 + 1*v.
 	a := oneVertexLoop(game.Max, "0")
-	s := &game.Solution{Objective: game.Objective{Kind: game.Discounted, Lambda: rat("1")}, Values: rats("5"),
+	s := &game.Solution{Objective: game.Objective{Kind: game.Discounted, Lambda: ratS("1")}, Values: rats("5"),
 		MaxStrategy: game.Strategy{0}, MinStrategy: game.Strategy{-1}, Certificate: game.Certificate{Kind: game.CertBellman}}
 	if err := game.Check(a, s); err == nil {
 		found = append(found, "bellman with lambda = 1 (outside (0,1)) and value 5 accepted")
@@ -260,7 +260,7 @@ func TestGameCheckTrustsTheSolutionsObjective(t *testing.T) {
 	}
 	// (2) lambda = 2: weight-1 loop; v = 1 + 2v gives v = -1 although every partial sum is positive.
 	a = oneVertexLoop(game.Max, "1")
-	s.Objective.Lambda, s.Values = rat("2"), rats("-1")
+	s.Objective.Lambda, s.Values = ratS("2"), rats("-1")
 	if err := game.Check(a, s); err == nil {
 		found = append(found, "bellman with lambda = 2 and value -1 accepted (the discounted sum diverges to +inf)")
 	}
@@ -286,8 +286,8 @@ func TestGameCheckTrustsTheSolutionsObjective(t *testing.T) {
 	// (4) Chance flipped to Cooperative on a stochastic reachability question: r -1/2-> t (target), -1/2-> d (sink).
 	c := game.New()
 	r, tg, d := c.AddVertex(game.Random, "r"), c.AddVertex(game.Max, "t"), c.AddVertex(game.Max, "d")
-	c.AddRandomEdge(r, tg, nil, rat("1/2"), "")
-	c.AddRandomEdge(r, d, nil, rat("1/2"), "")
+	c.AddRandomEdge(r, tg, nil, ratS("1/2"), "")
+	c.AddRandomEdge(r, d, nil, ratS("1/2"), "")
 	c.AddEdge(tg, tg, nil, "")
 	c.AddEdge(d, d, nil, "")
 	ask := game.Objective{Kind: game.Reachability, Target: []int{tg}}
@@ -295,7 +295,7 @@ func TestGameCheckTrustsTheSolutionsObjective(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if sol.Values[r].Cmp(rat("1/2")) != 0 {
+	if sol.Values[r].Cmp(ratS("1/2")) != 0 {
 		t.Fatalf("probabilistic value of r: %s", sol.Values[r].RatString())
 	}
 	coop, err := game.Solve(c, ask, game.Options{Chance: game.Cooperative})
@@ -316,16 +316,16 @@ func TestGameCheckTrustsTheSolutionsObjective(t *testing.T) {
 func TestGameCheckDoesNotValidateTheArena(t *testing.T) {
 	a := game.New()
 	r, x, y := a.AddVertex(game.Random, "r"), a.AddVertex(game.Max, "a"), a.AddVertex(game.Max, "b")
-	a.AddRandomEdge(r, x, nil, rat("1/2"), "")
-	a.AddRandomEdge(r, y, nil, add(rat("1/2"), eps), "")
-	a.AddEdge(x, x, rat("0"), "")
-	a.AddEdge(y, y, rat("1"), "")
+	a.AddRandomEdge(r, x, nil, ratS("1/2"), "")
+	a.AddRandomEdge(r, y, nil, add(ratS("1/2"), eps), "")
+	a.AddEdge(x, x, ratS("0"), "")
+	a.AddEdge(y, y, ratS("1"), "")
 	if a.Validate() == nil {
 		t.Fatal("the arena should be invalid")
 	}
 	// lambda 1/2: a = 0, b = 2, r = (1/2+eps) * (0 + 1/2*2) = 1/2 + eps
-	s := &game.Solution{Objective: game.Objective{Kind: game.Discounted, Lambda: rat("1/2")},
-		Values: []*big.Rat{add(rat("1/2"), eps), rat("0"), rat("2")}, MaxStrategy: game.Strategy{-1, 2, 3},
+	s := &game.Solution{Objective: game.Objective{Kind: game.Discounted, Lambda: ratS("1/2")},
+		Values: []*big.Rat{add(ratS("1/2"), eps), ratS("0"), ratS("2")}, MaxStrategy: game.Strategy{-1, 2, 3},
 		MinStrategy: game.Strategy{-1, -1, -1}, Certificate: game.Certificate{Kind: game.CertBellman}}
 	if err := game.Check(a, s); err == nil {
 		finding(t, "(low) game.Check accepts a bellman certificate on an arena whose probabilities sum to 1+2^-200 (it never calls a.Validate)")
@@ -422,7 +422,7 @@ func TestGameParityIsolatedDefects(t *testing.T) {
 				t.Fatal(err)
 			}
 			for v := range sol.Values {
-				if sol.Values[v].Cmp(rat(c.values[v])) != 0 {
+				if sol.Values[v].Cmp(ratS(c.values[v])) != 0 {
 					t.Errorf("%s: solver value[%d]=%s, hand %s", c.name, v, sol.Values[v].RatString(), c.values[v])
 				}
 			}
@@ -436,12 +436,12 @@ func TestGameGainBiasAndBellmanIsolatedDefects(t *testing.T) {
 	mk := func() *game.Arena {
 		a := game.New()
 		x, y, va, vb := a.AddVertex(game.Max, "x"), a.AddVertex(game.Min, "y"), a.AddVertex(game.Max, "a"), a.AddVertex(game.Max, "b")
-		a.AddEdge(x, va, nil, "")       // 0
-		a.AddEdge(x, vb, nil, "")       // 1
-		a.AddEdge(va, va, rat("0"), "") // 2
-		a.AddEdge(vb, vb, rat("1"), "") // 3
-		a.AddEdge(y, va, nil, "")       // 4
-		a.AddEdge(y, vb, nil, "")       // 5
+		a.AddEdge(x, va, nil, "")        // 0
+		a.AddEdge(x, vb, nil, "")        // 1
+		a.AddEdge(va, va, ratS("0"), "") // 2
+		a.AddEdge(vb, vb, ratS("1"), "") // 3
+		a.AddEdge(y, va, nil, "")        // 4
+		a.AddEdge(y, vb, nil, "")        // 5
 		return a
 	}
 	a := mk()
@@ -459,8 +459,8 @@ func TestGameGainBiasAndBellmanIsolatedDefects(t *testing.T) {
 	bad := map[string]func(c *game.Solution){
 		"max picks the worse edge at x":   func(c *game.Solution) { c.MaxStrategy[0] = 0 },
 		"min picks the worse edge at y":   func(c *game.Solution) { c.MinStrategy[1] = 5 },
-		"x valued 0 (Max can get 1)":      func(c *game.Solution) { c.Values[0] = rat("0") },
-		"y valued 1 (Min can force 0)":    func(c *game.Solution) { c.Values[1] = rat("1") },
+		"x valued 0 (Max can get 1)":      func(c *game.Solution) { c.Values[0] = ratS("0") },
+		"y valued 1 (Min can force 0)":    func(c *game.Solution) { c.Values[1] = ratS("1") },
 		"swap h vectors and the all-zero": func(c *game.Solution) { c.Values = rats("1/2", "1/2", "1/2", "1/2") },
 		"h_lower one entry too many":      func(c *game.Solution) { c.Certificate.HLower = append(c.Certificate.HLower, new(big.Rat)) },
 		"h_upper one entry too many":      func(c *game.Solution) { c.Certificate.HUpper = append(c.Certificate.HUpper, new(big.Rat)) },
@@ -473,7 +473,7 @@ func TestGameGainBiasAndBellmanIsolatedDefects(t *testing.T) {
 		}
 	}
 	// discounted lambda 1/2: a=0, b=2, x=max(0+0, 0+1)=1, y=min(0,1)=0
-	disc := game.Objective{Kind: game.Discounted, Lambda: rat("1/2")}
+	disc := game.Objective{Kind: game.Discounted, Lambda: ratS("1/2")}
 	ds, err := game.Solve(a, disc, game.Options{})
 	if err != nil {
 		t.Fatal(err)
@@ -483,8 +483,8 @@ func TestGameGainBiasAndBellmanIsolatedDefects(t *testing.T) {
 		"min does not attain": func(c *game.Solution) { c.MinStrategy[1] = 5 },
 		"x off by eps":        func(c *game.Solution) { c.Values[0] = add(c.Values[0], eps) },
 		"b off by eps":        func(c *game.Solution) { c.Values[3] = sub(c.Values[3], eps) },
-		"y = max instead":     func(c *game.Solution) { c.Values[1] = rat("1") },
-		"x = min instead":     func(c *game.Solution) { c.Values[0] = rat("0"); c.MaxStrategy[0] = 0 },
+		"y = max instead":     func(c *game.Solution) { c.Values[1] = ratS("1") },
+		"x = min instead":     func(c *game.Solution) { c.Values[0] = ratS("0"); c.MaxStrategy[0] = 0 },
 		"lambda nil in claim": func(c *game.Solution) { c.Objective.Lambda = nil },
 		"bellman for parity":  func(c *game.Solution) { c.Objective.Kind = game.Parity },
 		"gain_bias, no h":     func(c *game.Solution) { c.Certificate.Kind = game.CertGainBias },
@@ -499,21 +499,21 @@ func TestGameGainBiasAndBellmanIsolatedDefects(t *testing.T) {
 	// stochastic: random r -> x (1/3), -> y (2/3); bellman at r must use the probabilities
 	b := game.New()
 	r, x, y := b.AddVertex(game.Random, "r"), b.AddVertex(game.Max, "x"), b.AddVertex(game.Max, "y")
-	b.AddRandomEdge(r, x, rat("3"), rat("1/3"), "")
-	b.AddRandomEdge(r, y, rat("0"), rat("2/3"), "")
-	b.AddEdge(x, x, rat("1"), "")
-	b.AddEdge(y, y, rat("0"), "")
+	b.AddRandomEdge(r, x, ratS("3"), ratS("1/3"), "")
+	b.AddRandomEdge(r, y, ratS("0"), ratS("2/3"), "")
+	b.AddEdge(x, x, ratS("1"), "")
+	b.AddEdge(y, y, ratS("0"), "")
 	bs, err := game.Solve(b, disc, game.Options{})
 	if err != nil {
 		t.Fatal(err)
 	}
 	// x = 2, y = 0, r = 1/3 (3 + 1) + 2/3 (0) = 4/3
-	if bs.Values[r].Cmp(rat("4/3")) != 0 {
+	if bs.Values[r].Cmp(ratS("4/3")) != 0 {
 		t.Fatalf("r = %s", bs.Values[r].RatString())
 	}
 	for name, f := range map[string]func(c *game.Solution){
-		"r as the max of its successors": func(c *game.Solution) { c.Values[0] = rat("4") },
-		"r as the uniform average":       func(c *game.Solution) { c.Values[0] = rat("2") },
+		"r as the max of its successors": func(c *game.Solution) { c.Values[0] = ratS("4") },
+		"r as the uniform average":       func(c *game.Solution) { c.Values[0] = ratS("2") },
 		"r off by eps":                   func(c *game.Solution) { c.Values[0] = add(c.Values[0], eps) },
 	} {
 		c := cloneSolution(bs)
@@ -525,8 +525,8 @@ func TestGameGainBiasAndBellmanIsolatedDefects(t *testing.T) {
 	// stochastic reachability, gain_bias with probabilities: r -> t (1/3), -> d (2/3): value 1/3
 	g := game.New()
 	gr, gt, gd := g.AddVertex(game.Random, "r"), g.AddVertex(game.Max, "t"), g.AddVertex(game.Max, "d")
-	g.AddRandomEdge(gr, gt, nil, rat("1/3"), "")
-	g.AddRandomEdge(gr, gd, nil, rat("2/3"), "")
+	g.AddRandomEdge(gr, gt, nil, ratS("1/3"), "")
+	g.AddRandomEdge(gr, gd, nil, ratS("2/3"), "")
 	g.AddEdge(gt, gt, nil, "")
 	g.AddEdge(gd, gd, nil, "")
 	sr := game.Objective{Kind: game.StochasticReach, Target: []int{gt}}
@@ -537,9 +537,9 @@ func TestGameGainBiasAndBellmanIsolatedDefects(t *testing.T) {
 	for name, f := range map[string]func(c *game.Solution){
 		"r valued 1/3+eps": func(c *game.Solution) { c.Values[0] = add(c.Values[0], eps) },
 		"r valued 1/3-eps": func(c *game.Solution) { c.Values[0] = sub(c.Values[0], eps) },
-		"r valued 1":       func(c *game.Solution) { c.Values[0] = rat("1") },
-		"d valued 1":       func(c *game.Solution) { c.Values[2] = rat("1") },
-		"t valued 0":       func(c *game.Solution) { c.Values[1] = rat("0") },
+		"r valued 1":       func(c *game.Solution) { c.Values[0] = ratS("1") },
+		"d valued 1":       func(c *game.Solution) { c.Values[2] = ratS("1") },
+		"t valued 0":       func(c *game.Solution) { c.Values[1] = ratS("0") },
 		"target dropped":   func(c *game.Solution) { c.Objective.Target = nil },
 	} {
 		c := cloneSolution(gs)
@@ -559,12 +559,12 @@ func TestGameGainBiasAndBellmanIsolatedDefects(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if hsol.Values[0].Cmp(rat("1")) != 0 || hsol.Values[1].Sign() != 0 {
+	if hsol.Values[0].Cmp(ratS("1")) != 0 || hsol.Values[1].Sign() != 0 {
 		t.Fatalf("safety values %v", hsol.Values)
 	}
 	for name, f := range map[string]func(c *game.Solution){
-		"s claimed unsafe":        func(c *game.Solution) { c.Values[0] = rat("0") },
-		"u claimed safe":          func(c *game.Solution) { c.Values[1] = rat("1") },
+		"s claimed unsafe":        func(c *game.Solution) { c.Values[0] = ratS("0") },
+		"u claimed safe":          func(c *game.Solution) { c.Values[1] = ratS("1") },
 		"max leaves the safe set": func(c *game.Solution) { c.MaxStrategy[0] = 1 },
 		"objective read as reach": func(c *game.Solution) { c.Objective.Kind = game.Reachability; c.Values = rats("1", "1") },
 	} {

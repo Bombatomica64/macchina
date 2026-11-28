@@ -313,7 +313,7 @@ func TestLPCheckIsolatedDefects(t *testing.T) {
 	// P3: max x1 s.t. -x1 <= 0, x2 <= 1: unbounded, x=(0,0), d=(1,0).
 	p3 := prob([][]string{{"-1", "0"}, {"0", "1"}}, []string{"0", "1"}, []string{"1", "0"})
 	opt := func(x, y []string, v string) *lp.Result {
-		return &lp.Result{Status: lp.Optimal, X: rats(x...), Y: rats(y...), Value: rat(v)}
+		return &lp.Result{Status: lp.Optimal, X: rats(x...), Y: rats(y...), Value: ratS(v)}
 	}
 	inf := func(y ...string) *lp.Result { return &lp.Result{Status: lp.Infeasible, Y: rats(y...)} }
 	unb := func(x, d []string) *lp.Result { return &lp.Result{Status: lp.Unbounded, X: rats(x...), D: rats(d...)} }
@@ -413,7 +413,7 @@ func TestLPFarkasSupportBound(t *testing.T) {
 // instead of returning an error. Recorded as robustness (Solve validates first; standalone Check callers do not).
 func TestLPCheckDoesNotValidateTheProblem(t *testing.T) {
 	p := &lp.Problem{A: [][]*big.Rat{rats("1")}, B: rats("1"), C: rats("1", "1")}
-	r := &lp.Result{Status: lp.Optimal, X: rats("0", "0"), Y: rats("1"), Value: rat("0")}
+	r := &lp.Result{Status: lp.Optimal, X: rats("0", "0"), Y: rats("1"), Value: ratS("0")}
 	defer func() {
 		if e := recover(); e != nil {
 			finding(t, "(robustness) lp.Check panics on a ragged problem instead of rejecting: %v", e)

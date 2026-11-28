@@ -198,7 +198,7 @@ func TestSymbolicObligationMutations(t *testing.T) {
 	t.Logf("%d obligation mutants, %d rejected", total, rejected)
 }
 
-func addStr(a, b string) string { return rat(a).Add(rat(a), rat(b)).RatString() }
+func addStr(a, b string) string { return ratS(a).Add(ratS(a), ratS(b)).RatString() }
 
 // TestSymbolicClaimMutations: certificates re-targeted to claims that are FALSE (checked by exploration where
 // cheap) must be rejected.
@@ -289,9 +289,9 @@ func TestSymbolicClaimMutations(t *testing.T) {
 			for j := range c.Termination.Levels {
 				for l, f := range c.Termination.Levels[j] {
 					for v, s := range f.C {
-						f.C[v] = rat(s).Quo(rat(s), rat("2")).RatString()
+						f.C[v] = ratS(s).Quo(ratS(s), ratS("2")).RatString()
 					}
-					f.K = rat(orZero(f.K)).Quo(rat(orZero(f.K)), rat("2")).RatString()
+					f.K = ratS(orZero(f.K)).Quo(ratS(orZero(f.K)), ratS("2")).RatString()
 					c.Termination.Levels[j][l] = f
 				}
 			}
@@ -469,9 +469,9 @@ func TestSymbolicHandCertificatesIsolateEachRule(t *testing.T) {
 	half := cloneCert(t, tc)
 	for l, f := range half.Termination.Levels[0] {
 		for v, s := range f.C {
-			f.C[v] = rat(s).Quo(rat(s), rat("2")).RatString()
+			f.C[v] = ratS(s).Quo(ratS(s), ratS("2")).RatString()
 		}
-		f.K = rat(orZero(f.K)).Quo(rat(orZero(f.K)), rat("2")).RatString()
+		f.K = ratS(orZero(f.K)).Quo(ratS(orZero(f.K)), ratS("2")).RatString()
 		half.Termination.Levels[0][l] = f
 	}
 	for k, o := range half.Obligations {
@@ -479,7 +479,7 @@ func TestSymbolicHandCertificatesIsolateEachRule(t *testing.T) {
 			o.Rounded = true
 			ny := make([]string, len(o.Y))
 			for i, y := range o.Y {
-				ny[i] = rat(y).Quo(rat(y), rat("2")).RatString()
+				ny[i] = ratS(y).Quo(ratS(y), ratS("2")).RatString()
 			}
 			o.Y = ny
 			half.Obligations[k] = o

@@ -4,7 +4,6 @@ package audit
 
 import (
 	"encoding/json"
-	"fmt"
 	"math/big"
 	"os"
 	"os/exec"
@@ -16,7 +15,7 @@ import (
 // eps is 1/2^200: the smallest corruption the mutation tests apply.
 var eps = new(big.Rat).SetFrac(big.NewInt(1), new(big.Int).Lsh(big.NewInt(1), 200))
 
-func rat(s string) *big.Rat {
+func ratS(s string) *big.Rat {
 	r, ok := new(big.Rat).SetString(s)
 	if !ok {
 		panic(s)
@@ -27,7 +26,7 @@ func rat(s string) *big.Rat {
 func rats(ss ...string) []*big.Rat {
 	out := make([]*big.Rat, len(ss))
 	for i, s := range ss {
-		out[i] = rat(s)
+		out[i] = ratS(s)
 	}
 	return out
 }
@@ -118,15 +117,3 @@ func readJSONMap(t *testing.T, path string) map[string]any {
 }
 
 func jsonMarshal(v any) ([]byte, error) { return json.Marshal(v) }
-
-// finding reports a reproduced audit finding. By default it skips the test with the finding as the reason (so the
-// suite stays green in CI while listing it); with AUDIT_STRICT=1 it fails the test instead.
-func finding(t *testing.T, format string, args ...any) {
-	t.Helper()
-	msg := "AUDIT FINDING: " + fmt.Sprintf(format, args...)
-	if os.Getenv("AUDIT_STRICT") != "" {
-		t.Error(msg)
-		return
-	}
-	t.Skip(msg)
-}

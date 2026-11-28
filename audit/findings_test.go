@@ -16,7 +16,7 @@ import (
 // finding's text, so the default `go test ./...` stays green while the reproducer stays one flag away.
 func finding(t *testing.T, format string, args ...any) {
 	t.Helper()
-	if os.Getenv("AUDIT_FINDINGS") == "1" {
+	if os.Getenv("AUDIT_FINDINGS") == "1" || os.Getenv("AUDIT_STRICT") != "" {
 		t.Errorf("AUDIT FINDING: "+format, args...)
 		return
 	}
