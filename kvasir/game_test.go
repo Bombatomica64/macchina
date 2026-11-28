@@ -291,8 +291,8 @@ func TestWithoutChoicesTheGameIsTheExistingChecks(t *testing.T) {
 		}
 		compared++
 
-		if slices.ContainsFunc(sys.Members, func(m Member[rworld]) bool { return m.shares != "" }) {
-			continue // System.Check's fairness requests of a shared queue: games-kvasir.md, open problems
+		if seed%3 != 0 {
+			continue // System.Check is the slow part: a third of the systems
 		}
 		la, err := BuildArena(Game[rworld]{Sys: sys, MaxStates: 20_000}, true)
 		if err != nil && strings.Contains(err.Error(), "MaxStates") {
@@ -322,4 +322,36 @@ func TestWithoutChoicesTheGameIsTheExistingChecks(t *testing.T) {
 		live++
 	}
 	t.Logf("compared %d systems with CheckWhole and the second checker, %d with System.Check's liveness; %d answers with their evidence", compared, live, counters)
+}
+
+// CheckWhole passing implies the strong-fair game won: AG EF rest over the whole graph (the controller's vertices
+// taken every way, as CheckWhole takes them) means the controller choosing at random wins almost surely, and then a
+// positional policy does too. The converse fails (the demo).
+func TestCheckWholePassingImpliesTheStrongFairGameWon(t *testing.T) {
+	implied := 0
+	for seed := range uint64(3000) {
+		r := rand.New(rand.NewPCG(seed, 21))
+		a := randomArena(r)
+		for _, safe := range []bool{false, true} {
+			// the controller's vertices as everyone's: what CheckWhole sees
+			all := *a
+			all.V = slices.Clone(a.V)
+			for v := range all.V {
+				if all.V[v].Owner == Max {
+					all.V[v].Owner = Min
+				}
+			}
+			whole, _ := SolveSettlement(&all, StrongFair, safe)
+			game, _ := SolveSettlement(a, StrongFair, safe)
+			for v := range a.V {
+				if whole.Win[v] && !game.Win[v] {
+					t.Fatalf("seed %d safe %v vertex %d: every choice settles, yet the controller loses", seed, safe, v)
+				}
+				if whole.Win[v] {
+					implied++
+				}
+			}
+		}
+	}
+	t.Logf("%d vertices where the whole graph settles", implied)
 }

@@ -37,7 +37,8 @@ type SettleAnswer[W any] struct {
 	// Wins: the perfect-information controller wins from every initial state.
 	Wins bool
 	// Policy is an observation-based policy that wins (nil when none was found); PolicySource says how it was found:
-	// "strategy" (the solver's strategy, uniform on what it reaches), "enumerated", or "" (none).
+	// "strategy" (the solver's strategy, uniform on what it reaches), "enumerated", "" (none), or "none: " and why the
+	// policies were not all tried.
 	Policy       Policy
 	PolicySource string
 	// PoliciesTried counts the policies enumerated.
@@ -119,7 +120,7 @@ func Settle[W any](g Game[W], q SettleQuestion) (*SettleAnswer[W], error) {
 		p, tried, err := a.enumerate(q)
 		ans.PoliciesTried = tried
 		if err != nil {
-			return nil, err
+			ans.PolicySource = "none: " + err.Error() // the counterexample below is against the strategy's best effort
 		}
 		if p != nil {
 			ans.Policy, ans.PolicySource = p, "enumerated"

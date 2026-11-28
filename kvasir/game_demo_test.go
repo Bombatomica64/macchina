@@ -1,6 +1,7 @@
 package kvasir_test
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"math/big"
@@ -349,4 +350,33 @@ func TestDemoWithPackageGame(t *testing.T) {
 			t.Errorf("%v disagrees with the acyclic solver", m)
 		}
 	}
+}
+
+// The policy is the host's configuration: written as JSON, read back, and asked at the choice point the way the
+// writer's host answers it.
+func TestDemoPolicyConfiguresTheHost(t *testing.T) {
+	sys := demo(1, false, true, true, 3)
+	ans, err := kvasir.Settle(kvasir.Game[dw]{Sys: sys}, kvasir.SettleQuestion{Fair: kvasir.StrongFair, Safe: true})
+	if err != nil || ans.Policy == nil {
+		t.Fatalf("%v", err)
+	}
+	b, err := json.Marshal(ans.Policy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var p kvasir.Policy
+	if err := json.Unmarshal(b, &p); err != nil || len(p) != len(ans.Policy) {
+		t.Fatalf("round trip: %v %d", err, len(p))
+	}
+	in, err := p.Answer("writer", kvasir.Choose("recovery", obs{Kind: "rejected", Attempts: 1}, "retry", "compensate", "abort"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if in.Name != ans.Policy[kvasir.PolicyKey{Consumer: "writer", Point: "recovery", Obs: `{"kind":"rejected","attempts":1}`}] {
+		t.Fatalf("answered %q", in.Name)
+	}
+	if _, err := p.Answer("writer", kvasir.Choose("recovery", obs{Kind: "unknown"}, "retry")); err == nil {
+		t.Fatal("a key the policy lacks answered")
+	}
+	t.Logf("%s", b)
 }
