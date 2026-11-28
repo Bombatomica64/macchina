@@ -326,16 +326,38 @@ func (m *Model) candidates(sp space, extra Invariant, auto bool) map[string][]Co
 	return cand
 }
 
-// houdini is the largest subset of the candidates that is inductive (with Assume as a premise everywhere).
-func (p *prover) houdini(m *Model, sp space, cand map[string][]Constraint) (Invariant, error) {
+// houdini is the largest subset of the candidates that is inductive (with Assume as a premise everywhere). samples
+// are reachable states of concrete instances: a candidate one of them breaks is false and leaves at once, without an
+// LP (it could never be part of an invariant). An obligation whose premise has not changed since it last held is not
+// solved again.
+func (p *prover) houdini(m *Model, sp space, cand map[string][]Constraint, samples []State) (Invariant, error) {
 	cur := map[string][]Constraint{}
 	for l, cs := range cand {
-		cur[l] = slices.Clone(cs)
+		for _, c := range cs {
+			if !slices.ContainsFunc(samples, func(s State) bool {
+				ok, err := c.holds(m.value(s))
+				return s.Loc == l && (err != nil || !ok)
+			}) {
+				cur[l] = append(cur[l], c)
+			}
+		}
 	}
 	inv := func() Invariant { return Invariant{At: cur} }
+	version := map[string]int{}
+	type key struct {
+		t int
+		c string
+	}
+	held := map[key]int{} // the version of the source's candidates when the obligation last held, plus one
 	ups := make([]affine, len(m.Transitions))
 	for i, t := range m.Transitions {
 		ups[i] = sp.update(t.Update)
+	}
+	drop := func(l string, keep []Constraint) {
+		if len(keep) != len(cur[l]) {
+			cur[l] = keep
+			version[l]++
+		}
 	}
 	for changed := true; changed; {
 		changed = false
@@ -347,11 +369,12 @@ func (p *prover) houdini(m *Model, sp space, cand map[string][]Constraint) (Inva
 					return Invariant{}, err
 				} else if ok {
 					keep = append(keep, c)
-				} else {
-					changed = true
 				}
 			}
-			cur[in.Loc] = keep
+			if len(keep) != len(cur[in.Loc]) {
+				changed = true
+			}
+			drop(in.Loc, keep)
 		}
 		for ti, t := range m.Transitions {
 			pre := m.preRows(sp, inv(), t)
@@ -362,6 +385,11 @@ func (p *prover) houdini(m *Model, sp space, cand map[string][]Constraint) (Inva
 			}
 			keep := cur[t.To][:0:0]
 			for _, c := range cur[t.To] {
+				k := key{ti, c.String()}
+				if held[k] == version[t.From]+1 {
+					keep = append(keep, c)
+					continue
+				}
 				var goals []row
 				for _, r := range sp.rows(c) {
 					goals = append(goals, ups[ti].pre(r))
@@ -370,14 +398,51 @@ func (p *prover) houdini(m *Model, sp space, cand map[string][]Constraint) (Inva
 					return Invariant{}, err
 				} else if ok {
 					keep = append(keep, c)
-				} else {
-					changed = true
+					held[k] = version[t.From] + 1
 				}
 			}
-			cur[t.To] = keep
+			if len(keep) != len(cur[t.To]) {
+				changed = true
+			}
+			drop(t.To, keep)
 		}
 	}
 	return inv(), nil
+}
+
+// samples are reachable states of the concrete instances, at most max for each, breadth-first.
+func (m *Model) samples(instances []map[string]int64, max int) []State {
+	mc, err := compileMachine(m)
+	if err != nil {
+		return nil
+	}
+	var out []State
+	for _, params := range instances {
+		init, err := m.Instance(params)
+		if err != nil {
+			continue
+		}
+		seen := map[string]bool{}
+		queue := slices.Clone(init)
+		for len(queue) > 0 && len(seen) < max {
+			s := queue[0]
+			queue = queue[1:]
+			k := fmt.Sprint(s)
+			if seen[k] {
+				continue
+			}
+			seen[k] = true
+			out = append(out, s)
+			func() {
+				defer func() { _ = recover() }() // an overflow or a nondeterministic state: stop there
+				for _, e := range mc.events(s) {
+					s2, _ := mc.step(s, e)
+					queue = append(queue, s2)
+				}
+			}()
+		}
+	}
+	return out
 }
 
 func (p *prover) impliesAll(pre []row, goals []row) (bool, error) {

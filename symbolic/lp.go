@@ -43,9 +43,9 @@ type Simplex struct{}
 
 var _ LPSolver = Simplex{}
 
-// Solve implements LPSolver. A row −a·x_j ≤ 0 (a > 0, one nonzero entry, bound 0) is taken as the sign bound x_j ≥ 0
-// (x_j is not split, the row is dropped and its multiplier recovered at the end): the certificates are the same.
-func (Simplex) Solve(p LP) (LPResult, error) {
+// Solve implements LPSolver: by the dual when the LP has many more rows than columns (an implication over a long
+// premise), else by the primal (solvePrimal). The certificates are the conventions' either way.
+func (sx Simplex) Solve(p LP) (LPResult, error) {
 	m, n := len(p.A), len(p.C)
 	if len(p.B) != m {
 		return LPResult{}, fmt.Errorf("symbolic: LP has %d rows and %d bounds", m, len(p.B))
@@ -55,6 +55,82 @@ func (Simplex) Solve(p LP) (LPResult, error) {
 			return LPResult{}, fmt.Errorf("symbolic: LP row %d has %d columns, want %d", i, len(r), n)
 		}
 	}
+	if m > 3*n+4 {
+		return sx.solveDual(p)
+	}
+	return sx.solvePrimal(p)
+}
+
+// solveDual solves P: max c·x, Ax ≤ b through its dual D: max −b·y, Aᵀy ≤ c, −Aᵀy ≤ −c, −y ≤ 0 (the last rows are
+// sign bounds, so D's tableau has 2n rows). D optimal: y and P's x = v − u from D's multipliers (u, v) of its first two
+// blocks. D infeasible: its Farkas multipliers give a ray d = v − u of P (A d ≤ 0, c·d > 0), and P is unbounded if
+// feasible (the dual of P's feasibility problem, D0, says which: its optimum gives a point, its ray Farkas
+// multipliers). D unbounded: its ray is P's Farkas certificate.
+func (sx Simplex) solveDual(p LP) (LPResult, error) {
+	m, n := len(p.A), len(p.C)
+	dual := func(c []*big.Rat) LP {
+		d := LP{}
+		for j := range n {
+			r, nr := zeros(m), zeros(m)
+			for i := range m {
+				r[i].Set(p.A[i][j])
+				nr[i].Neg(p.A[i][j])
+			}
+			d.A = append(d.A, r)
+			d.B = append(d.B, new(big.Rat).Set(c[j]))
+			d.A = append(d.A, nr)
+			d.B = append(d.B, new(big.Rat).Neg(c[j]))
+		}
+		for i := range m {
+			r := zeros(m)
+			r[i].SetInt64(-1)
+			d.A, d.B = append(d.A, r), append(d.B, new(big.Rat))
+		}
+		d.C = make([]*big.Rat, m)
+		for i := range m {
+			d.C[i] = new(big.Rat).Neg(p.B[i])
+		}
+		return d
+	}
+	split := func(z []*big.Rat) []*big.Rat { // v − u, z = (u₀, v₀, u₁, v₁, …, w)
+		x := zeros(n)
+		for j := range n {
+			x[j].Sub(z[2*j+1], z[2*j])
+		}
+		return x
+	}
+	dot := func(a, b []*big.Rat) *big.Rat {
+		s := new(big.Rat)
+		for i := range a {
+			s.Add(s, new(big.Rat).Mul(a[i], b[i]))
+		}
+		return s
+	}
+	r, err := sx.solvePrimal(dual(p.C))
+	if err != nil {
+		return LPResult{}, err
+	}
+	switch r.Status {
+	case Optimal:
+		return LPResult{Status: Optimal, X: split(r.Y), Y: r.X, Value: dot(p.B, r.X)}, nil
+	case Unbounded:
+		return LPResult{Status: Infeasible, Y: r.D}, nil
+	}
+	ray := split(r.Y)
+	r0, err := sx.solvePrimal(dual(zeros(n)))
+	if err != nil {
+		return LPResult{}, err
+	}
+	if r0.Status == Unbounded {
+		return LPResult{Status: Infeasible, Y: r0.D}, nil
+	}
+	return LPResult{Status: Unbounded, X: split(r0.Y), D: ray}, nil
+}
+
+// solvePrimal solves the LP by the primal simplex. A row −a·x_j ≤ 0 (a > 0, one nonzero entry, bound 0) is taken as
+// the sign bound x_j ≥ 0 (x_j is not split, the row is dropped and its multiplier recovered at the end): the certificates are the same.
+func (Simplex) solvePrimal(p LP) (LPResult, error) {
+	m, n := len(p.A), len(p.C)
 	nonneg := make([]bool, n)
 	bound := make([]int, m) // the variable a dropped row bounds, or -1
 	var kept LP

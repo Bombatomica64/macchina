@@ -155,7 +155,8 @@ func (c *checker) invariant() (string, error) {
 	if c.opt.Invariant != nil {
 		c.inv = *c.opt.Invariant
 	} else {
-		inv, err := c.p.houdini(c.m, c.sp, c.m.candidates(c.sp, c.opt.Candidates, !c.opt.NoAutoCandidates))
+		inv, err := c.p.houdini(c.m, c.sp, c.m.candidates(c.sp, c.opt.Candidates, !c.opt.NoAutoCandidates),
+			c.m.samples(c.instances(), 500))
 		if err != nil {
 			return "", err
 		}

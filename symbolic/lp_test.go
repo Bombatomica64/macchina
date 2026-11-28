@@ -126,3 +126,30 @@ func TestSimplexCertificatesOnRandomLPs(t *testing.T) {
 		t.Fatalf("every outcome should show: %v", counts)
 	}
 }
+
+// The dual route on its own, on random LPs: the same certificates.
+func TestSimplexDualRouteCertificates(t *testing.T) {
+	r := rand.New(rand.NewPCG(3, 4))
+	counts := map[string]int{}
+	for i := range 2000 {
+		p := randLP(r)
+		for range r.IntN(8) { // more rows than columns
+			row := make([]*big.Rat, len(p.C))
+			for j := range row {
+				row[j] = big.NewRat(int64(r.IntN(7)-3), 1)
+			}
+			p.A, p.B = append(p.A, row), append(p.B, big.NewRat(int64(r.IntN(9)-2), 1))
+		}
+		res, err := Simplex{}.solveDual(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if why := checkLP(p, res); why != "" {
+			t.Fatalf("LP %d: %s\n%+v\n%+v", i, why, p, res)
+		}
+		counts[res.Status]++
+	}
+	if counts[Optimal] == 0 || counts[Infeasible] == 0 || counts[Unbounded] == 0 {
+		t.Fatalf("every outcome should show: %v", counts)
+	}
+}
