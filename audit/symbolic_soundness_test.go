@@ -1085,3 +1085,33 @@ func TestSymRandomTerminationSoundness(t *testing.T) {
 	}
 	t.Logf("random terminating models: %v", stats)
 }
+
+// ---------------------------------------------------------------------------------------------------------------
+// 9. Untrusted certificate input: decoding a certificate (the checker's input) must fail with an error, never panic.
+
+func TestSymCertificateDecodingNeverPanics(t *testing.T) {
+	var found []string
+	for _, js := range []string{
+		`{"model":"x","invariant":{"all":[{"e":{"c":{"x":null},"k":0}}]},"obligations":{}}`,
+		`{"model":"x","invariant":{"all":[{"e":{"c":{"x":1}}}]},"obligations":{}}`,
+		`{"model":"x","invariant":{},"obligations":{"init/0/0":{"y":null}}}`,
+	} {
+		var c symbolic.Certificate
+		var p any
+		func() {
+			defer func() { p = recover() }()
+			if err := json.Unmarshal([]byte(js), &c); err == nil {
+				m := counterModel()
+				c.Model = m.Hash()
+				_ = symbolic.CheckCertificate(m, &c)
+			}
+		}()
+		if p != nil {
+			found = append(found, fmt.Sprintf("%s: %v", js, p))
+		}
+	}
+	if len(found) > 0 {
+		jFinding(t, "AUDIT FINDING (low, robustness): decoding/checking an untrusted certificate panics: %v "+
+			"(Expr.UnmarshalJSON calls Sign on a nil *big.Int coefficient)", found)
+	}
+}
