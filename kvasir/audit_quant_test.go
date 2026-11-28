@@ -194,3 +194,55 @@ func TestAuditAmongEnumerationMissesTheBestSafePolicy(t *testing.T) {
 	}
 	t.Logf("BUG: reported best safe policy guarantees %s; the safe policy (p, x, c) guarantees %s", ans.PolicyValue.RatString(), pv.Value.RatString())
 }
+
+// loopArena: v0 (key K) chooses stay (to u, which returns to v0) or go (to Z, a consistent rest). Success (T) is out
+// of reach: every value is 0, so every strategy is optimal, including "always stay", which never comes to rest.
+func loopArena() *GameArena[hw] {
+	const (
+		v0 = iota
+		u
+		Z
+		n
+	)
+	a := &GameArena[hw]{}
+	a.V = make([]GameVertex, n)
+	a.Out = make([][]GameEdge, n)
+	a.States = make([]SysState[hw], n)
+	a.Events = make([][]SysEvent, n)
+	a.Pending = make([]uint64, n)
+	a.V[v0] = GameVertex{Kind: ChoiceVertex, Owner: Max, State: v0, Alts: []string{"stay", "go"}, Key: PolicyKey{Consumer: "w", Point: "K", Obs: "null"}}
+	a.Out[v0] = []GameEdge{{To: u}, {To: Z}}
+	a.V[u] = GameVertex{Kind: StateVertex, Owner: Min, State: u}
+	a.Out[u] = []GameEdge{{To: v0}}
+	a.V[Z] = GameVertex{Kind: StateVertex, Owner: Min, State: Z, Settled: true}
+	a.Out[Z] = []GameEdge{{To: Z, Event: -1}}
+	for v := range n {
+		a.Events[v] = []SysEvent{{Kind: "deliver"}}
+	}
+	a.Events[Z] = nil
+	a.Init = []int{v0}
+	return a
+}
+
+// CONFIRMED (docs overstate): docs/games-kvasir.md section 5 says that with cycles "the resulting policy is checked
+// with CheckPolicy"; quantAnswer never calls it (only QuantOptions.Among's comment asks the caller to). With a cycle,
+// a certified optimal strategy that stays in Among's winning region can still lose the settlement game, and is
+// returned as the policy ("strategy") with no warning. Here the certified answer (CheckReach passes) is "always stay",
+// which never comes to rest, though Among (Adversarial) is won by "go".
+func TestAuditAmongWithCyclesReturnsALosingPolicyUnchecked(t *testing.T) {
+	a := loopArena()
+	among, _ := SolveSettlement(&a.Arena, Adversarial, false)
+	if !among.Wins(&a.Arena) {
+		t.Fatal("the settlement is lost")
+	}
+	ans, err := SuccessProbability(a, func(w hw) bool { return w.Done }, QuantOptions{Solver: brute{}, Among: among})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("answer: value %s, policy %v (%s)", ans.Value.RatString(), ans.Policy, ans.PolicySource)
+	err = a.CheckPolicy(ans.Policy, SettleQuestion{Fair: Adversarial})
+	if err == nil {
+		t.Fatal("fixed? the returned policy keeps the guarantee")
+	}
+	t.Logf("BUG: the returned policy loses the settlement game Among was won by: %v", err)
+}
