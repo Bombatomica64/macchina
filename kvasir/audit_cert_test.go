@@ -370,3 +370,30 @@ func auditSeeds(n uint64) uint64 {
 	}
 	return n
 }
+
+// The Max vertex's lower bound (value ≤ its strategy's successor) is the only check that rejects these two forgeries
+// (the random fuzzing above did not reach them in the mutation run): a correct value with a strategy that guarantees
+// less, and a value raised above every successor's. Without it CheckReach accepts both.
+func TestAuditReachMaxLowerBoundIsNeeded(t *testing.T) {
+	half, quarter := big.NewRat(1, 2), big.NewRat(1, 4)
+	q := qa([]Owner{Max, Random, Random, Min, Min}, map[int][]QEdge{
+		0: {{To: 1}, {To: 2}},
+		1: {{To: 3, Prob: half}, {To: 4, Prob: half}},
+		2: {{To: 3, Prob: quarter}, {To: 4, Prob: big.NewRat(3, 4)}},
+		3: {{To: 3}}, 4: {{To: 4}},
+	})
+	q.Target[3] = true
+	ref, _ := brute{}.StochasticReach(q.Conv(), targets(q))
+	if err := CheckReach(q, ref); err != nil || ref.Values[0].Cmp(half) != 0 {
+		t.Fatalf("reference: %v %v", err, ref.Values)
+	}
+	weak := cloneOutcome(ref)
+	weak.StrategyMax[0] = 2
+	high := cloneOutcome(ref)
+	high.Values[0] = big.NewRat(1, 1)
+	for name, o := range map[string]QuantOutcome{"a strategy worth 1/4 with the value 1/2": weak, "the value 1 above both successors": high} {
+		if err := CheckReach(q, o); err == nil {
+			t.Errorf("%s accepted", name)
+		}
+	}
+}
