@@ -92,6 +92,11 @@ func TestCheckRejectsWrongQuestion(t *testing.T) {
 	if err := Check(a, Objective{Kind: Reachability, Target: []int{3, 2, 3}}, Probabilistic, rs); err != nil {
 		t.Errorf("same target set rejected: %v", err)
 	}
+	swapped := cloneSol(rs) // the certificate is valid for the question; only the echo names another target
+	swapped.Objective.Target = []int{1, 3}
+	if Check(a, reach, Probabilistic, swapped) == nil {
+		t.Error("a solution echoing target {1,3} accepted for target {2,3}")
+	}
 	for _, tg := range [][]int{{3}, {2}, {2, 3, 1}, {1, 3}, {2, 0}, nil} {
 		if Check(a, Objective{Kind: Reachability, Target: tg}, Probabilistic, rs) == nil {
 			t.Errorf("solution for target {2,3} accepted for target %v", tg)
