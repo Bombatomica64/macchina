@@ -246,3 +246,20 @@ func TestAuditAmongWithCyclesReturnsALosingPolicyUnchecked(t *testing.T) {
 	}
 	t.Logf("BUG: the returned policy loses the settlement game Among was won by: %v", err)
 }
+
+// CONFIRMED (docs overstate, minor): RetryOverhead is documented as "the worst-case long-run cost per step", cost the
+// price "of each of the System's steps". The mean is over the arena's edges instead: the edge into a choice or chance
+// vertex, the restart from rest into the hub and the hub's edge are steps of weight 0. With a cost of 1 on every
+// System step the answer should be 1 per step (−1, negated); it is less.
+func TestAuditRetryOverheadIsPerArenaEdge(t *testing.T) {
+	a := mustArena(t, chooser(1))
+	one := func(SysState[iw], SysEvent, SysState[iw]) int64 { return 1 }
+	ans, err := RetryOverhead(a, one, QuantOptions{Solver: AcyclicSolver{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ans.Value.Cmp(big.NewRat(-1, 1)) == 0 {
+		t.Fatal("fixed? cost 1 per step gives 1 per step")
+	}
+	t.Logf("cost 1 on every System step: RetryOverhead says %s per step", new(big.Rat).Neg(ans.Value).RatString())
+}
