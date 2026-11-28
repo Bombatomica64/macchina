@@ -221,9 +221,13 @@ Quantitative (`TestDemoQuantitative`; times on the shared server, one goroutine)
 | 1 tick, writer blind to attempts | 85, 132 | 4 ms | 109 | 0.7 ms | 0.04 ms | 391/400 / **17/20** (2 keys) | 0.1 ms / 0.08 ms | 1/11 / 1/11 |
 | 2 ticks | 1916 states, 4806 steps | 26 ms | 2678 vertices | 27 ms | 1.4 ms | 3199757/3200000 / 7973/8000 (12 keys, enumerated in 0.25 s) | 7 ms / 2.6 ms | 4/29 / 2/19 |
 
-Package `game` on the same questions (`KVASIR_GAME_LP=1`, 1 tick): strategy iteration gives the same values,
-P = 391/400 in 65 ms and the mean payoff −1/11 in 159 ms (the acyclic solver: 0.2 ms and 2.3 ms); the halving route is
-unsupported on this arena (Proposition 11).
+Package `game` on the same questions (`TestDemoWithPackageGame`): strategy iteration gives the same values every time.
+1 tick (`KVASIR_GAME_LP=1`): P = 391/400 in 65 ms, mean payoff −1/11 in 159 ms (the acyclic solver: 0.2 ms and
+2.3 ms); the halving route reports itself unsupported on this arena (Proposition 11). 2 ticks (`KVASIR_GAME_LP=2`,
+2678 vertices): P in 10 min 33 s, the mean payoff in 5 min 15 s (the acyclic solver: 14 ms and 128 ms; our checkers
+take 127 ms and 14 ms on package game's answers); the halving route did not finish within the remaining 12 minutes
+(in its MDP guarantee LPs). The LP route is needed only where the arena has cycles, and there it is the cost to plan
+for.
 
 What the numbers say:
 
