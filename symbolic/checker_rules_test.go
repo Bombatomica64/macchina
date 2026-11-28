@@ -128,7 +128,8 @@ func TestCheckerModelIdentity(t *testing.T) {
 	ghost := cloneCert(t, c)
 	ghost.Invariant.All = append(ghost.Invariant.All, Le(V("ghost"), K(0)))
 	ghost.Obligations["init/0/1"] = ys("0", "0")
-	ghost.Obligations["step/0/1"] = ys("0")
+	ghost.Obligations["step/0/0"] = ys("1", "0") // the step premise is now both rows
+	ghost.Obligations["step/0/1"] = ys("0", "0")
 	mustReject(t, "an invariant naming an unknown variable", m, ghost)
 }
 
