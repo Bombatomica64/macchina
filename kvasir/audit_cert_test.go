@@ -83,7 +83,17 @@ func forged(r *rand.Rand, a *Arena, sol *Settlement) []*Settlement {
 			c.ObRank[i] = slices.Clone(c.ObRank[i])
 		}
 		v := r.IntN(n)
-		switch r.IntN(4) {
+		switch r.IntN(5) {
+		case 4: // claim v lost, in no layer (as the winning vertices are)
+			if s.Win[v] {
+				s.Win[v], s.Strategy[v] = false, -1
+				if c.Layer != nil {
+					c.Layer[v], c.Core[v], c.Rank[v] = -1, false, 1
+				}
+				if c.Removed != nil {
+					c.Removed[v] = n + 1
+				}
+			}
 		case 0: // flip v and make its certificate entry look right
 			s.Win[v] = !s.Win[v]
 			if s.Win[v] {
