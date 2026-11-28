@@ -2,6 +2,7 @@ package kvasir_test
 
 import (
 	"fmt"
+	"math/big"
 	"testing"
 	"time"
 
@@ -25,7 +26,7 @@ type dw struct {
 	Planned     bool `json:"planned,omitempty"`
 	Pushed      bool `json:"pushed,omitempty"`
 	Compensated bool `json:"compensated,omitempty"`
-	Attempts    int  `json:"attempts,omitempty"` // pushes that failed
+	Attempts    int  `json:"attempts,omitempty"`  // pushes that failed
 	Rejecting   bool `json:"rejecting,omitempty"` // the marketplace rejects this listing (the data is bad)
 }
 
@@ -119,6 +120,12 @@ var dcompensator = &kvasir.Consumer[struct{}]{
 // demo is the workflow over its world: ticks the outside's budget, blind the writer's observation without attempts,
 // reliable the infrastructure (Postgres, NATS) working: the marketplace's outcomes stay, as they are its answers.
 func demo(ticks int, blind, rejecting, reliable bool, maxDeliver int) *kvasir.System[dw] {
+	return demoOf(ticks, blind, rejecting, false, reliable, maxDeliver)
+}
+
+// demoOf is demo, with anytime the marketplace able to reject any push (a rejection as one of a push's three
+// answers, each push drawn afresh) instead of a listing it always rejects (rejecting, a world of its own).
+func demoOf(ticks int, blind, rejecting, anytime, reliable bool, maxDeliver int) *kvasir.System[dw] {
 	planner := kvasir.Join(dplanner, func(w dw, m kvasir.Msg) (dplan, kvasir.In) {
 		return dplan{}, kvasir.Delivery(m.Type, nil)
 	}, func(w dw, _ dplan, o kvasir.Out) []kvasir.Outcome[dw] {
@@ -138,8 +145,11 @@ func demo(ticks int, blind, rejecting, reliable bool, maxDeliver int) *kvasir.Sy
 		if w.Rejecting {
 			return []kvasir.Outcome[dw]{{Fact: kvasir.Fact("rejected", nil), World: failed}}
 		}
-		return []kvasir.Outcome[dw]{{Fact: kvasir.Fact("ok", nil), World: ok}, {Fact: kvasir.Fact("transient", nil), World: failed},
-			{Fact: kvasir.Fact(kvasir.Error, nil), World: w}}
+		outs := []kvasir.Outcome[dw]{{Fact: kvasir.Fact("ok", nil), World: ok}, {Fact: kvasir.Fact("transient", nil), World: failed}}
+		if anytime {
+			outs = append(outs, kvasir.Outcome[dw]{Fact: kvasir.Fact("rejected", nil), World: failed})
+		}
+		return append(outs, kvasir.Outcome[dw]{Fact: kvasir.Fact(kvasir.Error, nil), World: w})
 	})
 	compensator := kvasir.Join(dcompensator, func(w dw, m kvasir.Msg) (struct{}, kvasir.In) {
 		return struct{}{}, kvasir.Delivery(m.Type, nil)
@@ -211,6 +221,79 @@ func TestDemoSettlementPolicy(t *testing.T) {
 			if k.Point == "recovery" && k.Obs == `{"kind":"rejected","attempts":1}` && v == "retry" {
 				t.Errorf("retrying a rejected listing wins?")
 			}
+		}
+	}
+}
+
+// The quantitative questions on the workflow, with the marketplace's answers given an assumed distribution
+// (assumptions, not production data): the policy that maximises the guaranteed probability that the listing ends
+// pushed, among those that keep the qualitative guarantee (rest, and never a listing planned and left), and the
+// worst-case retries per step it costs; the writer blind to its attempts; the cost of plain exploration beside.
+func TestDemoQuantitative(t *testing.T) {
+	probs := map[string]map[string]string{"push": {"ok": "17/20", "transient": "1/10", "rejected": "1/20"}}
+	pushed := func(w dw) bool { return w.Pushed }
+	for _, c := range []struct {
+		ticks int
+		blind bool
+	}{{1, false}, {1, true}, {2, false}} {
+		sys := demoOf(c.ticks, c.blind, false, true, true, 3)
+		t0 := time.Now()
+		rep, _ := kvasir.CheckWhole(kvasir.Whole{Workers: 1}, sys)
+		plain := time.Since(t0)
+		t1 := time.Now()
+		a, err := kvasir.BuildArena(kvasir.Game[dw]{Sys: sys, Probabilities: probs, Assumption: "illustrative, not measured"}, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		build := time.Since(t1)
+		t2 := time.Now()
+		safe, err := kvasir.SolveSettlement(&a.Arena, kvasir.StrongFair, true)
+		if err != nil || kvasir.CheckSettlement(&a.Arena, safe) != nil || !safe.Wins(&a.Arena) {
+			t.Fatalf("the qualitative game: %v", err)
+		}
+		qual := time.Since(t2)
+		opt := kvasir.QuantOptions{Solver: kvasir.AcyclicSolver{}, Among: safe}
+		succ, err := kvasir.SuccessProbability(a, pushed, opt)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Logf("ticks %d blind %v: CheckWhole %d states %d steps in %v; arena %d states %d steps, %d vertices, built in %v; settlement solved+checked in %v",
+			c.ticks, c.blind, rep.States, rep.Edges, plain, a.Arena.States, a.Transitions, len(a.V), build, qual)
+		t.Logf("  P(pushed) guaranteed = %s by the strategy, %v by the policy (%s, %d keys); solve %v, check %v, policy search %v",
+			succ.Value.RatString(), succ.PolicyValue, succ.PolicySource, len(succ.Policy), succ.Solve, succ.Check, succ.Enumerate)
+		if succ.Policy == nil {
+			t.Fatalf("no policy")
+		}
+		if err := a.CheckPolicy(succ.Policy, kvasir.SettleQuestion{Fair: kvasir.StrongFair, Safe: true}); err != nil {
+			t.Fatalf("the success-optimal policy loses the qualitative guarantee: %v", err)
+		}
+		under, _ := a.Under(succ.Policy)
+		cost, err := kvasir.RetryOverhead(under, kvasir.Redeliveries(sys), kvasir.QuantOptions{Solver: kvasir.AcyclicSolver{}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		least, err := kvasir.RetryOverhead(a, kvasir.Redeliveries(sys), opt)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Logf("  worst-case retries/step: %s under that policy, %s at least (solve %v, check %v)",
+			new(big.Rat).Neg(cost.Value).RatString(), new(big.Rat).Neg(least.Value).RatString(), least.Solve, least.Check)
+		for k, v := range succ.Policy {
+			t.Logf("    %s → %s", k, v)
+		}
+		comp := kvasir.Policy{}
+		for k := range succ.Policy {
+			comp[k] = "compensate"
+		}
+		ua, _ := a.Under(comp)
+		cs, err := kvasir.SuccessProbability(ua, pushed, kvasir.QuantOptions{Solver: kvasir.AcyclicSolver{}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Logf("  P(pushed) compensating at once = %s", cs.Value.RatString())
+		// blind to its attempts, the writer can't retry safely: compensating at once is the best it can do
+		if c.blind != (cs.Value.Cmp(succ.PolicyValue) == 0) {
+			t.Errorf("blind %v: compensating at once %s, the best policy %s", c.blind, cs.Value.RatString(), succ.PolicyValue.RatString())
 		}
 	}
 }

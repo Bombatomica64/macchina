@@ -240,7 +240,7 @@ func TestTheCertificateCheckerSeesPlantedMistakes(t *testing.T) {
 // with Safe, all its conditions); BusFair is System.Check's livelock; the counts of states and steps are
 // CheckWhole's; the second checker agrees on whether a state that can't come to rest exists.
 func TestWithoutChoicesTheGameIsTheExistingChecks(t *testing.T) {
-	compared, live := 0, 0
+	compared, live, counters := 0, 0, 0
 	for seed := range seeds {
 		sys := rsystem(seed)
 		if !small(sys) {
@@ -270,6 +270,20 @@ func TestWithoutChoicesTheGameIsTheExistingChecks(t *testing.T) {
 				t.Fatalf("seed %d safe %v: the game says %v, CheckWhole broke %q", seed, safe, got, rep.Broken)
 			}
 		}
+		// a loss comes with the environment's play, stepped through the reducers and replayed (record)
+		for _, safe := range []bool{false, true} {
+			ans, err := Settle(Game[rworld]{Sys: sys}, SettleQuestion{Fair: StrongFair, Safe: safe})
+			if err != nil {
+				t.Fatalf("seed %d: %v", seed, err)
+			}
+			if !ans.Wins && (ans.Counter == nil || len(ans.Counter.Trace) == 0 && len(ans.Counter.Steps) > 0) {
+				t.Fatalf("seed %d: lost without a counterexample", seed)
+			}
+			if ans.Wins && ans.Policy == nil {
+				t.Fatalf("seed %d: won without a policy", seed)
+			}
+			counters++
+		}
 		nrep, _ := CheckNaive(Naive{}, sys)
 		sol, _ := SolveSettlement(&a.Arena, StrongFair, false)
 		if sol.Wins(&a.Arena) != (nrep.Stuck == 0) {
@@ -296,10 +310,16 @@ func TestWithoutChoicesTheGameIsTheExistingChecks(t *testing.T) {
 		if cerr != nil && strings.Contains(cerr.Error(), "not all explored") {
 			continue
 		}
+		if !lsol.Wins(&la.Arena) {
+			c, err := la.Counter(Policy{}, SettleQuestion{Fair: BusFair})
+			if err != nil || c == nil || c.LoopFrom < 0 {
+				t.Fatalf("seed %d: the bus-fair loss has no fair loop: %v", seed, err)
+			}
+		}
 		if lsol.Wins(&la.Arena) == livelock {
 			t.Fatalf("seed %d: the bus-fair game says %v, System.Check: %v", seed, lsol.Wins(&la.Arena), cerr)
 		}
 		live++
 	}
-	t.Logf("compared %d systems with CheckWhole and the second checker, %d with System.Check's liveness", compared, live)
+	t.Logf("compared %d systems with CheckWhole and the second checker, %d with System.Check's liveness; %d answers with their evidence", compared, live, counters)
 }
