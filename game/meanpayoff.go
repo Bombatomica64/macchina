@@ -53,6 +53,16 @@ func zpLambda(a *Arena) *big.Rat {
 
 func solveMeanPayoff(a *Arena, opt Options) (*Solution, error) {
 	s := &Solution{}
+	if opt.Method == StrategyIteration {
+		as, ok, err := acyclicMeanPayoff(a, opt, &s.Stats)
+		if err != nil {
+			return nil, err
+		}
+		if ok {
+			as.Stats = s.Stats
+			return as, nil
+		}
+	}
 	if err := meanPayoffCore(a, opt, s); err != nil {
 		return nil, err
 	}
@@ -122,8 +132,8 @@ func solveReachType(a *Arena, obj Objective, opt Options) (*Solution, error) {
 		kind = Reachability
 	}
 	enc := encodeReach(a, kind, obj.Target)
-	es := &Solution{}
-	if err := meanPayoffCore(enc, opt, es); err != nil {
+	es, err := solveMeanPayoff(enc, opt)
+	if err != nil {
 		return nil, err
 	}
 	return &Solution{

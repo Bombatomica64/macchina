@@ -187,12 +187,14 @@ func (s *Solution) Wins(v int) bool { return s.Values[v].Cmp(big.NewRat(1, 1)) =
 
 // Stats instruments a solve.
 type Stats struct {
-	Iterations    int      `json:"iterations"`
-	Evaluations   int      `json:"evaluations"`
-	LPs           int      `json:"lps"`
-	LinearSystems int      `json:"linear_systems"`
-	Discounts     int      `json:"discounts"` // discount factors tried by the mean-payoff reduction
-	LP            lp.Stats `json:"lp"`
+	Iterations    int `json:"iterations"`
+	Evaluations   int `json:"evaluations"`
+	LPs           int `json:"lps"`
+	LinearSystems int `json:"linear_systems"`
+	Discounts     int `json:"discounts"` // discount factors tried by the mean-payoff reduction
+	// Acyclic is set when backward induction solved the game (no cycle but self-loops; Method StrategyIteration).
+	Acyclic bool     `json:"acyclic"`
+	LP      lp.Stats `json:"lp"`
 }
 
 // Solve solves the game a for objective obj, and checks its own certificate before returning.
