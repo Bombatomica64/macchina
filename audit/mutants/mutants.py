@@ -93,7 +93,7 @@ MUTANTS = [
     ("g43", GM, "x.Kind != y.Kind || ", "", 0, "sameObjective ignores the kind"),
     ("g44", GM, "if len(tx) != len(ty) {", "if len(tx) > len(ty) {", 0, "sameObjective accepts a superset target"),
     ("g45", GM, "if won[v] && !in[v] {", "if false && won[v] && !in[v] {", 0, "almost-sure Büchi: won vertices need not reach the target"),
-    ("g46", GM, "if !won[u] {\n\t\t\t\treturn fmt.Errorf", "if false {\n\t\t\t\treturn fmt.Errorf", 0, "almost-sure Büchi: won region may be left"),
+    ("g46", GM, "if !won[u] {\n\t\t\t\treturn fmt.Errorf", "if !won[u] && false {\n\t\t\t\treturn fmt.Errorf", 0, "almost-sure Büchi: won region may be left"),
     ("g47", GM, "if o == Random && c.Rank[v] > 0 && !some ||", "if false ||", 0, "almost-sure Büchi: lost Random vertex need not descend"),
     ("g48", GM, "if c.Rank[v] == 0 && target[v] {", "if false {", 0, "almost-sure Büchi: target vertex allowed in a trap"),
     ("g49", GM, "c.Level[u] == c.Level[v] && c.Rank[u] < c.Rank[v])", "c.Level[u] == c.Level[v] && c.Rank[u] <= c.Rank[v])", 0, "almost-sure Büchi: ranks need not decrease"),

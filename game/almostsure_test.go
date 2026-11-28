@@ -266,6 +266,20 @@ func TestAlmostSureBuchiCoin(t *testing.T) {
 	if Check(d, do, AlmostSure, forged) == nil {
 		t.Error("a Random vertex claimed lost without a descending outcome accepted")
 	}
+	// Max cycling between levels: x (trap of level 1) -> t (target, level 2) -> x. Both are won; a certificate
+	// letting a trap's Max edge climb to a higher level would "prove" them lost.
+	e := New()
+	ex, et := e.AddVertex(Max, "x"), e.AddVertex(Max, "t")
+	e.AddEdge(ex, et, nil, "")
+	e.AddEdge(et, ex, nil, "")
+	eo := Objective{Kind: Buchi, Target: []int{et}}
+	es := mustSolve(t, e, eo, Options{Chance: AlmostSure})
+	climb := cloneSol(es)
+	climb.Values = []*big.Rat{new(big.Rat), new(big.Rat)}
+	climb.Certificate.Level, climb.Certificate.Rank = []int{1, 2}, []int{0, 1}
+	if Check(e, eo, AlmostSure, climb) == nil {
+		t.Error("a trap whose Max edge climbs to a higher level accepted")
+	}
 	for _, k := range []Kind{CoBuchi, Parity, Reachability, Safety} {
 		if _, err := Solve(a, Objective{Kind: k, Target: []int{tg}}, Options{Chance: AlmostSure}); err == nil {
 			t.Errorf("%s under AlmostSure should be unsupported", k)
