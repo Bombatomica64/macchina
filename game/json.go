@@ -153,7 +153,10 @@ func SolutionJSON(a *Arena, s *Solution) ([]byte, error) {
 
 // ParseSolution reads an outcome in the shared format for arena a and objective obj (to check certificates
 // produced elsewhere, e.g. the expected ones in fixtures or the Rust implementation's). Strategies name successors;
-// the first edge to that successor is taken (fixtures have no parallel edges).
+// the first edge to that successor is taken (fixtures have no parallel edges). An entry for an unknown vertex, for
+// a vertex of the other owner, or naming a non-successor is an error, also where the move is forced; entries may
+// be omitted only at forced vertices and at those the objective's encoding makes absorbing. The Solution reads
+// Random vertices probabilistically (Chance zero), as fixtures do; Check it against the question.
 func ParseSolution(a *Arena, obj Objective, data []byte) (*Solution, error) {
 	var sj solutionJSON
 	if err := json.Unmarshal(data, &sj); err != nil {
@@ -188,21 +191,28 @@ func ParseSolution(a *Arena, obj Objective, data []byte) (*Solution, error) {
 	}
 	setStrategy := func(m map[string]int, st Strategy, o Owner) error {
 		for v := 0; v < a.NumVertices(); v++ {
+			if a.Owner(v) == o && (len(a.Out(v)) == 1 || absorbing[v]) {
+				st[v] = a.Out(v)[0] // a forced move, or a vertex the objective's encoding makes absorbing: may be omitted
+			}
+		}
+		for key, succ := range m {
+			n, err := strconv.Atoi(key)
+			v, ok := index[n]
+			if err != nil || !ok {
+				return lp.Unsupported("%s strategy names unknown vertex %q", o, key)
+			}
 			if a.Owner(v) != o {
-				continue
+				return lp.Unsupported("%s strategy has an entry for vertex %d, owned by %s", o, n, a.Owner(v))
 			}
-			if len(a.Out(v)) == 1 || absorbing[v] {
-				st[v] = a.Out(v)[0] // a forced move, or a vertex the objective's encoding makes absorbing
-			}
-			succ, ok := m[strconv.Itoa(a.Vertex(v).ID)]
-			if !ok {
-				continue
-			}
+			found := false
 			for _, e := range a.Out(v) {
 				if a.Vertex(a.Edge(e).To).ID == succ {
-					st[v] = e
+					st[v], found = e, true
 					break
 				}
+			}
+			if !found {
+				return lp.Unsupported("%s strategy at vertex %d names %d, not a successor", o, n, succ)
 			}
 		}
 		return nil

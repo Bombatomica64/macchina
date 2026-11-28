@@ -194,7 +194,7 @@ func TestGameCertificateMutationsOnVectors(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%s: %v", name, err)
 		}
-		if err := game.Check(a, s); err != nil {
+		if err := game.Check(a, obj, game.Probabilistic, s); err != nil {
 			t.Fatalf("%s: own certificate: %v", name, err)
 		}
 		for k, mu := range gameMutants(a, s) {
@@ -206,7 +206,7 @@ func TestGameCertificateMutationsOnVectors(t *testing.T) {
 						t.Errorf("%s: %s: game.Check panicked: %v", name, mu.name, e)
 					}
 				}()
-				return game.Check(a, mu.s)
+				return game.Check(a, obj, game.Probabilistic, mu.s)
 			}()
 			if err != nil {
 				rejected++
@@ -239,30 +239,43 @@ func oneVertexLoop(owner game.Owner, w string) *game.Arena {
 	return a
 }
 
-// TestGameCheckTrustsTheSolutionsObjective: game.Check(a, s) reads the objective, the discount factor and the
-// Chance reading from s itself and never validates them. A Solution whose Objective is not the one asked, or is out
-// of the model, passes. CONFIRMED (medium for standalone use): callers checking certificates "produced elsewhere"
-// must compare s.Objective / s.Chance with the question themselves; Solve and ParseSolution set them, ParseSolution
-// never sets Chance.
+// TestGameCheckTrustsTheSolutionsObjective (was audit finding 1, fixed): game.Check used to read the objective,
+// the discount factor and the Chance reading from the Solution itself. It now takes the question (objective and
+// chance) from the caller, range-checks lambda and the target ids, and rejects a Solution whose echoed Objective
+// or Chance differ from the question.
 func TestGameCheckTrustsTheSolutionsObjective(t *testing.T) {
-	var found []string
 	// (1) lambda = 1: one Max vertex with a weight-0 self-loop; value 5 is a fixed point of v = 0 + 1*v.
 	a := oneVertexLoop(game.Max, "0")
-	s := &game.Solution{Objective: game.Objective{Kind: game.Discounted, Lambda: ratS("1")}, Values: rats("5"),
+	one := game.Objective{Kind: game.Discounted, Lambda: ratS("1")}
+	s := &game.Solution{Objective: one, Values: rats("5"),
 		MaxStrategy: game.Strategy{0}, MinStrategy: game.Strategy{-1}, Certificate: game.Certificate{Kind: game.CertBellman}}
-	if err := game.Check(a, s); err == nil {
-		found = append(found, "bellman with lambda = 1 (outside (0,1)) and value 5 accepted")
+	if err := game.Check(a, one, game.Probabilistic, s); err == nil {
+		t.Errorf("bellman with lambda = 1 (outside (0,1)) and value 5 accepted")
 	}
 	inst := map[string]any{"kind": "game", "objective": "discounted", "lambda": "1",
 		"vertices": []map[string]any{{"id": 0, "owner": "max"}}, "edges": []map[string]any{{"from": 0, "to": 0, "weight": "0"}}}
-	if pv := pyVerdict(t, inst, gameOutcomeJSON(a, s)); pv == "accept" {
-		found = append(found, "check_certificates.py also accepts lambda = 1, value 5")
+	if pv := pyVerdict(t, inst, gameOutcomeJSON(a, s)); pv != "" && pv != "reject" {
+		t.Errorf("check_certificates.py: %s for lambda = 1, value 5", pv)
 	}
 	// (2) lambda = 2: weight-1 loop; v = 1 + 2v gives v = -1 although every partial sum is positive.
 	a = oneVertexLoop(game.Max, "1")
-	s.Objective.Lambda, s.Values = ratS("2"), rats("-1")
-	if err := game.Check(a, s); err == nil {
-		found = append(found, "bellman with lambda = 2 and value -1 accepted (the discounted sum diverges to +inf)")
+	two := game.Objective{Kind: game.Discounted, Lambda: ratS("2")}
+	s.Objective, s.Values = two, rats("-1")
+	if err := game.Check(a, two, game.Probabilistic, s); err == nil {
+		t.Errorf("bellman with lambda = 2 and value -1 accepted (the discounted sum diverges to +inf)")
+	}
+	inst["lambda"], inst["edges"] = "2", []map[string]any{{"from": 0, "to": 0, "weight": "1"}}
+	if pv := pyVerdict(t, inst, gameOutcomeJSON(a, s)); pv != "" && pv != "reject" {
+		t.Errorf("check_certificates.py: %s for lambda = 2, value -1", pv)
+	}
+	// a valid lambda, but the solution claims another one
+	half := game.Objective{Kind: game.Discounted, Lambda: ratS("1/2")}
+	s.Objective, s.Values = half, rats("2")
+	if err := game.Check(a, half, game.Probabilistic, s); err != nil {
+		t.Errorf("valid bellman certificate rejected: %v", err)
+	}
+	if err := game.Check(a, game.Objective{Kind: game.Discounted, Lambda: ratS("1/3")}, game.Probabilistic, s); err == nil {
+		t.Errorf("a lambda = 1/2 solution accepted for the lambda = 1/3 question")
 	}
 	// (3) the target swapped: reachability of {1} asked, the solution claims reachability of {0}.
 	b := game.New()
@@ -280,8 +293,11 @@ func TestGameCheckTrustsTheSolutionsObjective(t *testing.T) {
 	if forged.Certificate.Kind == game.CertGainBias {
 		forged.Certificate.HLower, forged.Certificate.HUpper = rats("0", "0"), rats("0", "0")
 	}
-	if err := game.Check(b, forged); err == nil {
-		found = append(found, "values (1,0) for 'reach {1}' accepted because the Solution says its target is {0}")
+	if err := game.Check(b, asked, game.Probabilistic, forged); err == nil {
+		t.Errorf("values (1,0) for 'reach {1}' accepted because the Solution says its target is {0}")
+	}
+	if err := game.Check(b, game.Objective{Kind: game.Reachability, Target: []int{7}}, game.Probabilistic, sol); err == nil {
+		t.Errorf("a question naming target vertex 7 of a 2-vertex arena accepted")
 	}
 	// (4) Chance flipped to Cooperative on a stochastic reachability question: r -1/2-> t (target), -1/2-> d (sink).
 	c := game.New()
@@ -302,17 +318,17 @@ func TestGameCheckTrustsTheSolutionsObjective(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := game.Check(c, coop); err == nil && coop.Values[r].Cmp(big.NewRat(1, 1)) == 0 {
-		found = append(found, "a Cooperative solution (value 1 at r, true probability 1/2) passes as an answer to the same "+
-			"Objective; only the producer-set s.Chance distinguishes it")
+	if err := game.Check(c, ask, game.Probabilistic, coop); err == nil {
+		t.Errorf("a Cooperative solution (value 1 at r, true probability 1/2) accepted for the probabilistic question")
 	}
-	if len(found) > 0 {
-		finding(t, "game.Check trusts s.Objective / s.Chance and never range-checks lambda: %s", strings.Join(found, "; "))
+	if err := game.Check(c, ask, game.Cooperative, coop); err != nil {
+		t.Errorf("the Cooperative solution rejected for the Cooperative question: %v", err)
 	}
 }
 
-// TestGameCheckDoesNotValidateTheArena: game.Check never calls a.Validate. On an arena whose random probabilities
-// sum to 1 + eps (built without Validate) it accepts a bellman certificate computed for those probabilities.
+// TestGameCheckDoesNotValidateTheArena (was audit finding 2, fixed): game.Check validates the arena. On an arena
+// whose random probabilities sum to 1 + eps (built without Validate) a bellman certificate computed for those
+// probabilities is rejected.
 func TestGameCheckDoesNotValidateTheArena(t *testing.T) {
 	a := game.New()
 	r, x, y := a.AddVertex(game.Random, "r"), a.AddVertex(game.Max, "a"), a.AddVertex(game.Max, "b")
@@ -324,11 +340,12 @@ func TestGameCheckDoesNotValidateTheArena(t *testing.T) {
 		t.Fatal("the arena should be invalid")
 	}
 	// lambda 1/2: a = 0, b = 2, r = (1/2+eps) * (0 + 1/2*2) = 1/2 + eps
-	s := &game.Solution{Objective: game.Objective{Kind: game.Discounted, Lambda: ratS("1/2")},
+	obj := game.Objective{Kind: game.Discounted, Lambda: ratS("1/2")}
+	s := &game.Solution{Objective: obj,
 		Values: []*big.Rat{add(ratS("1/2"), eps), ratS("0"), ratS("2")}, MaxStrategy: game.Strategy{-1, 2, 3},
 		MinStrategy: game.Strategy{-1, -1, -1}, Certificate: game.Certificate{Kind: game.CertBellman}}
-	if err := game.Check(a, s); err == nil {
-		finding(t, "(low) game.Check accepts a bellman certificate on an arena whose probabilities sum to 1+2^-200 (it never calls a.Validate)")
+	if err := game.Check(a, obj, game.Probabilistic, s); err == nil {
+		t.Errorf("game.Check accepts a bellman certificate on an arena whose probabilities sum to 1+2^-200")
 	}
 }
 
@@ -411,7 +428,7 @@ func TestGameParityIsolatedDefects(t *testing.T) {
 		a := c.arena()
 		s := &game.Solution{Objective: c.obj, Values: rats(c.values...), MaxStrategy: c.smax, MinStrategy: c.smin,
 			Certificate: game.Certificate{Kind: game.CertParityRegions}}
-		err := game.Check(a, s)
+		err := game.Check(a, c.obj, game.Probabilistic, s)
 		if (err == nil) != c.ok {
 			t.Errorf("%s: err=%v, want ok=%v", c.name, err, c.ok)
 		}
@@ -468,7 +485,7 @@ func TestGameGainBiasAndBellmanIsolatedDefects(t *testing.T) {
 	for name, f := range bad {
 		c := cloneSolution(sol)
 		f(c)
-		if err := game.Check(a, c); err == nil {
+		if err := game.Check(a, mp, game.Probabilistic, c); err == nil {
 			t.Errorf("gain_bias: %s: accepted", name)
 		}
 	}
@@ -492,7 +509,7 @@ func TestGameGainBiasAndBellmanIsolatedDefects(t *testing.T) {
 	} {
 		c := cloneSolution(ds)
 		f(c)
-		if err := game.Check(a, c); err == nil {
+		if err := game.Check(a, disc, game.Probabilistic, c); err == nil {
 			t.Errorf("bellman: %s: accepted", name)
 		}
 	}
@@ -518,7 +535,7 @@ func TestGameGainBiasAndBellmanIsolatedDefects(t *testing.T) {
 	} {
 		c := cloneSolution(bs)
 		f(c)
-		if err := game.Check(b, c); err == nil {
+		if err := game.Check(b, disc, game.Probabilistic, c); err == nil {
 			t.Errorf("bellman random: %s: accepted", name)
 		}
 	}
@@ -544,7 +561,7 @@ func TestGameGainBiasAndBellmanIsolatedDefects(t *testing.T) {
 	} {
 		c := cloneSolution(gs)
 		f(c)
-		if err := game.Check(g, c); err == nil {
+		if err := game.Check(g, sr, game.Probabilistic, c); err == nil {
 			t.Errorf("gain_bias stochastic: %s: accepted", name)
 		}
 	}
@@ -570,16 +587,15 @@ func TestGameGainBiasAndBellmanIsolatedDefects(t *testing.T) {
 	} {
 		c := cloneSolution(hsol)
 		f(c)
-		if err := game.Check(h, c); err == nil {
+		if err := game.Check(h, saf, game.Probabilistic, c); err == nil {
 			t.Errorf("safety: %s: accepted (cert %s)", name, c.Certificate.Kind)
 		}
 	}
 }
 
-// TestGameParseSolutionForcedVertexLeniency: ParseSolution silently replaces a strategy entry naming a
-// non-successor at a vertex with one outgoing edge (or one the encoding makes absorbing) by the forced edge, so an
-// outcome whose strategy "leaves the arena" there is accepted. Harmless for soundness (the move is forced), but the
-// outcome is malformed and is not reported; check_certificates.py has the same leniency.
+// TestGameParseSolutionForcedVertexLeniency (was audit finding 5, fixed): ParseSolution used to replace a
+// strategy entry naming a non-successor at a vertex with one outgoing edge (or one the encoding makes absorbing)
+// by the forced edge. It now rejects the outcome.
 func TestGameParseSolutionForcedVertexLeniency(t *testing.T) {
 	data, err := os.ReadFile(filepath.Join("..", "testdata", "splp", "game-022-parity-min-wins-everywhere.json"))
 	if err != nil {
@@ -608,7 +624,8 @@ func TestGameParseSolutionForcedVertexLeniency(t *testing.T) {
 	m[key].(map[string]int)[strconv.Itoa(a.Vertex(forced).ID)] = 12345
 	b, _ := jsonMarshal(m)
 	s2, err := game.ParseSolution(a, obj, b)
-	if err == nil && game.Check(a, s2) == nil {
-		finding(t, "(cosmetic) strategy naming successor 12345 at forced vertex %d accepted by ParseSolution+Check", a.Vertex(forced).ID)
+	if err == nil {
+		t.Errorf("strategy naming successor 12345 at forced vertex %d accepted by ParseSolution (Check: %v)", a.Vertex(forced).ID,
+			game.Check(a, obj, game.Probabilistic, s2))
 	}
 }

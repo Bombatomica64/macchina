@@ -47,7 +47,7 @@ func TestGameVectors(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if err := Check(a, s); err != nil {
+			if err := Check(a, obj, Probabilistic, s); err != nil {
 				t.Fatalf("the vector's expected certificate fails our checker: %v", err)
 			}
 		})
@@ -78,7 +78,7 @@ func TestGameVectors(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				if err := Check(a, back); err != nil {
+				if err := Check(a, obj, Probabilistic, back); err != nil {
 					t.Fatalf("round-tripped certificate fails: %v\n%s", err, out)
 				}
 			})

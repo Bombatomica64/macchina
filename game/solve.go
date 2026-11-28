@@ -40,6 +40,46 @@ type Objective struct {
 	Lambda *big.Rat // discount factor in (0,1), for discounted
 }
 
+// qualitative reports whether Options.Chance applies to the kind (reachability, safety, Büchi, co-Büchi, parity).
+func (k Kind) qualitative() bool {
+	switch k {
+	case Reachability, Safety, Buchi, CoBuchi, Parity:
+		return true
+	}
+	return false
+}
+
+// validate checks that obj is a question about a: a known kind, target vertices of a, and for discounted a
+// discount factor in (0,1). Errors are lp.ErrUnsupported (the question is outside the model).
+func (obj Objective) validate(a *Arena) error {
+	switch obj.Kind {
+	case Reachability, Safety, Buchi, CoBuchi, Parity, MeanPayoff, Discounted, StochasticReach:
+	default:
+		return lp.Unsupported("unknown objective %q", obj.Kind)
+	}
+	for _, t := range obj.Target {
+		if t < 0 || t >= a.NumVertices() {
+			return lp.Unsupported("target vertex %d does not exist", t)
+		}
+	}
+	if obj.Kind == Discounted && (obj.Lambda == nil || obj.Lambda.Sign() <= 0 || obj.Lambda.Cmp(big.NewRat(1, 1)) >= 0) {
+		return lp.Unsupported("discount factor must be a rational in (0,1), got %v", obj.Lambda)
+	}
+	return nil
+}
+
+// String renders the objective for messages.
+func (obj Objective) String() string {
+	s := string(obj.Kind)
+	if obj.Lambda != nil {
+		s += " lambda=" + obj.Lambda.RatString()
+	}
+	if obj.Target != nil {
+		s += fmt.Sprintf(" target=%v", obj.Target)
+	}
+	return s
+}
+
 // Method selects the algorithm where there is a choice.
 type Method int
 
@@ -71,6 +111,18 @@ const (
 	// Cooperative resolves Random vertices by Max.
 	Cooperative
 )
+
+func (c Chance) String() string {
+	switch c {
+	case Probabilistic:
+		return "probabilistic"
+	case Adversarial:
+		return "adversarial"
+	case Cooperative:
+		return "cooperative"
+	}
+	return fmt.Sprintf("chance(%d)", int(c))
+}
 
 func (c Chance) owner() Owner {
 	if c == Cooperative {
@@ -148,10 +200,8 @@ func Solve(a *Arena, obj Objective, opt Options) (*Solution, error) {
 	if err := a.Validate(); err != nil {
 		return nil, err
 	}
-	for _, t := range obj.Target {
-		if t < 0 || t >= a.NumVertices() {
-			return nil, lp.Unsupported("target vertex %d does not exist", t)
-		}
+	if err := obj.validate(a); err != nil {
+		return nil, err
 	}
 	var s *Solution
 	var err error
@@ -172,23 +222,18 @@ func Solve(a *Arena, obj Objective, opt Options) (*Solution, error) {
 		}
 		s, err = solveQualitative(a, obj, opt)
 	case Discounted:
-		if obj.Lambda == nil || obj.Lambda.Sign() <= 0 || obj.Lambda.Cmp(big.NewRat(1, 1)) >= 0 {
-			return nil, lp.Unsupported("discount factor must be a rational in (0,1), got %v", obj.Lambda)
-		}
 		s, err = solveDiscounted(a, obj.Lambda, opt)
 	case MeanPayoff:
 		s, err = solveMeanPayoff(a, opt)
-	default:
-		return nil, lp.Unsupported("unknown objective %q", obj.Kind)
 	}
 	if err != nil {
 		return nil, err
 	}
 	s.Objective = obj
-	if obj.Kind != StochasticReach && obj.Kind != Discounted && obj.Kind != MeanPayoff {
+	if obj.Kind.qualitative() {
 		s.Chance = opt.Chance
 	}
-	if err := Check(a, s); err != nil {
+	if err := Check(a, obj, opt.Chance, s); err != nil {
 		return nil, fmt.Errorf("game: internal error, the solver's own certificate fails: %w", err)
 	}
 	return s, nil

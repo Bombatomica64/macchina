@@ -5,21 +5,48 @@ import (
 	"math/big"
 )
 
-// Check verifies a Solution against the arena without trusting the solver: it fixes the positional strategies and
-// checks the certificate on the induced one-player games, by local inequalities and graph search only (a port of
-// spec/tools/check_certificates.py, sharing no code with the solvers).
+// Check verifies a Solution as the answer to the caller's question (arena a, objective obj, and for the
+// qualitative objectives the reading chance of Random vertices) without trusting the solver: it validates the
+// arena and the objective, requires the Solution's echoed Objective and Chance to be that question, then fixes
+// the positional strategies and checks the certificate on the induced one-player games, by local inequalities and
+// graph search only (a port of spec/tools/check_certificates.py, sharing no code with the solvers). Nothing the
+// certificate says about the question itself is trusted: the objective, discount and target come from obj.
 //
-//   - bellman (discounted): v_i = ext_e (w_e + lambda v_to) at player vertices, attained by the strategy, and
-//     v_i = sum p_e (w_e + lambda v_to) at Random vertices. The operator is a contraction, so v is the value and
-//     the strategies are optimal.
+//   - bellman (discounted, lambda in (0,1)): v_i = ext_e (w_e + lambda v_to) at player vertices, attained by the
+//     strategy, and v_i = sum p_e (w_e + lambda v_to) at Random vertices. The operator is a contraction, so v is
+//     the value and the strategies are optimal.
 //   - gain_bias (mean payoff, and reachability, safety and stochastic reachability through their mean-payoff
 //     encoding): with MaxStrategy fixed, v_i <= P_a v and v_i + hl_i <= r_a + P_a hl for every remaining action
 //     (so Max's strategy guarantees at least v against every Min strategy); with MinStrategy fixed, the reversed
 //     inequalities with hu (so Min's guarantees at most v).
-//   - parity_regions (parity, Büchi, co-Büchi; deterministic arenas or Random vertices resolved by
-//     Solution.Chance): values are 0/1; with MaxStrategy fixed, every vertex reachable from a won vertex is won
-//     and lies on no cycle of the reachable part whose maximal priority is odd; symmetrically for Min.
-func Check(a *Arena, s *Solution) error {
+//   - parity_regions (parity, Büchi, co-Büchi; deterministic arenas or Random vertices resolved by chance):
+//     values are 0/1; with MaxStrategy fixed, every vertex reachable from a won vertex is won and lies on no cycle
+//     of the reachable part whose maximal priority is odd; symmetrically for Min.
+//
+// chance matters only for the qualitative objectives (reachability, safety, Büchi, co-Büchi, parity), as in
+// Options.Chance; for the others it is ignored and the Solution's Chance must be Probabilistic.
+func Check(a *Arena, obj Objective, chance Chance, s *Solution) error {
+	if a == nil || s == nil {
+		return fmt.Errorf("nil arena or solution")
+	}
+	if err := a.Validate(); err != nil {
+		return err
+	}
+	if err := obj.validate(a); err != nil {
+		return err
+	}
+	if chance > Cooperative {
+		return fmt.Errorf("unknown chance reading %d", chance)
+	}
+	if !obj.Kind.qualitative() {
+		chance = Probabilistic
+	}
+	if !sameObjective(obj, s.Objective) {
+		return fmt.Errorf("the solution answers objective %s, not the question's %s", s.Objective, obj)
+	}
+	if s.Chance != chance {
+		return fmt.Errorf("the solution reads random vertices as %s, the question as %s", s.Chance, chance)
+	}
 	n := a.NumVertices()
 	if len(s.Values) != n {
 		return fmt.Errorf("values have %d entries, want %d", len(s.Values), n)
@@ -29,12 +56,11 @@ func Check(a *Arena, s *Solution) error {
 			return fmt.Errorf("value of vertex %d missing", v)
 		}
 	}
-	obj := s.Objective
-	resolved := s.Chance != Probabilistic && obj.Kind != Discounted && obj.Kind != MeanPayoff && obj.Kind != StochasticReach
+	resolved := chance != Probabilistic && obj.Kind.qualitative()
 	owner := func(v int) Owner {
 		o := a.Owner(v)
 		if o == Random && resolved {
-			if s.Chance == Cooperative {
+			if chance == Cooperative {
 				return Max
 			}
 			return Min
@@ -72,7 +98,7 @@ func Check(a *Arena, s *Solution) error {
 	}
 	switch s.Certificate.Kind {
 	case CertBellman:
-		if obj.Kind != Discounted || obj.Lambda == nil {
+		if obj.Kind != Discounted {
 			return fmt.Errorf("bellman certificate for objective %q", obj.Kind)
 		}
 		q := func(e int) *big.Rat {
@@ -101,9 +127,9 @@ func Check(a *Arena, s *Solution) error {
 			}
 		}
 	case CertGainBias:
-		return checkGainBias(a, s, owner, strat, prob)
+		return checkGainBias(a, obj, s, owner, strat, prob)
 	case CertParityRegions:
-		return checkParityRegions(a, s, owner, strat)
+		return checkParityRegions(a, obj, s, owner, strat)
 	default:
 		return fmt.Errorf("unknown certificate kind %q", s.Certificate.Kind)
 	}
@@ -111,9 +137,8 @@ func Check(a *Arena, s *Solution) error {
 }
 
 // checkGainBias checks the gain_bias certificate on the (mean-payoff-encoded) arena.
-func checkGainBias(a *Arena, s *Solution, owner func(int) Owner, strat func(int) int, prob func(int) *big.Rat) error {
+func checkGainBias(a *Arena, obj Objective, s *Solution, owner func(int) Owner, strat func(int) int, prob func(int) *big.Rat) error {
 	n := a.NumVertices()
-	obj := s.Objective
 	enc := obj.Kind == Reachability || obj.Kind == Safety || obj.Kind == StochasticReach
 	target := map[int]bool{}
 	for _, t := range obj.Target {
@@ -203,9 +228,8 @@ func checkGainBias(a *Arena, s *Solution, owner func(int) Owner, strat func(int)
 }
 
 // checkParityRegions checks the parity_regions certificate (max-parity on vertex priorities).
-func checkParityRegions(a *Arena, s *Solution, owner func(int) Owner, strat func(int) int) error {
+func checkParityRegions(a *Arena, obj Objective, s *Solution, owner func(int) Owner, strat func(int) int) error {
 	n := a.NumVertices()
-	obj := s.Objective
 	target := map[int]bool{}
 	for _, t := range obj.Target {
 		target[t] = true
@@ -302,4 +326,29 @@ func checkParityRegions(a *Arena, s *Solution, owner func(int) Owner, strat func
 		}
 	}
 	return nil
+}
+
+// sameObjective reports whether two objectives ask the same question: same kind, same discount (both absent or
+// equal), same target set (order and repetition ignored).
+func sameObjective(x, y Objective) bool {
+	if x.Kind != y.Kind || (x.Lambda == nil) != (y.Lambda == nil) || x.Lambda != nil && x.Lambda.Cmp(y.Lambda) != 0 {
+		return false
+	}
+	in := func(t []int) map[int]bool {
+		m := map[int]bool{}
+		for _, v := range t {
+			m[v] = true
+		}
+		return m
+	}
+	tx, ty := in(x.Target), in(y.Target)
+	if len(tx) != len(ty) {
+		return false
+	}
+	for v := range tx {
+		if !ty[v] {
+			return false
+		}
+	}
+	return true
 }
