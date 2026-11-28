@@ -87,3 +87,74 @@ func TestGameVectors(t *testing.T) {
 }
 
 func itoa(n int) string { return big.NewInt(int64(n)).String() }
+
+type tropExpect struct {
+	Status       string                    `json:"status"`
+	X            []string                  `json:"x"`
+	Certificates map[string]map[string]int `json:"certificates"`
+	GameValues   []string                  `json:"agg_game_values"`
+}
+
+// Every tropical vector: same finite support and status, the AGG game values match, our result and the vector's
+// expected result both pass CheckTropical.
+func TestTropicalVectors(t *testing.T) {
+	for _, f := range vectorFiles(t, "trop-") {
+		data, err := os.ReadFile(f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		p, raw, err := ParseTropical(data)
+		if err != nil {
+			t.Fatalf("%s: %v", f, err)
+		}
+		var exp tropExpect
+		if err := json.Unmarshal(raw, &exp); err != nil {
+			t.Fatal(err)
+		}
+		t.Run(strings.TrimSuffix(filepath.Base(f), ".json"), func(t *testing.T) {
+			r, err := SolveTropical(p, Options{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := map[bool]string{true: "feasible", false: "infeasible"}[r.Feasible]; got != exp.Status {
+				t.Fatalf("status %s, want %s", got, exp.Status)
+			}
+			for i, s := range exp.X {
+				if (s == "-inf") != (r.X[i] == nil) {
+					t.Fatalf("coordinate %d: finite=%v, want %v", i, r.X[i] != nil, s != "-inf")
+				}
+			}
+			for k, s := range exp.GameValues {
+				if r.GameValues[k].Cmp(lp.R(s)) != 0 {
+					t.Fatalf("game value %d = %s, want %s", k, r.GameValues[k].RatString(), s)
+				}
+			}
+			want := &TropicalResult{Feasible: exp.Status == "feasible", Certificates: map[int]map[int]int{}}
+			for _, s := range exp.X {
+				x, err := parseTropEntry(s)
+				if err != nil {
+					t.Fatal(err)
+				}
+				want.X = append(want.X, x)
+			}
+			for i, c := range exp.Certificates {
+				m := map[int]int{}
+				for k, row := range c {
+					m[atoi(t, k)] = row
+				}
+				want.Certificates[atoi(t, i)] = m
+			}
+			if err := CheckTropical(p, want); err != nil {
+				t.Fatalf("expected result fails our checker: %v", err)
+			}
+		})
+	}
+}
+
+func atoi(t *testing.T, s string) int {
+	n, ok := new(big.Int).SetString(s, 10)
+	if !ok {
+		t.Fatalf("bad integer %q", s)
+	}
+	return int(n.Int64())
+}
