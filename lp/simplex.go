@@ -180,7 +180,7 @@ func solveSimplex(p *Problem, st *Stats) *Result {
 	tb.setCost(cost1)
 	tb.run(func(int) bool { return true })
 	if tb.objVal.Sign() < 0 {
-		return &Result{Status: Infeasible, Y: duals(cost1)}
+		return &Result{Status: Infeasible, Y: reduceFarkas(ar, p, duals(cost1))}
 	}
 	// drive artificials (all at level 0) out of the basis where a real column can replace them; a row with no
 	// real nonzero is redundant and its artificial stays basic at 0 for ever (no real pivot touches it).

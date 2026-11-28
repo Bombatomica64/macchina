@@ -138,14 +138,16 @@ func TestRandomAgreement(t *testing.T) {
 				}
 			}
 		case Infeasible:
-			supp := 0
-			for _, y := range rc.Y {
-				if y.Sign() != 0 {
-					supp++
+			for _, r := range []*Result{rs, rc} { // both backends meet the bound (simplex by reduceFarkas)
+				supp := 0
+				for _, y := range r.Y {
+					if y.Sign() != 0 {
+						supp++
+					}
 				}
-			}
-			if supp > 1+rank(p.A, n) {
-				t.Fatalf("trial %d: Farkas support %d > 1 + rank A = %d", trial, supp, 1+rank(p.A, n))
+				if supp > 1+rank(p.A, n) {
+					t.Fatalf("trial %d %s: Farkas support %d > 1 + rank A = %d", trial, r.Backend, supp, 1+rank(p.A, n))
+				}
 			}
 		}
 	}

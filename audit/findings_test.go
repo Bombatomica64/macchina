@@ -23,27 +23,24 @@ func finding(t *testing.T, format string, args ...any) {
 	t.Skipf("AUDIT FINDING (run with AUDIT_FINDINGS=1 to fail): "+format, args...)
 }
 
-// TestAuditFindingSimplexFarkasSupport: spec/CONVENTIONS.md (changelog item 2) makes |supp y| <= rank A + 1 part
-// of the infeasibility certificate, and check_certificates.py enforces it; the default Simplex backend returns a
-// Farkas vector of support 3 on a rank-1 system, which lp.Check accepts (it does not check the bound) and the
-// Python checker rejects. The Certificates backend meets the bound.
+// TestSimplexFarkasSupport (was audit finding 3, fixed): spec/CONVENTIONS.md (changelog item 2) makes
+// |supp y| <= rank A + 1 part of the infeasibility certificate. The Simplex backend used to return y = (2, 1, 1),
+// support 3, on this rank-1 system; it now reduces the support before returning, and lp.Check enforces the bound.
 //
-//	2x <= 1, -2x <= -2, -2x <= -1   (rank 1)    simplex: y = (2, 1, 1)
-func TestAuditFindingSimplexFarkasSupport(t *testing.T) {
+//	2x <= 1, -2x <= -2, -2x <= -1   (rank 1)
+func TestSimplexFarkasSupport(t *testing.T) {
 	p := &lp.Problem{A: [][]*big.Rat{{rat(2, 1)}, {rat(-2, 1)}, {rat(-2, 1)}}, B: []*big.Rat{rat(1, 1), rat(-2, 1), rat(-1, 1)}, C: []*big.Rat{rat(0, 1)}}
-	r, err := lp.Solve(p, lp.Options{Backend: lp.Simplex})
-	if err != nil || r.Status != lp.Infeasible {
-		t.Fatalf("want infeasible, got %v %v", r, err)
-	}
-	if err := lp.Check(p, r); err != nil {
-		t.Fatalf("lp.Check rejects: %v", err)
-	}
-	rc, err := lp.Solve(p, lp.Options{Backend: lp.Certificates})
-	if err != nil || support(rc.Y) > 2 {
-		t.Fatalf("certificates backend: %v %v", rc, err)
-	}
-	if s := support(r.Y); s > rankOf(p.A, 1)+1 {
-		finding(t, "simplex Farkas y=%v has support %d > rank A + 1 = 2; lp.Check accepts it, check_certificates.py rejects it", ratStrs(r.Y), s)
+	for _, b := range []lp.Backend{lp.Simplex, lp.Certificates} {
+		r, err := lp.Solve(p, lp.Options{Backend: b})
+		if err != nil || r.Status != lp.Infeasible {
+			t.Fatalf("%s: want infeasible, got %v %v", b, r, err)
+		}
+		if err := lp.Check(p, r); err != nil {
+			t.Errorf("%s: lp.Check rejects: %v", b, err)
+		}
+		if s := support(r.Y); s > rankOf(p.A, 1)+1 {
+			t.Errorf("%s: Farkas y=%v has support %d > rank A + 1 = 2", b, ratStrs(r.Y), s)
+		}
 	}
 }
 

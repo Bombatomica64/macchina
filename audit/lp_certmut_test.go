@@ -82,7 +82,7 @@ func lpValid(p *lp.Problem, r *lp.Result) bool {
 				return false
 			}
 		}
-		return dot(p.B, r.Y).Sign() < 0
+		return dot(p.B, r.Y).Sign() < 0 && support(r.Y) <= rankOf(p.A, n)+1 // CONVENTIONS changelog item 2
 	case lp.Unbounded:
 		return ok(r.X, n) && ok(r.D, n) && feasible(r.X, b) && feasible(r.D, z) && dot(p.C, r.D).Sign() > 0
 	}
@@ -325,7 +325,7 @@ func TestLPCheckIsolatedDefects(t *testing.T) {
 		{"P1 optimum", p1, opt([]string{"1", "0"}, []string{"1", "0", "0", "0", "0"}, "1")},
 		{"P1 optimum, other optimal x", p1, opt([]string{"1", "1"}, []string{"1", "0", "0", "0", "0"}, "1")},
 		{"P2 Farkas", p2, inf("1", "1", "0", "0")},
-		{"P2 Farkas scaled, zero row used", p2, inf("2", "2", "0", "7")},
+		{"P2 Farkas scaled", p2, inf("2", "2", "0", "0")},
 		{"P3 ray", p3, unb([]string{"0", "0"}, []string{"1", "0"})},
 		{"P3 ray, tight point", p3, unb([]string{"5", "1"}, []string{"1", "-3"})},
 	}
@@ -358,6 +358,7 @@ func TestLPCheckIsolatedDefects(t *testing.T) {
 		{"infeasible: b^T y > 0", p2, inf("0", "0", "1", "0")},
 		{"infeasible: y short", p2, inf("1", "1", "0")},
 		{"infeasible: y long", p2, inf("1", "1", "0", "0", "0")},
+		{"infeasible: support 3 > rank A + 1 = 2 only (zero row used)", p2, inf("2", "2", "0", "7")},
 		{"infeasible claimed for a feasible LP", p1, inf("0", "0", "0", "0", "0")},
 		{"unbounded: x violates the last row only", p3, unb([]string{"0", onePlusE}, []string{"1", "0"})},
 		{"unbounded: x violates the first row only", p3, unb([]string{"-" + e, "0"}, []string{"1", "0"})},
@@ -389,37 +390,48 @@ func TestLPCheckIsolatedDefects(t *testing.T) {
 	}
 }
 
-// TestLPFarkasSupportBound: the changelog (item 2) makes |supp y| <= rank A + 1 part of the infeasibility
-// certificate, and check_certificates.py enforces it; lp.Check does not. A y of support 4 > rank 1 + 1 that is a
-// mathematically valid Farkas vector is accepted by Go and rejected by Python. This is a convention gap, not a
-// soundness hole (the infeasibility conclusion stays true); the test documents the disagreement.
+// TestLPFarkasSupportBound (was audit finding 3, fixed): the changelog (item 2) makes |supp y| <= rank A + 1 part
+// of the infeasibility certificate, and check_certificates.py enforces it. A y of support 4 > rank 1 + 1 that is
+// otherwise a valid Farkas vector must be rejected by lp.Check (and by the Python checker when present).
 func TestLPFarkasSupportBound(t *testing.T) {
 	p := prob([][]string{{"1"}, {"-1"}, {"1"}, {"-1"}}, []string{"-1", "0", "5", "3"}, []string{"0"})
 	r := &lp.Result{Status: lp.Infeasible, Y: rats("9", "9", "1", "1")}
-	if !lpValid(p, r) {
-		t.Fatal("the hand Farkas vector should be valid")
+	if lpValid(p, r) {
+		t.Fatal("support 4 > rank A + 1 = 2 must be invalid")
 	}
-	goErr := lp.Check(p, r)
 	inst := map[string]any{"kind": "lp", "n": 1, "m": 4, "A": [][]string{{"1"}, {"-1"}, {"1"}, {"-1"}},
 		"b": []string{"-1", "0", "5", "3"}, "c": []string{"0"}}
-	pv := pyVerdict(t, inst, lpOutcomeJSON(r))
-	t.Logf("support 4 > rank+1 = 2: lp.Check err=%v, python=%s", goErr, pv)
-	if goErr == nil {
-		finding(t, "(low, convention) lp.Check accepts a Farkas y with |supp y| = 4 > rank A + 1 = 2 (CONVENTIONS changelog item 2); python: %s", pv)
+	if pv := pyVerdict(t, inst, lpOutcomeJSON(r)); pv != "" && pv != "reject" {
+		t.Errorf("python checker: %s", pv)
+	}
+	if err := lp.Check(p, r); err == nil {
+		t.Errorf("lp.Check accepts a Farkas y with |supp y| = 4 > rank A + 1 = 2 (CONVENTIONS changelog item 2)")
+	}
+	r.Y = rats("1", "1", "0", "0")
+	if err := lp.Check(p, r); err != nil {
+		t.Errorf("support 2 rejected: %v", err)
 	}
 }
 
-// TestLPCheckDoesNotValidateTheProblem: lp.Check trusts p's shape. A ragged A (row shorter than c) makes it panic
-// instead of returning an error. Recorded as robustness (Solve validates first; standalone Check callers do not).
+// TestLPCheckDoesNotValidateTheProblem (was audit finding 4, fixed): lp.Check validates p's shape and returns an
+// error, never a panic, on a ragged or incomplete problem.
 func TestLPCheckDoesNotValidateTheProblem(t *testing.T) {
-	p := &lp.Problem{A: [][]*big.Rat{rats("1")}, B: rats("1"), C: rats("1", "1")}
 	r := &lp.Result{Status: lp.Optimal, X: rats("0", "0"), Y: rats("1"), Value: ratS("0")}
-	defer func() {
-		if e := recover(); e != nil {
-			finding(t, "(robustness) lp.Check panics on a ragged problem instead of rejecting: %v", e)
-		}
-	}()
-	if err := lp.Check(p, r); err == nil {
-		t.Errorf("lp.Check accepted a certificate for a ragged problem")
+	for name, p := range map[string]*lp.Problem{
+		"ragged A":     {A: [][]*big.Rat{rats("1")}, B: rats("1"), C: rats("1", "1")},
+		"short b":      {A: [][]*big.Rat{rats("1", "0")}, B: nil, C: rats("1", "1")},
+		"nil entry":    {A: [][]*big.Rat{{ratS("1"), nil}}, B: rats("1"), C: rats("1", "1")},
+		"no variables": {A: [][]*big.Rat{{}}, B: rats("1"), C: nil},
+	} {
+		func() {
+			defer func() {
+				if e := recover(); e != nil {
+					t.Errorf("%s: lp.Check panics instead of rejecting: %v", name, e)
+				}
+			}()
+			if err := lp.Check(p, r); err == nil {
+				t.Errorf("%s: lp.Check accepted a certificate for a malformed problem", name)
+			}
+		}()
 	}
 }
