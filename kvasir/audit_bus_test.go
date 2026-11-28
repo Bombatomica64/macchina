@@ -274,3 +274,22 @@ func TestAuditBusFairnessIsPerQueueNotPerEvent(t *testing.T) {
 		t.Fatalf("strong-fair: %v", err)
 	}
 }
+
+// CONFIRMED (sound): the three environments part where they should on one system. The lock and one waiter: the
+// adversarial environment starves the holder's run (the waiter NAKs for ever) and wins; the bus-fair one must step the
+// holder and loses, and so does the strongly fair one.
+func TestAuditThreeEnvironmentsPart(t *testing.T) {
+	want := map[Fairness]bool{Adversarial: false, BusFair: true, StrongFair: true}
+	for fair, wins := range want {
+		ans, err := Settle(Game[aw]{Sys: sharedWaiter(false)}, SettleQuestion{Fair: fair})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if ans.Wins != wins {
+			t.Errorf("lock and waiter, %s: wins %v", fair, ans.Wins)
+		}
+		if !ans.Wins && fair == Adversarial {
+			t.Logf("adversarial:\n%s", ans.Counter)
+		}
+	}
+}
