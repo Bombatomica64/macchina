@@ -368,6 +368,20 @@ func TestLPCheckIsolatedDefects(t *testing.T) {
 		{"unbounded: x short", p3, unb([]string{"0"}, []string{"1", "0"})},
 		{"unknown status", p1, &lp.Result{Status: "maybe"}},
 	}
+	// P4: 0x <= 0, x <= -1, -x <= 0: the only defect is y[0] < 0 (the first entry)
+	p4 := prob([][]string{{"0"}, {"1"}, {"-1"}}, []string{"0", "-1", "0"}, []string{"0"})
+	bad = append(bad, struct {
+		name string
+		p    *lp.Problem
+		r    *lp.Result
+	}{"infeasible: y[0] negative only", p4, inf("-1", "1", "1")})
+	// P5: same rows, an objective: optimal certificate whose only defect is y[0] < 0 (zero row, b = 0)
+	p5 := prob([][]string{{"0"}, {"1"}, {"-1"}}, []string{"0", "1", "0"}, []string{"1"})
+	bad = append(bad, struct {
+		name string
+		p    *lp.Problem
+		r    *lp.Result
+	}{"optimal: y[0] negative only", p5, opt([]string{"1"}, []string{"-1", "1", "0"}, "1")})
 	for _, b := range bad {
 		if err := lp.Check(b.p, b.r); err == nil {
 			t.Errorf("invalid certificate accepted: %s", b.name)

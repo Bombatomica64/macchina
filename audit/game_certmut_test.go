@@ -462,6 +462,8 @@ func TestGameGainBiasAndBellmanIsolatedDefects(t *testing.T) {
 		"x valued 0 (Max can get 1)":      func(c *game.Solution) { c.Values[0] = rat("0") },
 		"y valued 1 (Min can force 0)":    func(c *game.Solution) { c.Values[1] = rat("1") },
 		"swap h vectors and the all-zero": func(c *game.Solution) { c.Values = rats("1/2", "1/2", "1/2", "1/2") },
+		"h_lower one entry too many":      func(c *game.Solution) { c.Certificate.HLower = append(c.Certificate.HLower, new(big.Rat)) },
+		"h_upper one entry too many":      func(c *game.Solution) { c.Certificate.HUpper = append(c.Certificate.HUpper, new(big.Rat)) },
 	}
 	for name, f := range bad {
 		c := cloneSolution(sol)

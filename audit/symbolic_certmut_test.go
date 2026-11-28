@@ -500,3 +500,61 @@ func TestSymbolicCertificateTrustsAssume(t *testing.T) {
 		t.Errorf("Assume naming a state variable validated: it would be an unchecked premise of every step obligation")
 	}
 }
+
+// TestSymbolicHandCertificatesFalseClaims: hand-written certificates for FALSE claims, each wrong in exactly one
+// way the checker must catch (negative multiplier, zero decrease, a lexicographic component that increases, an
+// invalid model). These are the tests whose absence let the source mutants s01, s25, s27, s34 survive.
+func TestSymbolicHandCertificatesFalseClaims(t *testing.T) {
+	x, y := V("x"), V("y")
+	// (1) a negative multiplier: x starts at -1 and decreases; invariant x <= 0; property x >= 0 is FALSE.
+	// From the premise x <= 0, the multiplier -1 "derives" -x <= 0.
+	m := &Model{Name: "neg", Vars: []string{"x"}, Locations: []string{"a"},
+		Init:        []Init{{Loc: "a", Set: map[string]Expr{"x": K(-1)}}},
+		Transitions: []Transition{{Event: "e", From: "a", To: "a", Update: map[string]Expr{"x": x.Plus(-1)}}},
+		Properties:  []Property{{Name: "p", Must: []Constraint{Ge(x, K(0))}}}}
+	c := &Certificate{Model: m.Hash(), Invariant: Invariant{All: []Constraint{Le(x, K(0))}}, Properties: []string{"p"},
+		Obligations: map[string]Multipliers{"init/0/0": ys("1", "0"), "step/0/0": ys("1"), "prop/p/a/0": ys("-1")}}
+	if err := CheckCertificate(m, c); err == nil {
+		t.Errorf("negative multiplier: the false property x >= 0 accepted")
+	}
+	// (2) zero decrease: a loop a -> a with guard x >= 0 and no update never ends; ranking f = x at level 0.
+	loop := &Model{Name: "loop", Vars: []string{"x"}, Locations: []string{"a", "done"},
+		Init: []Init{{Loc: "a", Set: map[string]Expr{"x": K(0)}}},
+		Transitions: []Transition{{Event: "spin", From: "a", To: "a", Guard: []Constraint{Ge(x, K(0))}},
+			{Event: "stop", From: "a", To: "done"}}, Terminal: []string{"done"}}
+	c = &Certificate{Model: loop.Hash(), Obligations: map[string]Multipliers{
+		"rank/0/0/dec": ys("0"), "rank/0/0/bnd": ys("1")},
+		Termination: &Termination{Target: []string{"done"}, Levels: []map[string]RatExpr{{"a": {C: map[string]string{"x": "1"}, K: "0"}}},
+			Level: []int{0, -1}}}
+	if err := CheckCertificate(loop, c); err == nil {
+		t.Errorf("zero decrease: termination of a spinning loop accepted")
+	}
+	// (3) lexicographic: t1 (x >= 1): x--, y++ at level 0 (f0 = x); t2 (y >= 1): y--, x++ at level 1 (f1 = y)
+	// increases f0. The run t1 t2 t1 t2 ... from (1, 0) never ends.
+	lex := &Model{Name: "lex", Vars: []string{"x", "y"}, Locations: []string{"a", "done"},
+		Init: []Init{{Loc: "a", Set: map[string]Expr{"x": K(1), "y": K(0)}}},
+		Transitions: []Transition{
+			{Event: "t1", From: "a", To: "a", Guard: []Constraint{Ge(x, K(1))}, Update: map[string]Expr{"x": x.Plus(-1), "y": y.Plus(1)}},
+			{Event: "t2", From: "a", To: "a", Guard: []Constraint{Ge(y, K(1))}, Update: map[string]Expr{"y": y.Plus(-1), "x": x.Plus(1)}},
+			{Event: "stop", From: "a", To: "done"},
+		}, Terminal: []string{"done"}}
+	c = &Certificate{Model: lex.Hash(), Obligations: map[string]Multipliers{
+		"rank/0/0/dec": ys("0"), "rank/0/0/bnd": ys("1"),
+		"rank/0/1/dec": ys("0"), "rank/1/1/dec": ys("0"), "rank/1/1/bnd": ys("1")},
+		Termination: &Termination{Target: []string{"done"}, Levels: []map[string]RatExpr{
+			{"a": {C: map[string]string{"x": "1"}, K: "0"}}, {"a": {C: map[string]string{"y": "1"}, K: "0"}}},
+			Level: []int{0, 1, -1}}}
+	if err := CheckCertificate(lex, c); err == nil {
+		t.Errorf("lexicographic: a level-1 transition increasing the level-0 component accepted (the run cycles)")
+	}
+	// (4) an invalid model: Assume names the state variable x (Validate forbids it) and makes x <= 0 hold
+	// everywhere as an unchecked premise, while x grows.
+	bad := &Model{Name: "assume-var", Vars: []string{"x"}, Assume: []Constraint{Le(x, K(0))}, Locations: []string{"a"},
+		Init:        []Init{{Loc: "a", Set: map[string]Expr{"x": K(0)}}},
+		Transitions: []Transition{{Event: "e", From: "a", To: "a", Update: map[string]Expr{"x": x.Plus(1)}}},
+		Properties:  []Property{{Name: "p", Must: []Constraint{Le(x, K(0))}}}}
+	c = &Certificate{Model: bad.Hash(), Properties: []string{"p"}, Obligations: map[string]Multipliers{"prop/p/a/0": ys("1")}}
+	if err := CheckCertificate(bad, c); err == nil {
+		t.Errorf("an invalid model (Assume on a state variable) accepted with a false property")
+	}
+}
