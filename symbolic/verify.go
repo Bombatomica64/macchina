@@ -164,6 +164,8 @@ type checker struct {
 	panics map[string]string
 	// assume is Assume's satisfiability (assume.go), decided first.
 	assume *Assumptions
+	// inst caches the default instances (instances).
+	inst []map[string]int64
 }
 
 // vacuity decides Assume's satisfiability; when it has no point, rep gets every claim Vacuous and vacuity says so.
@@ -455,6 +457,13 @@ func (c *checker) instances() []map[string]int64 {
 	if c.opt.Instances != nil {
 		return c.opt.Instances
 	}
+	if c.inst == nil { // computed once: the vacuity check, every search and the reasons all read it
+		c.inst = append([]map[string]int64{}, c.defaultInstances()...) // non-nil even when empty
+	}
+	return c.inst
+}
+
+func (c *checker) defaultInstances() []map[string]int64 {
 	var all []map[string]int64
 	var rec func(i int, cur map[string]int64)
 	rec = func(i int, cur map[string]int64) {

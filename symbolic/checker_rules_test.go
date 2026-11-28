@@ -124,8 +124,11 @@ func TestCheckerModelIdentity(t *testing.T) {
 	mustReject(t, "an invalid model (Assume on a state variable)", bad, &Certificate{Model: bad.Hash(),
 		Properties: []string{"p"}, Obligations: map[string]Multipliers{"prop/p/a/0": ys("1")}})
 	// an invariant naming a variable the model lacks (s33)
+	// (its row would read 0 ≤ 0 with the name dropped, and the multipliers given for it are right for that row)
 	ghost := cloneCert(t, c)
 	ghost.Invariant.All = append(ghost.Invariant.All, Le(V("ghost"), K(0)))
+	ghost.Obligations["init/0/1"] = ys("0", "0")
+	ghost.Obligations["step/0/1"] = ys("0")
 	mustReject(t, "an invariant naming an unknown variable", m, ghost)
 }
 
@@ -152,7 +155,12 @@ func TestCheckerRankingRules(t *testing.T) {
 		Termination: &Termination{Target: []string{"done"}, Levels: []map[string]RatExpr{{"a": {C: map[string]string{"x": "1"}, K: "0"}}},
 			Level: []int{0, -1}}}
 	mustReject(t, "a ranking function unbounded below (x-- for ever terminating)", down, downCert)
-	short := cloneCert(t, downCert)
+	// a level per transition: two transitions into the target (levels −1, −1, nothing to prove), one level given
+	two := oneVar("two", 0, "done", nil, nil, nil)
+	twoCert := &Certificate{Model: two.Hash(), Obligations: map[string]Multipliers{},
+		Termination: &Termination{Target: []string{"done"}, Level: []int{-1, -1}}}
+	mustAccept(t, "two transitions into the target", two, twoCert)
+	short := cloneCert(t, twoCert)
 	short.Termination.Level = short.Termination.Level[:1]
 	func() {
 		defer func() {
@@ -160,7 +168,7 @@ func TestCheckerRankingRules(t *testing.T) {
 				t.Errorf("a level list one short panics: %v", p)
 			}
 		}()
-		mustReject(t, "a level list one short", down, short)
+		mustReject(t, "a level list one short", two, short)
 	}()
 	// t1 (x ≥ 1): x--, y++ at level 0 (f0 = x); t2 (y ≥ 1): y--, x++ at level 1 (f1 = y) increases f0: t1 t2 t1 t2 …
 	// from (1, 0) never ends
@@ -207,6 +215,9 @@ func TestCheckerWithinRules(t *testing.T) {
 	// f = −1: f + 1 ≤ 0 initially holds, f ≥ 0 before the step into the target does not
 	mustReject(t, "within 0 events with f = −1 (f ≥ 0 before entering the target missing)", m,
 		within("-1", map[string]Multipliers{"within/init/0": ys("0", "0")}))
+	// f = 0 with both obligations: f + 1 ≤ 0 is false (f ≤ 0 alone would let one event through a bound of 0)
+	mustReject(t, "within 0 events with f = 0 (f + 1 ≤ bound, not f ≤ bound)", m,
+		within("0", map[string]Multipliers{"within/into/0": ys(), "within/init/0": ys("0", "0")}))
 	one := K(1)
 	ok := within("0", map[string]Multipliers{"within/into/0": ys(), "within/init/0": ys("0", "0")})
 	ok.Termination.Within = &one
