@@ -145,6 +145,11 @@ func (e *Expr) UnmarshalJSON(b []byte) error {
 	if err := json.Unmarshal(b, &j); err != nil {
 		return err
 	}
+	for v, x := range j.C {
+		if x == nil { // {"x": null}: no coefficient at all, not 0 (an untrusted certificate must not panic)
+			return fmt.Errorf("symbolic: expression: coefficient of %q is null", v)
+		}
+	}
 	*e = Expr{c: j.C, k: j.K}.norm()
 	for v, x := range e.c {
 		if x.Sign() == 0 {

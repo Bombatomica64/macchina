@@ -21,13 +21,21 @@ type Status int
 const (
 	// Unknown: neither proven nor disproven; Verdict.Reason says why. Never read it as "holds".
 	Unknown Status = iota
-	// Proven for every parameter value satisfying Assume, with a certificate CheckCertificate accepts.
+	// Proven for every parameter value satisfying Assume, with a certificate CheckCertificate accepts. The proof is
+	// over the unbounded integers; the reducer computes in int64 and panics with ErrOverflow rather than wrap. So
+	// for Model.Machine a Proven claim reads: every execution satisfies it as long as no step overflows int64, and
+	// an execution that would leave int64 ends in that panic instead (for termination: it reaches the target or
+	// panics). No bound excluding overflow is proven. If Verdict.Conditional, Assume may have no integer point at
+	// all (Assumptions).
 	Proven
 	// Disproven on a concrete instance, with a counterexample replayed through Model.Machine.
 	Disproven
+	// Vacuous: no parameter value satisfies Assume (certified: Report.Assumptions.Farkas), so the claim is about no
+	// instance at all. Never read it as "holds" (a False property is Vacuous too).
+	Vacuous
 )
 
-func (s Status) String() string { return [...]string{"unknown", "proven", "disproven"}[s] }
+func (s Status) String() string { return [...]string{"unknown", "proven", "disproven", "vacuous"}[s] }
 
 // MarshalText encodes the status by name.
 func (s Status) MarshalText() ([]byte, error) { return []byte(s.String()), nil }
@@ -49,13 +57,18 @@ type Verdict struct {
 	Status         Status          `json:"status"`
 	Reason         string          `json:"reason,omitempty"`
 	Counterexample *Counterexample `json:"counterexample,omitempty"`
+	// Conditional (with Proven): Assume has a rational point but no integer parameter value satisfying it was found;
+	// the claim is vacuous if there is none (Report.Assumptions).
+	Conditional bool `json:"conditional,omitempty"`
 }
 
 // Report is the outcome of a check: a verdict per claim, and the certificate of every claim Proven.
 type Report struct {
-	Model       string        `json:"model"`
-	Verdicts    []Verdict     `json:"verdicts"`
-	Certificate *Certificate  `json:"certificate,omitempty"`
+	Model       string       `json:"model"`
+	Verdicts    []Verdict    `json:"verdicts"`
+	Certificate *Certificate `json:"certificate,omitempty"`
+	// Assumptions is what the check found about Assume's satisfiability (assume.go).
+	Assumptions *Assumptions  `json:"assumptions,omitempty"`
 	LPs         int           `json:"lps"`
 	Elapsed     time.Duration `json:"elapsed"`
 }
@@ -72,8 +85,16 @@ func (r *Report) Verdict(claim string) (Verdict, bool) {
 func (r *Report) String() string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "%s (%d LPs, %s)\n", r.Model, r.LPs, r.Elapsed.Round(time.Millisecond))
+	if a := r.Assumptions; a != nil && a.Farkas != nil {
+		b.WriteString("  Assume is unsatisfiable: every claim is vacuous\n")
+	} else if a != nil && a.Conditional {
+		b.WriteString("  Assume: no integer parameter value found (proofs conditional)\n")
+	}
 	for _, v := range r.Verdicts {
 		fmt.Fprintf(&b, "  %-40s %s", v.Claim, v.Status)
+		if v.Conditional {
+			b.WriteString(" (conditional)")
+		}
 		if v.Reason != "" {
 			fmt.Fprintf(&b, ": %s", v.Reason)
 		}
@@ -97,8 +118,9 @@ type Options struct {
 	// NoAutoCandidates leaves out the generated candidates (guards, bounds between variables), keeping the
 	// properties, Karr's equalities and Candidates.
 	NoAutoCandidates bool
-	// Instances are the concrete parameter values searched for counterexamples when a proof fails (default: every
-	// combination of 0..3 satisfying Assume, at most 64).
+	// Instances are the concrete parameter values searched for counterexamples when a proof fails (default: the
+	// combinations of 0..6 per parameter satisfying Assume, the smallest sums first, at most 100). They are also
+	// the first candidates for Assume's integer witness (Assumptions).
 	Instances []map[string]int64
 	// MaxStates bounds each instance's exploration (default 20,000).
 	MaxStates int
@@ -113,9 +135,12 @@ const (
 	// ClaimFairTerminates: every fair execution (macchina's fairness: every requested command is eventually answered)
 	// reaches the target. Implied by ClaimTerminates; the converse fails (a timer storm while a command is pending).
 	ClaimFairTerminates = "every fair execution reaches the target"
-	// ClaimCanSettle: from every reachable state the target can still be reached (AG EF target: CheckWhole's "comes
-	// to rest"). Implied by ClaimTerminates; weaker than both.
-	ClaimCanSettle = "the target stays reachable (AG EF)"
+	// ClaimTargetReachable: from every reachable state some execution reaches a target location (AG EF target).
+	// Implied by ClaimTerminates; weaker than both. The target is a set of locations and nothing else: this is NOT
+	// kvasir.CheckWhole's "every state can still come to rest", which also requires nothing queued and nothing
+	// running. On a Compose whole the target ignores the queues q.<label>: a whole whose labels stay queued for ever
+	// at a target location satisfies this claim (TestTargetReachableIgnoresQueues).
+	ClaimTargetReachable = "a target location stays reachable (AG EF)"
 )
 
 const disprovenWhy = "a counterexample on concrete parameters, replayed through the reducer"
@@ -135,6 +160,24 @@ type checker struct {
 	p   *prover
 	inv Invariant
 	obs map[string]Multipliers
+	// panics are the instances on which the reducer panicked during the counterexample search, with why.
+	panics map[string]string
+	// assume is Assume's satisfiability (assume.go), decided first.
+	assume *Assumptions
+}
+
+// vacuity decides Assume's satisfiability; when it has no point, rep gets every claim Vacuous and vacuity says so.
+func (c *checker) vacuity(rep *Report, claims func() []string) (bool, error) {
+	as, err := c.assumptions()
+	if err != nil {
+		return false, err
+	}
+	c.assume = as
+	if as.Farkas == nil {
+		return false, nil
+	}
+	c.vacuous(rep, as, claims())
+	return true, nil
 }
 
 func newChecker(m *Model, opt Options) (*checker, error) {
@@ -180,6 +223,16 @@ func Check(m *Model, opt Options) (*Report, error) {
 		return nil, err
 	}
 	rep := &Report{Model: m.Name}
+	if vac, err := c.vacuity(rep, func() []string {
+		var claims []string
+		for _, p := range m.Properties {
+			claims = append(claims, ClaimProperty(p.Name))
+		}
+		return append(claims, ClaimDeterministic)
+	}); vac || err != nil {
+		rep.Elapsed = time.Since(start)
+		return rep, err
+	}
 	notInductive, err := c.invariant()
 	if err != nil {
 		return nil, err
@@ -202,6 +255,8 @@ func Check(m *Model, opt Options) (*Report, error) {
 				return nil, err
 			} else if cx != nil {
 				v.Status, v.Counterexample, v.Reason = Disproven, cx, disprovenWhy
+			} else {
+				v.Reason += c.panicNote()
 			}
 		}
 		rep.Verdicts = append(rep.Verdicts, v)
@@ -222,6 +277,8 @@ func Check(m *Model, opt Options) (*Report, error) {
 			return nil, err
 		} else if cx != nil {
 			det.Status, det.Counterexample, det.Reason = Disproven, cx, disprovenWhy
+		} else {
+			det.Reason += c.panicNote()
 		}
 	}
 	rep.Verdicts = append(rep.Verdicts, det)
@@ -231,6 +288,18 @@ func Check(m *Model, opt Options) (*Report, error) {
 // finish checks the certificate with the independent checker; a certificate it rejects turns every Proven into
 // Unknown (it never should: that would be a bug of the prover).
 func (c *checker) finish(rep *Report, cert *Certificate, start time.Time) (*Report, error) {
+	rep.Assumptions = c.assume
+	if cert != nil && c.assume != nil && c.assume.Witness != nil {
+		cert.Witness = c.assume.Witness
+	}
+	if c.assume != nil && c.assume.Conditional {
+		for i := range rep.Verdicts {
+			if v := &rep.Verdicts[i]; v.Status == Proven {
+				v.Conditional = true
+				v.Reason = strings.TrimPrefix(v.Reason+"; "+conditionalWhy(c.assume.Searched), "; ")
+			}
+		}
+	}
 	rep.LPs = c.p.calls
 	if cert != nil && (len(cert.Properties) > 0 || cert.Deterministic || cert.Termination != nil) {
 		if err := CheckCertificate(c.m, cert); err != nil {
@@ -252,7 +321,7 @@ func (c *checker) finish(rep *Report, cert *Certificate, start time.Time) (*Repo
 func (m *Model) DefaultTarget() []string { return append(slices.Clone(m.Terminal), m.Quiescent...) }
 
 // Terminates proves or refutes that executions reach target (nil: DefaultTarget), in the three senses
-// ClaimTerminates, ClaimFairTerminates and ClaimCanSettle, which it keeps apart.
+// ClaimTerminates, ClaimFairTerminates and ClaimTargetReachable, which it keeps apart.
 func Terminates(m *Model, target []string, opt Options) (*Report, error) {
 	start := time.Now()
 	c, err := newChecker(m, opt)
@@ -263,9 +332,15 @@ func Terminates(m *Model, target []string, opt Options) (*Report, error) {
 		target = m.DefaultTarget()
 	}
 	rep := &Report{Model: m.Name}
+	if vac, err := c.vacuity(rep, func() []string {
+		return []string{ClaimTerminates, ClaimFairTerminates, ClaimTargetReachable}
+	}); vac || err != nil {
+		rep.Elapsed = time.Since(start)
+		return rep, err
+	}
 	all := Verdict{Claim: ClaimTerminates}
 	fair := Verdict{Claim: ClaimFairTerminates}
-	settle := Verdict{Claim: ClaimCanSettle}
+	settle := Verdict{Claim: ClaimTargetReachable}
 	var cert *Certificate
 	notInductive, err := c.invariant()
 	if err != nil {
@@ -319,6 +394,10 @@ func Within(m *Model, target []string, bound Expr, opt Options) (*Report, error)
 		}
 	}
 	rep := &Report{Model: m.Name}
+	if vac, err := c.vacuity(rep, func() []string { return []string{ClaimWithin(bound)} }); vac || err != nil {
+		rep.Elapsed = time.Since(start)
+		return rep, err
+	}
 	v := Verdict{Claim: ClaimWithin(bound)}
 	var cert *Certificate
 	notInductive, err := c.invariant()
@@ -348,6 +427,8 @@ func Within(m *Model, target []string, bound Expr, opt Options) (*Report, error)
 		return nil, err
 	} else if cx != nil {
 		v.Status, v.Counterexample, v.Reason = Disproven, cx, disprovenWhy
+	} else {
+		v.Reason += c.panicNote()
 	}
 	rep.Verdicts = []Verdict{v}
 	return c.finish(rep, cert, start)
@@ -452,6 +533,10 @@ func jsonEq(a, b any) bool {
 // explore explores an instance with macchina, the spec adjusted by adj.
 func (c *checker) explore(params map[string]int64, adj func(*macchina.Spec[State, Event, Out]), o macchina.Options) (*macchina.Report[State, Event, Out], error) {
 	spec, err := c.m.Spec(params)
+	if errors.Is(err, ErrOverflow) { // an initial state outside int64: the instance tells nothing
+		c.panicked(params, ErrOverflow)
+		return &macchina.Report[State, Event, Out]{}, nil
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -460,18 +545,52 @@ func (c *checker) explore(params map[string]int64, adj func(*macchina.Spec[State
 	}
 	o.MaxStates = cmp.Or(o.MaxStates, c.opt.MaxStates)
 	o.Walks = -1
-	return exploreSafely(spec, o), nil
+	return c.exploreSafely(params, spec, o), nil
 }
 
-// exploreSafely is macchina.Explore, nil when the reducer panics (two transitions enabled at once, an overflow): the
-// instance then tells nothing, and the claim stays as the proof left it.
-func exploreSafely(spec macchina.Spec[State, Event, Out], o macchina.Options) (rep *macchina.Report[State, Event, Out]) {
+// exploreSafely is macchina.Explore, an empty report when the reducer panics (two transitions enabled at once, an
+// int64 overflow): the instance then tells nothing, the claim stays as the proof left it, and the panic is recorded
+// for the Unknown verdicts' reasons (searchNote).
+func (c *checker) exploreSafely(params map[string]int64, spec macchina.Spec[State, Event, Out], o macchina.Options) (rep *macchina.Report[State, Event, Out]) {
 	defer func() {
-		if recover() != nil {
+		if r := recover(); r != nil {
+			c.panicked(params, r)
 			rep = &macchina.Report[State, Event, Out]{}
 		}
 	}()
 	return macchina.Explore(spec, o)
+}
+
+// panicked records that the reducer panicked on an instance (ErrOverflow, or two transitions enabled at once).
+func (c *checker) panicked(params map[string]int64, r any) {
+	key := fmt.Sprint(params)
+	if c.panics == nil {
+		c.panics = map[string]string{}
+	}
+	if _, ok := c.panics[key]; ok {
+		return
+	}
+	if r == ErrOverflow {
+		c.panics[key] = "int64 overflow"
+	} else {
+		c.panics[key] = fmt.Sprint(r)
+	}
+}
+
+// searchNote is appended to the reason of a claim left Unknown after the counterexample search: how many instances
+// were searched, and panicNote.
+func (c *checker) searchNote() string {
+	return fmt.Sprintf("; no counterexample on the %d instances searched", len(c.instances())) + c.panicNote()
+}
+
+// panicNote says on how many searched instances the reducer panicked (ErrOverflow, or two transitions enabled at
+// once): those instances tell nothing either way, so the claim stays Unknown rather than the check crashing.
+func (c *checker) panicNote() string {
+	if len(c.panics) == 0 {
+		return ""
+	}
+	keys := slices.Sorted(maps.Keys(c.panics))
+	return fmt.Sprintf("; the reducer panicked on %d instance(s) searched, which tell nothing (%s on %s)", len(keys), c.panics[keys[0]], keys[0])
 }
 
 func (c *checker) refuteSafety(p Property) (*Counterexample, error) {
@@ -693,7 +812,7 @@ func (c *checker) refuteTermination(target []string, all, fair, settle *Verdict)
 			v.Reason = "no symbolic proof (see " + ClaimTerminates + ")"
 		}
 		if v.Status == Unknown {
-			v.Reason += fmt.Sprintf("; no counterexample on the %d instances searched", len(c.instances()))
+			v.Reason += c.searchNote()
 		}
 	}
 	return nil
@@ -703,6 +822,10 @@ func (c *checker) refuteTermination(target []string, all, fair, settle *Verdict)
 // instance, and confirms it by exploring again from that state alone (macchina: complete, the target never met).
 func (c *checker) refuteSettle(params map[string]int64, target []string) (*Counterexample, error) {
 	init, err := c.m.Instance(params)
+	if errors.Is(err, ErrOverflow) {
+		c.panicked(params, ErrOverflow)
+		return nil, nil
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -726,10 +849,21 @@ func (c *checker) refuteSettle(params map[string]int64, target []string) (*Count
 			nodes = append(nodes, node{s: s, parent: -1})
 		}
 	}
+	// the reducer may panic (ErrOverflow) in a guard as well as in an update: both inside the recover
 	panicked := false
+	events := func(s State) (evs []Event) {
+		defer func() {
+			if r := recover(); r != nil {
+				c.panicked(params, r)
+				panicked, evs = true, nil
+			}
+		}()
+		return mc.events(s)
+	}
 	step := func(s State, e Event) (s2 State, out []Out) {
 		defer func() {
-			if recover() != nil {
+			if r := recover(); r != nil {
+				c.panicked(params, r)
 				panicked = true
 			}
 		}()
@@ -739,8 +873,11 @@ func (c *checker) refuteSettle(params map[string]int64, target []string) (*Count
 		if len(nodes) > c.opt.MaxStates || panicked {
 			return nil, nil // incomplete: no claim
 		}
-		for _, e := range mc.events(nodes[i].s) {
+		for _, e := range events(nodes[i].s) {
 			s2, out := step(nodes[i].s, e)
+			if panicked {
+				return nil, nil
+			}
 			j, ok := idx[key(s2)]
 			if !ok {
 				j = len(nodes)
@@ -792,7 +929,7 @@ func (c *checker) refuteSettle(params map[string]int64, target []string) (*Count
 		}
 		return nil
 	}}}
-	conf := exploreSafely(spec, macchina.Options{MaxStates: c.opt.MaxStates, Walks: -1, SkipLiveness: true, AllowUnanswered: true})
+	conf := c.exploreSafely(params, spec, macchina.Options{MaxStates: c.opt.MaxStates, Walks: -1, SkipLiveness: true, AllowUnanswered: true})
 	if !conf.Complete {
 		return nil, nil
 	}

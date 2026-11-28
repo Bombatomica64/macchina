@@ -25,6 +25,9 @@ type Certificate struct {
 	Termination *Termination `json:"termination,omitempty"`
 	// Obligations are the multipliers of every obligation, by key (see CheckCertificate).
 	Obligations map[string]Multipliers `json:"obligations"`
+	// Witness, if set, is a parameter value satisfying Assume: the claims are about at least one instance (not
+	// vacuous). CheckCertificate checks it; a certificate without one may be vacuous (Assumptions).
+	Witness map[string]int64 `json:"witness,omitempty"`
 }
 
 // Invariant is a conjunction of constraints per location: All everywhere, and At[l] at l.
@@ -126,14 +129,17 @@ func (c *ck) rat(f RatExpr) (ckRow, error) {
 		if !ok {
 			return ckRow{}, fmt.Errorf("ranking names unknown %q", v)
 		}
-		if _, ok := a[i].SetString(s); !ok {
-			return ckRow{}, fmt.Errorf("bad rational %q", s)
+		x, err := parseRat(s)
+		if err != nil {
+			return ckRow{}, err
 		}
+		a[i] = x
 	}
 	k := new(big.Rat)
 	if f.K != "" {
-		if _, ok := k.SetString(f.K); !ok {
-			return ckRow{}, fmt.Errorf("bad rational %q", f.K)
+		var err error
+		if k, err = parseRat(f.K); err != nil {
+			return ckRow{}, err
 		}
 	}
 	return ckRow{a: a, b: k.Neg(k)}, nil // f(z) = a·z − b
@@ -147,6 +153,49 @@ func ckLin(x, y ckRow, sx, sy int64) ckRow { // sx·x + sy·y, as rows' left sid
 	}
 	r.b.Add(new(big.Rat).Mul(X, x.b), new(big.Rat).Mul(Y, y.b))
 	return r
+}
+
+// maxRatLen bounds the length of a rational in a certificate: an untrusted certificate can't make the checker parse
+// or multiply numbers of unbounded size (big.Rat.SetString also accepts exponents, "1e999999999", and computes them).
+const maxRatLen = 1 << 16
+
+// parseRat parses a certificate's rational strictly, in the form RatString writes: an optional minus, a decimal
+// integer without leading zeros, and optionally "/" and a positive decimal denominator without leading zeros. No
+// exponent, no decimal point, no base prefix ("010", "0x10", "0b1" are octal, hex and binary to big.Rat.SetString:
+// rejected rather than read in another base than the one a reader sees).
+func parseRat(s string) (*big.Rat, error) {
+	if len(s) > maxRatLen {
+		return nil, fmt.Errorf("rational of %d characters (at most %d)", len(s), maxRatLen)
+	}
+	num, den, frac := s, "", false
+	for i := 0; i < len(s); i++ {
+		if s[i] == '/' {
+			num, den, frac = s[:i], s[i+1:], true
+			break
+		}
+	}
+	digits := func(d string, positive bool) bool {
+		if d == "" || len(d) > 1 && d[0] == '0' || positive && d == "0" {
+			return false
+		}
+		for i := 0; i < len(d); i++ {
+			if d[i] < '0' || d[i] > '9' {
+				return false
+			}
+		}
+		return true
+	}
+	if len(num) > 0 && num[0] == '-' {
+		num = num[1:]
+	}
+	if !digits(num, false) || frac && !digits(den, true) {
+		return nil, fmt.Errorf("bad rational %q", s)
+	}
+	r, ok := new(big.Rat).SetString(s)
+	if !ok {
+		return nil, fmt.Errorf("bad rational %q", s)
+	}
+	return r, nil
 }
 
 // check checks one obligation premise ⇒ goal against its multipliers.
@@ -163,8 +212,8 @@ func check(premise []ckRow, goal ckRow, m Multipliers, ok bool) error {
 	}
 	bound := new(big.Rat)
 	for i, s := range m.Y {
-		y, okY := new(big.Rat).SetString(s)
-		if !okY || y.Sign() < 0 {
+		y, err := parseRat(s)
+		if err != nil || y.Sign() < 0 {
 			return fmt.Errorf("multiplier %q is not a rational ≥ 0", s)
 		}
 		for j := range sum {
@@ -246,6 +295,16 @@ func CheckCertificate(m *Model, c *Certificate) error {
 	for l := range c.Invariant.At {
 		if !slices.Contains(m.Locations, l) {
 			return fmt.Errorf("symbolic: the invariant names unknown location %q", l)
+		}
+	}
+	if c.Witness != nil {
+		for v := range c.Witness {
+			if !slices.Contains(m.Params, v) {
+				return fmt.Errorf("symbolic: the witness names %q, not a parameter", v)
+			}
+		}
+		if !m.assumeHolds(c.Witness) {
+			return fmt.Errorf("symbolic: the witness %v does not satisfy Assume", c.Witness)
 		}
 	}
 	assume := k.rowsOf(m.Assume)
