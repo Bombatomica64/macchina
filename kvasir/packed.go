@@ -1,5 +1,7 @@
 package kvasir
 
+import "reflect"
+
 // packedState is a state waiting on CheckWhole's stack, its queues run-length packed: each run of queued events with
 // the same bytes (appendOf, what the fingerprint reads) kept once with its length.
 //
@@ -11,7 +13,7 @@ package kvasir
 //
 // Exact: the unpacked state has the same bytes as the one packed, run for run, so its fingerprint, its JSON and every
 // model function of its content are the same. An event of a run may come back as a copy of the run's first one (the
-// same bytes, not the same Data pointer); the explorer already takes states by their bytes (a state reached again
+// same bytes and a reflect.DeepEqual value, not the same Data pointer: data the JSON doesn't show is kept too); the explorer already takes states by their bytes (a state reached again
 // with equal bytes is the first one, whatever its pointers), so it is a state it would have taken for this one anyway.
 type packedState[W any] struct {
 	s      SysState[W] // its Queues nil
@@ -38,7 +40,11 @@ func pack[W any](s SysState[W], qb *queueBytes) packedState[W] {
 			runs = []queuedRun{}
 		}
 		for i := range q {
-			if i > 0 && qb.compare(q, i) == 0 {
+			// one run only when the events are the same value, not only the same bytes: an event's bytes are its JSON's
+			// (never coarser), and data the JSON doesn't show (an unexported field with no marshaler) would otherwise come
+			// back as the run's first event on a path main's stack of whole states stepped exactly
+			// (TestAudit3CheckWholeOpaqueUnexported); DeepEqual runs only where the bytes already agree
+			if i > 0 && qb.compare(q, i) == 0 && reflect.DeepEqual(q[i-1], q[i]) {
 				runs[len(runs)-1].n++
 				continue
 			}

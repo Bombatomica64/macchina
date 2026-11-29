@@ -15,7 +15,7 @@ import (
 // written from the JSON of the world, of the runs, of the crashes and faults and of each queued event, which the
 // state's JSON determines; and from the key the state's JSON is written again (each run expanded). A run is the
 // longest stretch of events with the same JSON: events are first grouped by their bytes (appendOf, never coarser than
-// the JSON: the same bytes are the same JSON), then two groups next to each other with the same JSON are one run (the
+// the JSON, a type's own marshaler included: the same bytes are the same JSON), then two groups next to each other with the same JSON are one run (the
 // bytes may be finer, an interface's dynamic type: 1 as an int and as a float64).
 func checkKey[W any](s SysState[W]) string {
 	k := keyForm[W]{World: s.World, Running: s.Running, Crashes: s.Crashes, Faults: s.Faults}

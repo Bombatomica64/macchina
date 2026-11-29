@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"testing"
 
 	"github.com/Bombatomica64/macchina"
@@ -27,7 +28,9 @@ func TestEquivalenceDump(t *testing.T) {
 	}
 	defer f.Close()
 	enc := json.NewEncoder(f)
-	for seed := range uint64(300) {
+	seed0, _ := strconv.ParseUint(os.Getenv("EXPLORE_SEED0"), 10, 64) // audit: a fresh range
+	for i := range uint64(300) {
+		seed := seed0 + i
 		for _, max := range []int{300, 3000} {
 			sys := rsystem(seed)
 			sys.MaxStates = max

@@ -257,13 +257,15 @@ Quantitative (`TestDemoQuantitative`; times on the shared server, one goroutine)
 | 1 tick, writer blind to attempts | 85, 132 | 2 ms | 109 | 0.3 ms | 0.03 ms | 391/400 / **17/20** (2 keys) | 0.08 ms / 0.05 ms | 1/8 / 1/8 |
 | 2 ticks | 1916 states, 4806 steps | 22 ms | 2678 vertices | 26 ms | 1.1 ms | 3199757/3200000 / 3199757/3200000 (12 keys, the first policy tried) | 5 ms / 3 ms | 5/24 / 2/15 |
 
-Package `game` on the same questions (`TestDemoWithPackageGame`): strategy iteration gives the same values every time.
-1 tick (`KVASIR_GAME_LP=1`): P = 391/400 in 65 ms, mean payoff −1/11 in 159 ms (the acyclic solver: 0.2 ms and
-2.3 ms); the halving route reports itself unsupported on this arena (Proposition 11). 2 ticks (`KVASIR_GAME_LP=2`,
-2678 vertices): P in 10 min 33 s, the mean payoff in 5 min 15 s (the acyclic solver: 14 ms and 128 ms; our checkers
-take 127 ms and 14 ms on package game's answers); the halving route did not finish within the remaining 12 minutes
-(in its MDP guarantee LPs). The LP route is needed only where the arena has cycles, and there it is the cost to plan
-for.
+Package `game` on the same questions (`TestDemoWithPackageGame`): strategy iteration gives the same values every time
+(the mean payoff is reported as a reward, so the least retries per step read −1/8 and −2/15). 1 tick
+(`KVASIR_GAME_LP=1`): P = 391/400 in 1.2 ms, mean payoff −1/8 in 34 ms (the acyclic solver: 0.2 ms and 7 ms); the
+halving route reports itself unsupported on this arena (the clipped fixed point's cell is not located: Proposition 11).
+2 ticks (`KVASIR_GAME_LP=2`, 2678 vertices): P = 3199757/3200000 in 147 ms, the mean payoff −2/15 in 5.4 s (the
+acyclic solver: 20 ms and 0.51 s; our checkers take 15 ms and 56 ms on package game's answers); the halving route did
+not finish: it was killed by the 12 GB memory cap after 10 min 46 s. (Before package game's sparse exact evaluation,
+strategy iteration took 10 min 33 s and 5 min 15 s here.) The acyclic solver stays the fast path; strategy iteration
+is the route for arenas with cycles, at seconds, not minutes, on this size.
 
 What the numbers say:
 

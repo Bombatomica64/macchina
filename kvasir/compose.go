@@ -5,6 +5,7 @@ import (
 	"encoding/binary"
 	"fmt"
 	"hash/maphash"
+	"maps"
 	"slices"
 	"sort"
 	"strings"
@@ -321,6 +322,51 @@ func (st *stage[W]) buildFor(a, n int, nodes *wnodes, eachEdge func(func(from, t
 		}
 	}
 
+	// Canonical numbering: workers discover labels and observations in any order, so their indices (and a subset
+	// construction that took them in map order) would number the automaton differently run to run. The labels (the
+	// internal step stays 0) and the observations are put in the order of their encodings, and the construction
+	// below takes each state's labels and ends in that order, so the same exploration gives the same Interface.
+	labRank := make([]uint32, len(st.labelList))
+	{
+		order := make([]int, 0, len(st.labelList))
+		keys := make([][]byte, len(st.labelList))
+		for i := 1; i < len(st.labelList); i++ {
+			order = append(order, i)
+			keys[i] = appendState(nil, st.labelList[i])
+		}
+		slices.SortFunc(order, func(a, b int) int { return bytes.Compare(keys[a], keys[b]) })
+		iface.Labels = append(make([]Label, 0, len(st.labelList)), st.labelList[0])
+		for r, i := range order {
+			labRank[i] = uint32(r + 1)
+			iface.Labels = append(iface.Labels, st.labelList[i])
+		}
+	}
+	obsRank := make([]int32, len(st.obsList))
+	{
+		keys := make([]string, len(st.obsList))
+		for k, i := range st.obs {
+			keys[i] = k
+		}
+		order := make([]int, len(st.obsList))
+		for i := range order {
+			order[i] = i
+		}
+		slices.SortFunc(order, func(a, b int) int { return strings.Compare(keys[a], keys[b]) })
+		iface.Obs = make([]W, 0, len(st.obsList))
+		for r, i := range order {
+			obsRank[i] = int32(r)
+			iface.Obs = append(iface.Obs, st.obsList[i])
+		}
+	}
+	for k := range lab {
+		lab[k] = labRank[lab[k]]
+	}
+	for i := range end {
+		if end[i] >= 0 {
+			end[i] = obsRank[end[i]]
+		}
+	}
+
 	// the subset construction over the internal steps' closures
 	stamp := make([]uint32, n)
 	var gen uint32
@@ -421,10 +467,10 @@ func (st *stage[W]) buildFor(a, n int, nodes *wnodes, eachEdge func(func(from, t
 			}
 		}
 		var es []Edge
-		for l, ts := range moves {
-			es = append(es, Edge{Label: int(l), To: intern(closure(ts))})
+		for _, l := range slices.Sorted(maps.Keys(moves)) {
+			es = append(es, Edge{Label: int(l), To: intern(closure(moves[l]))})
 		}
-		for o := range obs {
+		for _, o := range slices.Sorted(maps.Keys(obs)) {
 			es = append(es, Edge{Label: -1, To: sink(o)})
 		}
 		next[d] = es
