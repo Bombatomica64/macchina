@@ -135,3 +135,133 @@ func TestStrongFairIsAlmostSureReachOnAcyclicArenas(t *testing.T) {
 	}
 	t.Logf("%d systems", checked)
 }
+
+// Export builds package game's arena with game.FromGraph, each step classified on its own: on random systems the
+// adversarial settlement (Büchi on the settled states) has the same winner at every System state as ours.
+func TestExportIsTheKvasirArena(t *testing.T) {
+	checked := 0
+	for seed := range seeds {
+		sys := rsystem(seed)
+		if !small(sys) {
+			continue
+		}
+		a, err := BuildArena(Game[rworld]{Sys: sys}, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		x, err := a.Export()
+		if err != nil {
+			t.Fatalf("seed %d: %v", seed, err)
+		}
+		var target []int
+		for st := range a.States {
+			if a.V[a.vertex[st]].Settled {
+				target = append(target, x.StateVertex[st])
+			}
+		}
+		gs, err := game.Solve(x.Arena, game.Objective{Kind: game.Buchi, Target: target}, game.Options{Chance: game.Adversarial})
+		if err != nil {
+			t.Fatalf("seed %d: %v", seed, err)
+		}
+		sol, _ := SolveSettlement(&a.Arena, Adversarial, false)
+		for st := range a.States {
+			if gs.Wins(x.StateVertex[st]) != sol.Win[a.vertex[st]] {
+				t.Fatalf("seed %d state %d: package game %v, ours %v", seed, st, gs.Wins(x.StateVertex[st]), sol.Win[a.vertex[st]])
+			}
+		}
+		checked++
+	}
+	if checked == 0 {
+		t.Fatal("no system checked")
+	}
+	t.Logf("%d systems", checked)
+}
+
+// StrongFair is almost-sure Büchi on the settled states with the environment's steps chance (any positive
+// probabilities: uniform here): package game's attractor algorithm (Chance AlmostSure) agrees with ours on random
+// systems, cyclic ones included. The arena is the kvasir one, given to game.FromGraph vertex by vertex, each edge
+// classified on its own by the owner of its vertex (its name, "answer:writer", doesn't say).
+func TestStrongFairIsAlmostSureBuchi(t *testing.T) {
+	checked, cyclic := 0, 0
+	for seed := range seeds {
+		sys := rsystem(seed)
+		if !small(sys) {
+			continue
+		}
+		a, err := BuildArena(Game[rworld]{Sys: sys}, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		g := game.Graph{States: len(a.V)}
+		var classes []game.Class
+		var target []int
+		for v, x := range a.V {
+			if x.Kind == StateVertex && x.Settled {
+				target = append(target, v)
+			}
+			for _, e := range a.Out[v] {
+				name := "rest"
+				if e.Event >= 0 {
+					name = a.Events[x.State][e.Event].EventName()
+				}
+				g.Transitions = append(g.Transitions, game.Transition{From: v, To: e.To, Event: name})
+				c := game.Class{Owner: game.Random, Prob: ratFrac(1, len(a.Out[v]))}
+				if x.Owner == Max {
+					c = game.Class{Owner: game.Max}
+				}
+				classes = append(classes, c)
+			}
+		}
+		ex, err := game.FromGraph(g, game.Classification{Transition: func(i int, _ game.Transition) game.Class { return classes[i] }})
+		if err != nil {
+			t.Fatalf("seed %d: %v", seed, err)
+		}
+		gs, err := game.Solve(ex.Arena, game.Objective{Kind: game.Buchi, Target: ex.Vertices(target)},
+			game.Options{Chance: game.AlmostSure})
+		if err != nil {
+			t.Fatalf("seed %d: %v", seed, err)
+		}
+		if err := game.Check(ex.Arena, game.Objective{Kind: game.Buchi, Target: ex.Vertices(target)}, game.AlmostSure, gs); err != nil {
+			t.Fatalf("seed %d: package game's certificate: %v", seed, err)
+		}
+		sol, _ := SolveSettlement(&a.Arena, StrongFair, false)
+		for v := range a.V {
+			if gs.Wins(ex.StateVertex[v]) != sol.Win[v] {
+				t.Fatalf("seed %d vertex %d: almost-sure %v, strong-fair %v", seed, v, gs.Wins(ex.StateVertex[v]), sol.Win[v])
+			}
+		}
+		if hasCycle(&a.Arena) {
+			cyclic++
+		}
+		checked++
+	}
+	if checked == 0 || cyclic == 0 {
+		t.Fatalf("%d systems, %d cyclic", checked, cyclic)
+	}
+	t.Logf("%d systems, %d cyclic", checked, cyclic)
+}
+
+// hasCycle: a has a cycle other than the self-loop of a state at rest.
+func hasCycle(a *Arena) bool {
+	color := make([]uint8, len(a.V)) // 0 new, 1 on the stack, 2 done
+	var visit func(v int) bool
+	visit = func(v int) bool {
+		color[v] = 1
+		for _, e := range a.Out[v] {
+			if e.Event == -1 {
+				continue
+			}
+			if color[e.To] == 1 || color[e.To] == 0 && visit(e.To) {
+				return true
+			}
+		}
+		color[v] = 2
+		return false
+	}
+	for v := range a.V {
+		if color[v] == 0 && visit(v) {
+			return true
+		}
+	}
+	return false
+}

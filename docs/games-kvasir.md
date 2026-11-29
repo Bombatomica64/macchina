@@ -229,6 +229,8 @@ at most it (Karp, exact).
 | BusFair, no choice points | `System.Check`'s livelock (125 random systems in the suite, shared queues included; 279 + 83 in longer runs) | equal |
 | Adversarial | package `game`'s Büchi solver (1500 random arenas) | equal |
 | StrongFair, acyclic | package `game`'s stochastic reachability = 1, environment random (25 systems) | equal |
+| StrongFair, cyclic included | package `game`'s almost-sure Büchi (`Chance: AlmostSure`), environment random, arena through `FromGraph` per transition, certificate checked (373 random systems, 62 cyclic) | equal |
+| `GameArena.Export` (`FromGraph`, per-transition classes) | the adversarial settlement at every System state (373 random systems); the demo's `SuccessProbability` with chance and choice groups (`TestDemoExport`, package `game`'s certificate checked; chance planted as the environment's: caught) | equal |
 | `AcyclicSolver`, `GameSolver` (both methods) | brute force over every pair of positional strategies, exact Markov chains (1500 / 300 random arenas) | equal |
 | `CheckReach`, `CheckMeanPayoff` | one value perturbed | rejected |
 | counterexamples | `macchina.Replay` of every one produced (746 answers on random systems) | no divergence |
@@ -320,15 +322,14 @@ observation.
   `Faults`, so a poison job republished from dead letter never repeated a state (`TestAuditForcedFailureLoopNeverCompletes`;
   the bus-fair game inherits it through the live arena). The game's obligations are per queue already. The audit tests
   pin today's behaviour here and flip when the fix is merged.
-- **Package `game`, what would make it fit kvasir** (it is used through a thin adapter, `GameSolver`, with its own
-  arena constructors, not `FromGraph`):
-  - `FromGraph` classifies a step by its event's name; kvasir's step names (`answer:writer`) are the same for a choice,
-    a distributed command and an environment command. A classification per transition (`Owner func(Transition)`) and
-    a group key per transition (which auxiliary vertex it joins) would let a state hold a choice and two independent
-    chance groups (two members answering distributed commands in one state);
-  - fairness: generalized Büchi obligations (or strong transition fairness) as objectives, so `BusFair` and
-    `StrongFair` could be solved and certified there;
-  - a qualitative almost-sure mode for Büchi on stochastic arenas (`Chance: Probabilistic` with Büchi is unsupported);
-  - speed: stochastic reachability through the mean-payoff encoding took 2 s on a 71-vertex arena and minutes on some
-    under 150 (`TestStrongFairIsAlmostSureReachOnAcyclicArenas` keeps to 40); a backward-induction fast path for
-    acyclic arenas and a qualitative pre-pass (attractors for the value-0 and value-1 regions) would remove most LPs.
+- **Package `game` and kvasir.** `GameSolver` (the `QuantSolver` adapter) builds package `game`'s arena from the
+  conventions' form with its constructors. `GameArena.Export` builds it from the System's state graph with
+  `game.FromGraph`, each step classified on its own (`Classification.Transition`): a step's name (`answer:writer`) is the
+  same for a choice, a distributed command and an environment command, so a classification by name can't tell them
+  apart; the group key per transition (`choice:<member>`, `chance:<member>`) lets a state hold a choice and independent
+  chance draws (two members answering at once), each its own auxiliary vertex (`TestExportIsTheKvasirArena`: the
+  adversarial settlement agrees at every System state; `TestDemoExport`: the demo's guaranteed probability). `StrongFair` is cross-checked against package `game`'s
+  almost-sure Büchi (`Chance: AlmostSure`, the attractor algorithm, its certificate checked by `game.Check`) on cyclic
+  arenas too (`TestStrongFairIsAlmostSureBuchi`). Still missing there: generalized Büchi obligations (or strong
+  transition fairness) as objectives, so `BusFair` and `StrongFair` could be solved and certified in package `game`
+  rather than only cross-checked.

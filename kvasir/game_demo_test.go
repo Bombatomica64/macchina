@@ -380,3 +380,57 @@ func TestDemoPolicyConfiguresTheHost(t *testing.T) {
 	}
 	t.Logf("%s", b)
 }
+
+// The demo's arena exported to package game through FromGraph (each step classified on its own: the push's outcomes
+// chance, the recovery the controller's, the rest the environment's, all named "answer:writer" or alike): package
+// game's stochastic reachability gives the guarantee SuccessProbability gives, at every initial state.
+func TestDemoExport(t *testing.T) {
+	probs := map[string]map[string]string{"push": {"ok": "17/20", "transient": "1/10", "rejected": "1/20"}}
+	pushed := func(w dw) bool { return w.Pushed }
+	sys := demoOf(1, false, false, true, true, 3)
+	a, err := kvasir.BuildArena(kvasir.Game[dw]{Sys: sys, Probabilities: probs}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ref, err := kvasir.SuccessProbability(a, pushed, kvasir.QuantOptions{Solver: kvasir.AcyclicSolver{}, MaxPolicies: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	x, err := a.Export()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var target []int
+	chance, choice := 0, 0
+	for _, v := range a.V {
+		switch {
+		case v.Kind == kvasir.StateVertex && v.Settled && len(a.Events[v.State]) == 0 && pushed(a.States[v.State].World):
+			target = append(target, x.StateVertex[v.State])
+		case v.Kind == kvasir.ChanceVertex:
+			chance++
+		case v.Kind == kvasir.ChoiceVertex:
+			choice++
+		}
+	}
+	if chance == 0 || choice == 0 {
+		t.Fatalf("%d chance and %d choice vertices: not the demo", chance, choice)
+	}
+	obj := game.Objective{Kind: game.StochasticReach, Target: target}
+	sol, err := game.Solve(x.Arena, obj, game.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := game.Check(x.Arena, obj, game.Probabilistic, sol); err != nil {
+		t.Fatalf("package game's certificate: %v", err)
+	}
+	var worst *big.Rat
+	for _, v := range a.Init {
+		if p := sol.Values[x.StateVertex[a.V[v].State]]; worst == nil || p.Cmp(worst) < 0 {
+			worst = p
+		}
+	}
+	if worst.Cmp(ref.Value) != 0 {
+		t.Fatalf("package game through Export: %s, SuccessProbability %s", worst.RatString(), ref.Value.RatString())
+	}
+	t.Logf("P %s on %d vertices (kvasir %d), %d chance and %d choice vertices", worst.RatString(), x.Arena.NumVertices(), len(a.V), chance, choice)
+}

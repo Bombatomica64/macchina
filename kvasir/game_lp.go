@@ -12,10 +12,10 @@ import (
 // which AcyclicSolver does not. Its own certificate is checked by package game; the answer is checked again here
 // (CheckReach, CheckMeanPayoff), with nothing shared.
 //
-// The arena is built with package game's constructors from the kvasir arena, not with game.FromGraph: FromGraph
-// classifies a step by its event's name, and a kvasir step's name ("answer:writer") is the same whether its command
-// is a choice point, an assumed distribution or the environment's; nor can a state hold two independent chance
-// groups there (two members answering commands with distributions). games-kvasir.md says what to change in it.
+// The arena is built from the conventions' form with package game's constructors (QuantSolver's interface is that
+// form). GameArena.Export builds package game's arena from the System's state graph instead, with game.FromGraph and a
+// classification per transition: a step's name ("answer:writer") is the same whether its command is a choice point, an
+// assumed distribution or the environment's.
 type GameSolver struct {
 	Options game.Options
 }
