@@ -2,7 +2,8 @@
 
 What OpenAI's *Strongly polynomial linear programming* (November 24 2026; Lean formalization pinned at openai/math
 `3344da59`) gives Macchina, what was built to find out, and what to do next. Written 29 November 2026 from the
-research branches `splp/*` (draft PRs #39 to #42, none merged) and the mathematical audit behind them.
+research branches `splp/*` (#39 to #49, merged into `main` on 29 November 2026 after independent audits, on Lorenzo's
+authorization) and the mathematical audit behind them.
 
 **The short answer.** The paper's own algorithms gave Macchina no practical benefit: the parts that run are about
 10³ times slower than a textbook simplex on our problems, the parts that would make them strongly polynomial cannot
@@ -53,10 +54,10 @@ in `symbolic`, for an empty parameter space, certified by Farkas multipliers).
 
 | application | where | classification | evidence |
 |---|---|---|---|
-| Pre-existing `System.Check` fixes: shared-queue deliveries, forced failures | #39 (into `main`) | **production-ready** (after review) | [R] 3 reproducers fail on `main`, pass after; 26/600 random systems change, all from "not all explored" to a definite verdict; no definite verdict changes; second checker agrees |
-| `macchina.Explore` / `System.Check` memory | #42 (into `main`) | **production-ready** (after review; audit finding fixed) | [R] the independent audit found a wrong answer (`checkKey` merged states whose data has its own JSON marshaler: a reachable violation missed), fixed at the shared encoder (#48) and re-checked; 71.7 → 1.2 KB/state; seed 276 at 200k states: OOM at 12 GB → 449 MB; byte-identical JSON reports on 3009 machines + 600 systems vs `main`; exact keys, no hashing added |
-| `CheckWhole` and arena-builder memory | #44 (on #42), #46 (on #40) | **correct experimental** (independent audit in progress) | [R] seed 276 `CheckWhole`: 20k states 424 MiB → 18.5 MiB, 60k 3.4 GiB → 49 MiB, 200k OOM → 154 MiB in 4 min; `System.Check` 200k 34 → 13 min; arena at 60k states OOM → 96 MiB; byte-identical reports (600 + 3009, arena 1200) |
-| Pre-existing kvasir bugs found on the way | #47, #48 (into `main`) | **production-ready** (after review) | [R] #48: the state encoder ignored custom JSON/text marshalers, so `CheckWhole` took states differing only in such data (`big.Int`, `netip.Addr`, decimals) for one and missed a reachable violation; #47: `CheckWhole`'s depth wrapped at 65,536 and a stage's `Interface` was numbered nondeterministically; each fix has a test failing on `main` |
+| Pre-existing `System.Check` fixes: shared-queue deliveries, forced failures | #39 (into `main`) | **production-ready** (merged) | [R] 3 reproducers fail on `main`, pass after; 26/600 random systems change, all from "not all explored" to a definite verdict; no definite verdict changes; second checker agrees |
+| `macchina.Explore` / `System.Check` memory | #42 (into `main`) | **production-ready** (merged; audit finding fixed) | [R] the independent audit found a wrong answer (`checkKey` merged states whose data has its own JSON marshaler: a reachable violation missed), fixed at the shared encoder (#48) and re-checked; 71.7 → 1.2 KB/state; seed 276 at 200k states: OOM at 12 GB → 449 MB; byte-identical JSON reports on 3009 machines + 600 systems vs `main`; exact keys, no hashing added |
+| `CheckWhole` and arena-builder memory | #44 (on #42), #46 (on #40) | **correct experimental** (audited: the encoder blind spot again, fixed by #48 and by packing only `reflect.DeepEqual` runs) | [R] seed 276 `CheckWhole`: 20k states 424 MiB → 18.5 MiB, 60k 3.4 GiB → 49 MiB, 200k OOM → 154 MiB in 4 min; `System.Check` 200k 34 → 13 min; arena at 60k states OOM → 96 MiB; byte-identical reports (600 + 3009, arena 1200) |
+| Pre-existing kvasir bugs found on the way | #47, #48 (into `main`) | **production-ready** (merged) | [R] #48: the state encoder ignored custom JSON/text marshalers, so `CheckWhole` took states differing only in such data (`big.Int`, `netip.Addr`, decimals) for one and missed a reachable violation; #47: `CheckWhole`'s depth wrapped at 65,536 and a stage's `Interface` was numbered nondeterministically; each fix has a test failing on `main` |
 | `symbolic/`: proofs for every parameter value | #40 | **correct experimental**; the largest measured benefit | [R] retry model: every A, L proven in 266 ms vs 3.15 s for one instance (A=32, L=4096, 394k states); pipeline: every N, Cap, R in 1.75 s vs 30.4 s for N=32 (998k states); 1277 Proven claims vs exhaustive exploration, 0 contradictions; 80 random models; checker mutants 36/37 killed |
 | Case study: the reference system's ads API writer (`internal/tyr`) as two DSL models | #45 (into #40) | **correct experimental** (the models); the current Go code is **not** covered | [R] 21 claims Proven for every MaxAttempts, MaybeSentMax, rows, cap and batch (at most M sends on errors, at most U unanswered, a maybe-sent row never discarded, never past the day's cap, termination within 2·max(M,U) and 3·min(N,C)+2 events, one event less Disproven); 4 planted bugs Disproven with replayed counterexamples; 153 small instances agree with exhaustive search; row proof 7.5 s vs 1 ms for the production instance M=U=12 (coverage, not speed), run proof 0.89 s vs 1.25 s at N=C=1024 |
 | kvasir game layer: `Settle`, policies, certificates, counter-plays | #40 | **correct experimental** | [R] equal to `CheckWhole` on 373 random systems and to `System.Check` on 125; 3000 arenas vs brute force; 2000 certificate flips rejected; 746 counter-plays replayed; demo: retry-once-then-compensate 391/400 vs compensate-at-once 17/20 |
@@ -152,5 +153,5 @@ every row of section 4.
 - Code and per-component documentation: `docs/games.md` (`lp`, `game`), `docs/symbolic.md`, `docs/games-kvasir.md`
   (game layer; section 10 on #41's branch for stages); `audit/` and `kvasir/audit_*_test.go` for the independent audits.
 - Pull requests: #39, #47, #48 (pre-existing checker fixes), #40 (this research, integration), #41 (stage games),
-  #42 (memory), #44 (`CheckWhole` memory, on #42), #45 (the reference system case study), #46 (arena memory, on #40); none
-  merged. Independent audits: `audit/*` branches.
+  #42 (memory), #44 (`CheckWhole` memory, on #42), #45 (the reference system case study), #46 (arena memory, on #40), #49 (vendoring the new
+  packages). Independent audits: `audit/*` branches.
