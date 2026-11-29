@@ -310,21 +310,38 @@ func SettlePipeline[W any](p Pipeline[W], q SettleQuestion) (*PipelineAnswer[W],
 			st.Sys = st.Sys.answering(sa.Policy, sa.Randomized)
 		}
 		t := time.Now()
+		// its error is the report's violations joined (some policy may break a condition: the game decides that) and
+		// its incompleteness, read from rep below
 		rep, ifaces, ex, _ := CheckStageKept(p.Whole, st)
 		res.Explore, res.Report, res.Interfaces = time.Since(t), rep, ifaces
-		if !rep.Complete {
+		if !rep.Complete || ex == nil {
+			// no interface to build the stages after it from: the pipeline stops here, Unknown
 			why("stage %s: its exploration is not complete (%s)", name, rep.Stopped)
+			ans.Elapsed = time.Since(start)
+			return ans, nil
 		}
 		ups, stages, explored = append(ups, ifaces), append(stages, st), append(explored, ex)
 	}
-	// the second pass: each stage ignores every event the others published and it never does
-	published := make([]map[string]Msg, len(stages))
+	// The second pass: each stage ignores every event another stage produces that its own model doesn't deliver. Its
+	// model delivers only its own steps' events and its inputs, the events of the stages before shown to it; so an
+	// event another stage produces is exempt only when it is one of this stage's inputs and only one stage produces it,
+	// a stage before this one. Whether this stage produces the same event itself says nothing: a later stage's copy (or
+	// an earlier stage's that isn't shown to it) lands in its queues in the whole and in no stage's model.
+	produced := make([]map[string]Msg, len(stages))
+	inputs := make([]map[string]bool, len(stages))
+	producers := map[string][]int{}
 	for k := range stages {
-		published[k] = map[string]Msg{}
-		if len(ups[k]) > 0 {
-			for _, m := range ups[k][0].Published {
-				published[k][string(appendState(nil, m))] = m
-			}
+		produced[k], inputs[k] = map[string]Msg{}, map[string]bool{}
+		if len(ups[k]) == 0 {
+			continue
+		}
+		for _, m := range ups[k][0].Produced {
+			key := string(appendState(nil, m))
+			produced[k][key] = m
+			producers[key] = append(producers[key], k)
+		}
+		for _, m := range ups[k][0].Inputs {
+			inputs[k][string(appendState(nil, m))] = true
 		}
 	}
 	for j, st := range stages {
@@ -337,8 +354,14 @@ func SettlePipeline[W any](p Pipeline[W], q SettleQuestion) (*PipelineAnswer[W],
 			if k == j {
 				continue
 			}
-			for key, m := range published[k] {
-				if _, own := published[j][key]; !own && !have[key] {
+			for key, m := range produced[k] {
+				others := slices.DeleteFunc(slices.Clone(producers[key]), func(i int) bool { return i == j })
+				exempt := k < j && inputs[j][key] && len(others) == 1
+				if planted == plantedOwnEventsExempt { // the rule as it was: whatever the stage publishes itself
+					_, own := produced[j][key]
+					exempt = own || inputs[j][key]
+				}
+				if !exempt && !have[key] {
 					have[key] = true
 					ignores = append(ignores, m)
 				}
@@ -347,8 +370,11 @@ func SettlePipeline[W any](p Pipeline[W], q SettleQuestion) (*PipelineAnswer[W],
 		slices.SortFunc(ignores, func(a, b Msg) int { return bytes.Compare(appendState(nil, a), appendState(nil, b)) })
 		res := ans.Stages[j]
 		t := time.Now()
-		rep, _ := explored[j].CheckIgnores(p.Whole, ignores)
+		rep, _ := explored[j].CheckIgnores(p.Whole, ignores) // its error: rep's violations, read below
 		res.IgnorePass, res.Ignoring = time.Since(t), rep
+		if !rep.Complete {
+			why("stage %s: its ignoring pass is not complete (%s)", res.Name, rep.Stopped)
+		}
 		for _, b := range rep.Broken {
 			if strings.HasPrefix(b, "ignores ") && planted != plantedNoIgnoring {
 				why("stage %s: %s fails: another stage's event changes it (feedback, or an event it never hears from the stage before)", res.Name, b)

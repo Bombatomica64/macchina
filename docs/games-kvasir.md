@@ -380,8 +380,12 @@ Let the stages S₁…Sₙ be ordered so that a stage's inputs come only from st
 a tree, or a diamond, which over-approximates the joining stage's inputs and stays sound), and let them meet
 `CheckStage`'s conditions:
 
-- (C1) each stage ignores every event the others publish and it never does (checked: the ignoring pass,
-  `Explored.CheckIgnores` with every other stage's `Interface.Published`);
+- (C1) each stage ignores every event another stage produces (its members', their dead events, its own outside's:
+  `Interface.Produced`, not the inputs it publishes again) unless the event is one of the stage's inputs and its only
+  producer, the stage aside, is a stage before it (checked: the ignoring pass, `Explored.CheckIgnores`). That the
+  stage produces the same event itself exempts nothing: the other stage's copy lands in its queues in the whole and
+  in no stage's model (`TestStagesCheckAnEventBothStagesProduce`; the audit found the rule "every event it publishes
+  itself is exempt" answering `Won` where the whole is lost);
 - (C2) a stage's part of the world changes only by its own members, its own outside and its labels, and its steps
   read only that part (assumed, as for `CheckStage`);
 - (C3) one crash for all (the first stage's, `IdleCrash`; a later one crashes on the label, `Crashes: -1`);
@@ -425,6 +429,10 @@ reached under πₖ, which πₖ's win excludes.
   once. Two independent stages, each with an outside that comes back whenever it is at rest, each win, and the whole
   is lost: the environment starts one while the other works (`TestStagesNeedAFiniteOutsideUnlessStrongFair`;
   `StrongFair` composes there; planting "the outside's cycles allowed" makes the test fail).
+- **Feedback**, including through an event the earlier stage also produces (its outside's tick published again by a
+  later stage): Unknown, the ignoring pass naming it (`TestAuditStagesFeedbackThroughAnEventBothPublish`).
+- **An incomplete exploration** (`MaxStates`): the pipeline stops at that stage, Unknown; the stages after it have no
+  interface to be built from (`TestStagesAnIncompleteExplorationIsUnknown`).
 - **Feedback**: a stage hears a later stage's event (C1 fails in the ignoring pass). Each stage alone settles, the
   whole loops for ever (`TestStagesRefuseFeedback`; planting "without the ignoring pass" makes the test fail). Keep
   the components that read each other both ways in one stage (GUIDE.md).
@@ -447,6 +455,7 @@ reached under πₖ, which πₖ's win excludes.
 | what | against | result |
 |---|---|---|
 | `SettlePipeline` = Won (both interfaces, 3 fairness modes × `Safe`) | the whole System's `Settle`, and the composed policy checked on the whole arena (`CheckPolicy` / `CheckRandomized`): random chains of 2–3 stages with choice points (go / stop / retry), retries, waits, crashes, faults (`TestStagesAgreeWithTheWholeOnRandomChains`) | 587 chains (314 with choice points; 13 too large for the whole left out): every Won agrees and its composed policy wins the whole; Unknown where the whole wins: 3–4 per question (`Safe`: 4 of 180) |
+| `SettlePipeline` = Won, harder pipelines (independent audit's generator) | the whole's `Settle`: forks, publishes backward and to shared topics, members sharing ids, 2–4 stages (`TestAuditStagesAgreeWithTheWholeOnHarderPipelines`; the 587 chains above meet C1 by construction, so they never exercise the ignoring pass) | hostile bias, 800 seeds (720 compared): 4707 Won, all agree; 0 Won where the whole is lost (6 before the C1 fix, seed 93: `TestAuditReplaySeed93`); default bias: 754 compared, 0 wrong |
 | stage game, `StrongFair`, no choice points | `CheckStage`'s "comes to rest" and all its conditions (376 random stages, random input automata, crashes on inputs) | equal |
 | the demo in three stages (4 worlds, 6 under `MACCHINA_LONG=1`) × 3 fairness modes × both interfaces, `Safe` | the whole demo's `Settle` and `CheckPolicy` of the composed policy | at 1 tick won by both, the composed policy wins the whole; at 2 and 3 ticks neither finds a policy (Unknown; the whole wins with perfect information only) |
 | the synthetic chain, 2–4 stages (2–10 long) | the whole where it fits | won by both, the composed policy wins the whole |

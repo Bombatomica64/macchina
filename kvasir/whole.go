@@ -69,9 +69,10 @@ const (
 	// in the ignoring pass (ignoring.go)
 	plantedReplayLeaves = "the ignoring pass's states without the leaves of the exploration's tree"
 	// in the stage games (game_stages.go)
-	plantedNoStop        = "the stage before never stops"
-	plantedOutsideCycles = "the outside's cycles allowed under every fairness"
-	plantedNoIgnoring    = "the pipeline without its ignoring pass"
+	plantedNoStop          = "the stage before never stops"
+	plantedOutsideCycles   = "the outside's cycles allowed under every fairness"
+	plantedNoIgnoring      = "the pipeline without its ignoring pass"
+	plantedOwnEventsExempt = "the ignoring pass exempting every event a stage publishes itself"
 )
 
 // wnode is what is kept of a state: how it was first reached (its parent, the index of the step in its parent's

@@ -95,3 +95,38 @@ func TestAuditStagesRefuseAConsumerInTwoStages(t *testing.T) {
 		t.Fatalf("a consumer in two stages: %v %q", pa.Verdict, pa.Why)
 	}
 }
+
+// The fix for the case above: an event a later stage produces is checked against the earlier stage even when the
+// earlier stage publishes the same event itself (here its outside's tick), so the pipeline answers Unknown, naming the
+// ignoring failure. Planting the rule as it was (every event a stage publishes itself exempt) answers Won again.
+func TestStagesCheckAnEventBothStagesProduce(t *testing.T) {
+	p, _ := auditSameEventFeedback()
+	for _, fair := range []Fairness{Adversarial, BusFair, StrongFair} {
+		pa, err := SettlePipeline(p, SettleQuestion{Fair: fair})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if pa.Verdict == Won || !slices.ContainsFunc(pa.Why, func(s string) bool { return strings.Contains(s, "ignores") }) {
+			t.Errorf("%s: %v %q", fair, pa.Verdict, pa.Why)
+		}
+	}
+	defer func(old string) { planted = old }(planted)
+	planted = plantedOwnEventsExempt
+	if pa, err := SettlePipeline(p, SettleQuestion{Fair: BusFair}); err != nil || pa.Verdict != Won {
+		t.Errorf("planted %q: %v %v %q (the test no longer sees the old rule)", planted, err, pa.Verdict, pa.Why)
+	}
+}
+
+// A stage whose exploration stops short (MaxStates) proves nothing: Unknown, saying so (the audit's mutant S8, the
+// completeness check dropped, survived every test before this one).
+func TestStagesAnIncompleteExplorationIsUnknown(t *testing.T) {
+	p, _ := auditSameEventFeedback()
+	p.Whole.MaxStates = 2
+	pa, err := SettlePipeline(p, SettleQuestion{Fair: StrongFair})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if pa.Verdict == Won || !slices.ContainsFunc(pa.Why, func(s string) bool { return strings.Contains(s, "not complete") }) {
+		t.Fatalf("%v %q", pa.Verdict, pa.Why)
+	}
+}
