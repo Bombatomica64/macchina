@@ -46,7 +46,7 @@ M = [
  ('M37 karp min over j', Q, 'if wd == 0 || cmpFrac(mn, md, wn, wd) > 0 {', 'if wd == 0 || cmpFrac(mn, md, wn, wd) < 0 {'),
  ('M38 progress positivity skipped', Q, 'if val(v).Sign() > 0 && !in[v] {', 'if false {'),
 ]
-RUN = os.environ.get('RUN') or 'TestSettlementAgainstBruteForce|TestTheCertificateCheckerSeesPlantedMistakes|TestReachSolversAgreeAndCertify|TestMeanPayoffSolversAgreeAndCertify|TestAuditForged'
+RUN = os.environ.get('RUN') or 'TestSettlementAgainstBruteForce|TestTheCertificateCheckerSeesPlantedMistakes|TestReachSolversAgreeAndCertify|TestMeanPayoffSolversAgreeAndCertify|TestAuditForged|TestAuditReachMaxLowerBoundIsNeeded'
 only = sys.argv[1:]
 for name, f, old, new in M:
     if only and name.split()[0] not in only: continue
@@ -72,3 +72,6 @@ for name, f, old, new in M:
 # edge out of Win reaches a vertex whose loss the cycle/rest checks and the loss certificate already refute), M9
 # (Removed of a winning vertex is never read: in() tests Win first), M16 (ranks only need to decrease strictly along
 # edges of a finite graph), M28 (probabilities are validated when the arena is built, not part of the outcome).
+# Rerun (splp/kvasir-games-fixes, after the audit fixes and the merge of splp/game-lp-fixes, 2026-11-29, under a 12G
+# cap, peak 0.5 GB): the same 4 survive (M1, M9, M16, M28). M24 survived the earlier suite, which left out
+# TestAuditReachMaxLowerBoundIsNeeded, the test pinning it; that test is now in RUN and kills it.

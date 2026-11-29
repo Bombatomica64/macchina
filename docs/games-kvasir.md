@@ -315,7 +315,7 @@ observation.
   `Faults`, and a stated distribution then no longer matches the outcomes: the arena builder refuses. Probabilistic
   questions use the unbounded safety exploration.
 - **`System.Check` on a shared queue, and forced failures** (pre-existing in `System.Check`, fixed on
-  `fix/system-check-shared-queue`, not on this branch). Its queue requests were named per member, so a delivery by the
+  `fix/system-check-shared-queue`, draft PR #39, not on this branch). Its queue requests were named per member, so a delivery by the
   second pod of a shared queue left a request pending: a livelock in which only that pod delivers was reported "not all
   explored", and a correct wait loop on a shared queue failed (`TestAuditSystemCheckMissesSharedQueueLivelock`,
   `TestAuditSystemCheckSharedQueueWaitLoopNeverCompletes`). And a failure the command can't avoid was counted in
