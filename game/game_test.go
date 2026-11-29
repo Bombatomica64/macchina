@@ -71,7 +71,7 @@ func TestCheckRejectsTampering(t *testing.T) {
 			} else {
 				bad.Values[v] = new(big.Rat).Add(s.Values[v], big.NewRat(1, 7))
 			}
-			if Check(a, &bad) == nil {
+			if Check(a, obj, Probabilistic, &bad) == nil {
 				t.Fatalf("trial %d %s: perturbed value accepted", trial, obj.Kind)
 			}
 			rejected[string(obj.Kind)+"/value"]++
@@ -96,7 +96,7 @@ func TestCheckRejectsTampering(t *testing.T) {
 						}
 						alt.MinStrategy[u] = e
 					}
-					if Check(a, &alt) != nil {
+					if Check(a, obj, Probabilistic, &alt) != nil {
 						rejected[string(obj.Kind)+"/strategy"]++
 						continue
 					}

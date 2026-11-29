@@ -81,29 +81,30 @@ func (a *Arena) prob(e int) *big.Rat {
 	return ratI(1)
 }
 
-// evalDiscounted solves v = r + lambda P v for the Markov chain of the pair (smax, smin).
+// evalDiscounted solves v = r + lambda P v for the Markov chain of the pair (smax, smin), by sparse elimination
+// (I - lambda P is strictly diagonally dominant).
 func evalDiscounted(a *Arena, lambda *big.Rat, smax, smin Strategy, st *Stats) ([]*big.Rat, error) {
 	n := a.NumVertices()
-	m := make([][]*big.Rat, n)
+	rows := make([]sparseRow, n)
 	b := make([]*big.Rat, n)
 	t := new(big.Rat)
 	for v := 0; v < n; v++ {
-		m[v] = make([]*big.Rat, n)
-		for j := range m[v] {
-			m[v][j] = new(big.Rat)
-		}
-		m[v][v].SetInt64(1)
+		rows[v] = sparseRow{v: ratI(1)}
 		b[v] = new(big.Rat)
 		for _, e := range a.chosen(v, smax, smin) {
 			ed := a.edges[e]
 			p := a.prob(e)
 			b[v].Add(b[v], t.Mul(p, ed.Weight))
 			q := new(big.Rat).Mul(p, lambda)
-			m[v][ed.To].Sub(m[v][ed.To], q)
+			if x, ok := rows[v][ed.To]; ok {
+				x.Sub(x, q)
+			} else {
+				rows[v][ed.To] = q.Neg(q)
+			}
 		}
 	}
 	st.LinearSystems++
-	return solveLinear(m, b)
+	return solveSparse(rows, b)
 }
 
 // score is w_e + lambda v_{to(e)}.
@@ -135,9 +136,14 @@ func improve(a *Arena, o Owner, s Strategy, scoreOf func(e int) *big.Rat) bool {
 	return changed
 }
 
-// discountedSI is two-level strategy iteration.
-func discountedSI(a *Arena, lambda *big.Rat, opt Options, st *Stats) ([]*big.Rat, Strategy, Strategy, error) {
+// discountedSI is two-level strategy iteration, started from the strategies (smax0, smin0) when they are given
+// (the mean-payoff reduction warm-starts each discount from the previous one's strategies), else from the first
+// edges.
+func discountedSI(a *Arena, lambda *big.Rat, opt Options, st *Stats, smax0, smin0 Strategy) ([]*big.Rat, Strategy, Strategy, error) {
 	smax, smin := a.firstEdges(Max), a.firstEdges(Min)
+	if smax0 != nil && smin0 != nil {
+		smax, smin = append(Strategy(nil), smax0...), append(Strategy(nil), smin0...)
+	}
 	for outer := 0; ; outer++ {
 		if outer >= opt.maxIter() {
 			return nil, nil, nil, fmt.Errorf("game: strategy iteration exceeded %d iterations", opt.maxIter())
@@ -170,7 +176,7 @@ func solveDiscounted(a *Arena, lambda *big.Rat, opt Options) (*Solution, error) 
 	var err error
 	switch opt.Method {
 	case StrategyIteration:
-		v, smax, smin, err = discountedSI(a, lambda, opt, &st)
+		v, smax, smin, err = discountedSI(a, lambda, opt, &st, nil, nil)
 	case Halving:
 		v, smax, smin, err = discountedHalving(a, lambda, opt, &st)
 	default:

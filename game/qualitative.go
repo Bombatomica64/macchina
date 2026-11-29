@@ -37,8 +37,17 @@ func opponent(p Owner) Owner {
 // attractor strategy there (an edge decreasing the attractor rank, recorded in strat at p's vertices outside
 // target). Edges leaving sub are ignored. Linear in the size of sub.
 func (w *view) attractor(sub, target []bool, p Owner, strat Strategy) []bool {
+	attr, _ := w.attractorRanks(sub, target, p, strat)
+	return attr
+}
+
+// attractorRanks is attractor that also returns each attracted vertex's rank: 0 on the target, otherwise one more
+// than the successor that attracted it. p's strategy edge and every edge of an attracted opponent vertex (inside
+// sub) lead to a strictly smaller rank (the queue is processed in nondecreasing rank order).
+func (w *view) attractorRanks(sub, target []bool, p Owner, strat Strategy) ([]bool, []int) {
 	n := len(sub)
 	attr := make([]bool, n)
+	rank := make([]int, n)
 	count := make([]int, n)
 	for v := 0; v < n; v++ {
 		if !sub[v] {
@@ -66,18 +75,18 @@ func (w *view) attractor(sub, target []bool, p Owner, strat Strategy) []bool {
 				continue
 			}
 			if w.owner[u] == p {
-				attr[u] = true
+				attr[u], rank[u] = true, rank[x]+1
 				if strat != nil {
 					strat[u] = e
 				}
 				queue = append(queue, u)
 			} else if count[u]--; count[u] == 0 {
-				attr[u] = true
+				attr[u], rank[u] = true, rank[x]+1
 				queue = append(queue, u)
 			}
 		}
 	}
-	return attr
+	return attr, rank
 }
 
 // stayIn sets strat at p's vertices of region to an edge staying in region (where one exists).
@@ -146,16 +155,37 @@ func solveQualitative(a *Arena, obj Objective, opt Options) (*Solution, error) {
 	n := b.NumVertices()
 	smax, smin := newStrategy(n), newStrategy(n)
 	var s *Solution
+	// The gain_bias certificate of the mean-payoff encoding, in closed form from the attractor ranks (linear time;
+	// the general LP route would cost two LPs over every vertex). With K the largest rank:
+	//   reachability: h_lower = K - rank on the winning region, 0 elsewhere (each step Max's strategy or any Min
+	//     move takes toward the target lowers the rank, paying for the reward 0); h_upper = 0.
+	//   safety: h_lower = 0; h_upper = rank of Min's attractor to the unsafe set on the losing region (each step
+	//     loses a reward 1 against the rank) and K on the winning region.
+	hl, hu := zeroVec(n), zeroVec(n)
 	switch obj.Kind {
 	case Reachability:
-		win := w.attractor(all(n), setOf(n, obj.Target), Max, smax)
+		win, rank := w.attractorRanks(all(n), setOf(n, obj.Target), Max, smax)
 		w.stayIn(not(win), Min, smin)
 		s = w.solution(win, smax, smin)
+		k := maxRank(win, rank)
+		for v := range hl {
+			if win[v] {
+				hl[v].SetInt64(int64(k - rank[v]))
+			}
+		}
 	case Safety:
-		lose := w.attractor(all(n), not(setOf(n, obj.Target)), Min, smin)
+		lose, rank := w.attractorRanks(all(n), not(setOf(n, obj.Target)), Min, smin)
 		win := not(lose)
 		w.stayIn(win, Max, smax)
 		s = w.solution(win, smax, smin)
+		k := maxRank(lose, rank)
+		for v := range hu {
+			if lose[v] {
+				hu[v].SetInt64(int64(rank[v]))
+			} else {
+				hu[v].SetInt64(int64(k))
+			}
+		}
 	default:
 		strat := newStrategy(n)
 		winMax, _ := w.zielonka(all(n), priorities(b, obj), strat)
@@ -170,13 +200,18 @@ func solveQualitative(a *Arena, obj Objective, opt Options) (*Solution, error) {
 		s.Certificate = Certificate{Kind: CertParityRegions}
 		return s, nil
 	}
-	enc := encodeReach(b, obj.Kind, obj.Target)
-	hl, hu, err := gainBias(enc, s.Values, translate(b, enc, smax, Max), translate(b, enc, smin, Min), opt, &s.Stats)
-	if err != nil {
-		return nil, err
-	}
 	s.Certificate = Certificate{Kind: CertGainBias, HLower: hl, HUpper: hu}
 	return s, nil
+}
+
+func maxRank(in []bool, rank []int) int {
+	k := 0
+	for v, x := range in {
+		if x {
+			k = max(k, rank[v])
+		}
+	}
+	return k
 }
 
 // priorities returns the priority function of a parity-type objective: the vertices' own for parity, 2 on the

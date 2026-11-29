@@ -3,7 +3,6 @@ package game
 import (
 	"fmt"
 	"math/big"
-	"slices"
 
 	"github.com/Bombatomica64/macchina/lp"
 )
@@ -35,18 +34,34 @@ type Graph struct {
 	Transitions []Transition
 }
 
-// Classification assigns events to players.
+// Classification assigns transitions to players: per event name (Owner, Prob), or per transition (Transition),
+// which also says which auxiliary vertex a transition joins.
 type Classification struct {
-	// Owner classifies an event (required).
+	// Owner classifies an event (required unless Transition is set).
 	Owner func(event string) Owner
 	// Prob gives the exact probability of a Random transition (required when Owner returns Random). The
-	// probabilities of the Random transitions out of a state must sum to exactly 1.
+	// probabilities of the Random transitions out of a state (of one group) must sum to exactly 1.
 	Prob func(t Transition) *big.Rat
+	// Transition classifies one transition, given its index in Graph.Transitions; when set it replaces Owner and
+	// Prob. Use it when events share names across classes (kvasir's step "answer:writer" may be a choice, a command
+	// with an assumed distribution or the environment's) or when a state holds several independent groups.
+	Transition func(i int, t Transition) Class
 	// Priority gives a state's parity priority (optional; auxiliary vertices get 0, the lowest).
 	Priority func(state int) int
 	// SelfLoopDeadlocks gives a state without transitions a Min self-loop of weight 0 (a terminal state that
 	// stays put); otherwise such a state is an error.
 	SelfLoopDeadlocks bool
+}
+
+// Class is the classification of one transition.
+type Class struct {
+	Owner Owner
+	// Group names the decision (Max) or the chance draw (Random) the transition belongs to: the transitions of a
+	// state with the same owner and group form one auxiliary vertex. Ignored for Min (the environment chooses
+	// among all its transitions anyway). The zero value puts all of a state's Max (Random) transitions together.
+	Group string
+	// Prob is the exact probability of a Random transition; those of one group must sum to exactly 1.
+	Prob *big.Rat
 }
 
 // Exported is an arena built from a Graph.
@@ -68,9 +83,15 @@ func (x *Exported) Vertices(states []int) []int {
 }
 
 // FromGraph builds the arena of g under the classification c.
+//
+// The transitions of a state fall into classes: one per (owner, group), all Min transitions forming one class.
+// A state with a single class becomes a vertex of that owner whose edges are the transitions. A state with several
+// becomes a Min vertex (the environment schedules): its Min transitions are edges, and each Max or Random class
+// is an auxiliary vertex of that owner, reached by an edge of weight 0 ("yield:<owner>[:<group>]") and holding the
+// class's transitions.
 func FromGraph(g Graph, c Classification) (*Exported, error) {
-	if c.Owner == nil {
-		return nil, lp.Unsupported("FromGraph: the classification needs an Owner function")
+	if c.Owner == nil && c.Transition == nil {
+		return nil, lp.Unsupported("FromGraph: the classification needs an Owner or a Transition function")
 	}
 	by := make([][]int, g.States)
 	for i, t := range g.Transitions {
@@ -78,6 +99,30 @@ func FromGraph(g Graph, c Classification) (*Exported, error) {
 			return nil, lp.Unsupported("transition %d (%s) %d->%d leaves the %d states", i, t.Event, t.From, t.To, g.States)
 		}
 		by[t.From] = append(by[t.From], i)
+	}
+	classOf := func(i int) (Class, error) {
+		t := g.Transitions[i]
+		var cl Class
+		if c.Transition != nil {
+			cl = c.Transition(i, t)
+		} else {
+			cl = Class{Owner: c.Owner(t.Event)}
+			if cl.Owner == Random {
+				if c.Prob == nil {
+					return cl, lp.Unsupported("event %q is random but the classification has no Prob", t.Event)
+				}
+				cl.Prob = c.Prob(t)
+			}
+		}
+		switch {
+		case cl.Owner > Random:
+			return cl, lp.Unsupported("transition %d (%q): owner %d", i, t.Event, cl.Owner)
+		case cl.Owner == Random && cl.Prob == nil:
+			return cl, lp.Unsupported("transition %d (%q) from state %d is random without a probability", i, t.Event, t.From)
+		case cl.Owner == Min:
+			cl.Group = ""
+		}
+		return cl, nil
 	}
 	a := New()
 	x := &Exported{Arena: a, StateVertex: make([]int, g.States)}
@@ -87,51 +132,51 @@ func FromGraph(g Graph, c Classification) (*Exported, error) {
 		}
 		return fmt.Sprint(s)
 	}
-	classes := make([][3][]int, g.States)
+	type key struct {
+		owner Owner
+		group string
+	}
+	type class struct {
+		key
+		trans []int
+	}
+	classes := make([][]class, g.States) // per state, in order of first appearance
+	probs := make([]*big.Rat, len(g.Transitions))
 	for s := 0; s < g.States; s++ {
+		pos := map[key]int{}
 		for _, i := range by[s] {
-			o := c.Owner(g.Transitions[i].Event)
-			if o > Random {
-				return nil, lp.Unsupported("event %q: owner %d", g.Transitions[i].Event, o)
+			cl, err := classOf(i)
+			if err != nil {
+				return nil, err
 			}
-			classes[s][o] = append(classes[s][o], i)
+			probs[i] = cl.Prob
+			k := key{cl.Owner, cl.Group}
+			if _, ok := pos[k]; !ok {
+				pos[k] = len(classes[s])
+				classes[s] = append(classes[s], class{key: k})
+			}
+			classes[s][pos[k]].trans = append(classes[s][pos[k]].trans, i)
 		}
-		present := 0
 		owner := Min
-		for o := Max; o <= Random; o++ {
-			if len(classes[s][o]) > 0 {
-				present++
-				owner = o
-			}
-		}
-		if present > 1 {
-			owner = Min
+		if len(classes[s]) == 1 {
+			owner = classes[s][0].owner
 		}
 		x.StateVertex[s] = a.AddVertex(owner, label(s))
 		if c.Priority != nil {
 			a.SetPriority(x.StateVertex[s], c.Priority(s))
 		}
 	}
-	addTransition := func(from int, i int, random bool) error {
+	addTransition := func(from int, i int) {
 		t := g.Transitions[i]
-		if random {
-			if c.Prob == nil {
-				return lp.Unsupported("event %q is random but the classification has no Prob", t.Event)
-			}
-			p := c.Prob(t)
-			if p == nil {
-				return lp.Unsupported("event %q from state %d has no probability", t.Event, t.From)
-			}
-			a.AddRandomEdge(from, x.StateVertex[t.To], t.Weight, p, t.Event)
+		if a.Owner(from) == Random {
+			a.AddRandomEdge(from, x.StateVertex[t.To], t.Weight, probs[i], t.Event)
 		} else {
 			a.AddEdge(from, x.StateVertex[t.To], t.Weight, t.Event)
 		}
 		x.EdgeTransition = append(x.EdgeTransition, i)
-		return nil
 	}
 	for s := 0; s < g.States; s++ {
 		v := x.StateVertex[s]
-		cl := classes[s]
 		if len(by[s]) == 0 {
 			if !c.SelfLoopDeadlocks {
 				return nil, lp.Unsupported("state %d (%s) has no transition (give terminal states their self-loop, "+
@@ -141,33 +186,28 @@ func FromGraph(g Graph, c Classification) (*Exported, error) {
 			x.EdgeTransition = append(x.EdgeTransition, -1)
 			continue
 		}
-		mixed := slices.ContainsFunc([]Owner{Max, Min, Random}, func(o Owner) bool {
-			return len(cl[o]) > 0 && len(cl[o]) < len(by[s])
-		})
-		if !mixed {
+		if len(classes[s]) == 1 {
 			for _, i := range by[s] {
-				if err := addTransition(v, i, a.Owner(v) == Random); err != nil {
-					return nil, err
-				}
+				addTransition(v, i)
 			}
 			continue
 		}
-		for _, i := range cl[Min] {
-			if err := addTransition(v, i, false); err != nil {
-				return nil, err
-			}
-		}
-		for _, o := range []Owner{Max, Random} {
-			if len(cl[o]) == 0 {
+		for _, cl := range classes[s] {
+			if cl.owner == Min {
+				for _, i := range cl.trans {
+					addTransition(v, i)
+				}
 				continue
 			}
-			aux := a.AddVertex(o, label(s)+"/"+o.String())
-			a.AddEdge(v, aux, nil, "yield:"+o.String())
+			name := cl.owner.String()
+			if cl.group != "" {
+				name += ":" + cl.group
+			}
+			aux := a.AddVertex(cl.owner, label(s)+"/"+name)
+			a.AddEdge(v, aux, nil, "yield:"+name)
 			x.EdgeTransition = append(x.EdgeTransition, -1)
-			for _, i := range cl[o] {
-				if err := addTransition(aux, i, o == Random); err != nil {
-					return nil, err
-				}
+			for _, i := range cl.trans {
+				addTransition(aux, i)
 			}
 		}
 	}

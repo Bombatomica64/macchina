@@ -8,6 +8,9 @@
 // programming" (Nov 24 2026), Section 6.3 (MethodHalving): policy guarantees by MDP linear programs (Section 6.2)
 // and exact clipped fixed points from Corollary 10's cell LPs. docs/games.md says what each solver guarantees.
 //
+// Almost-sure Büchi on stochastic arenas (Chance AlmostSure) uses the classical attractor algorithm. Policy
+// evaluation is sparse exact elimination, and arenas without cycles but self-loops are solved by backward induction.
+//
 // Everything is exact (math/big). A solver's result is polynomial in the explicit arena; for a Macchina model the
 // explicit arena is the explored state graph, which is exponential in the Go model.
 package game
@@ -40,6 +43,46 @@ type Objective struct {
 	Lambda *big.Rat // discount factor in (0,1), for discounted
 }
 
+// qualitative reports whether Options.Chance applies to the kind (reachability, safety, Büchi, co-Büchi, parity).
+func (k Kind) qualitative() bool {
+	switch k {
+	case Reachability, Safety, Buchi, CoBuchi, Parity:
+		return true
+	}
+	return false
+}
+
+// validate checks that obj is a question about a: a known kind, target vertices of a, and for discounted a
+// discount factor in (0,1). Errors are lp.ErrUnsupported (the question is outside the model).
+func (obj Objective) validate(a *Arena) error {
+	switch obj.Kind {
+	case Reachability, Safety, Buchi, CoBuchi, Parity, MeanPayoff, Discounted, StochasticReach:
+	default:
+		return lp.Unsupported("unknown objective %q", obj.Kind)
+	}
+	for _, t := range obj.Target {
+		if t < 0 || t >= a.NumVertices() {
+			return lp.Unsupported("target vertex %d does not exist", t)
+		}
+	}
+	if obj.Kind == Discounted && (obj.Lambda == nil || obj.Lambda.Sign() <= 0 || obj.Lambda.Cmp(big.NewRat(1, 1)) >= 0) {
+		return lp.Unsupported("discount factor must be a rational in (0,1), got %v", obj.Lambda)
+	}
+	return nil
+}
+
+// String renders the objective for messages.
+func (obj Objective) String() string {
+	s := string(obj.Kind)
+	if obj.Lambda != nil {
+		s += " lambda=" + obj.Lambda.RatString()
+	}
+	if obj.Target != nil {
+		s += fmt.Sprintf(" target=%v", obj.Target)
+	}
+	return s
+}
+
 // Method selects the algorithm where there is a choice.
 type Method int
 
@@ -70,7 +113,25 @@ const (
 	Adversarial
 	// Cooperative resolves Random vertices by Max.
 	Cooperative
+	// AlmostSure keeps the probabilities and asks whether Max wins with probability 1: values are 1 where Max wins
+	// almost surely and 0 where Min makes Max lose with positive probability. Supported for Büchi (the classical
+	// attractor algorithm, certificate CertAlmostSureBuchi); the other objectives are unsupported under it.
+	AlmostSure
 )
+
+func (c Chance) String() string {
+	switch c {
+	case Probabilistic:
+		return "probabilistic"
+	case Adversarial:
+		return "adversarial"
+	case Cooperative:
+		return "cooperative"
+	case AlmostSure:
+		return "almost-sure"
+	}
+	return fmt.Sprintf("chance(%d)", int(c))
+}
 
 func (c Chance) owner() Owner {
 	if c == Cooperative {
@@ -109,12 +170,17 @@ const (
 	// from a won vertex has even maximal priority, with MinStrategy fixed every cycle reachable from a lost
 	// vertex has odd maximal priority.
 	CertParityRegions = "parity_regions"
+	// CertAlmostSureBuchi: Büchi under Chance AlmostSure. Level is 0 at won vertices; at lost ones the round k >= 1
+	// of the attractor algorithm that removed it, and Rank its distance to the round's trap (rank 0: the trap,
+	// which holds no target vertex). See checkAlmostSureBuchi.
+	CertAlmostSureBuchi = "almost_sure_buchi"
 )
 
 // Certificate is the evidence Check verifies.
 type Certificate struct {
 	Kind           string
 	HLower, HUpper []*big.Rat
+	Level, Rank    []int // CertAlmostSureBuchi only
 }
 
 // Solution is the outcome: the value of every vertex for Max, positional strategies of both players that are
@@ -135,12 +201,14 @@ func (s *Solution) Wins(v int) bool { return s.Values[v].Cmp(big.NewRat(1, 1)) =
 
 // Stats instruments a solve.
 type Stats struct {
-	Iterations    int      `json:"iterations"`
-	Evaluations   int      `json:"evaluations"`
-	LPs           int      `json:"lps"`
-	LinearSystems int      `json:"linear_systems"`
-	Discounts     int      `json:"discounts"` // discount factors tried by the mean-payoff reduction
-	LP            lp.Stats `json:"lp"`
+	Iterations    int `json:"iterations"`
+	Evaluations   int `json:"evaluations"`
+	LPs           int `json:"lps"`
+	LinearSystems int `json:"linear_systems"`
+	Discounts     int `json:"discounts"` // discount factors tried by the mean-payoff reduction
+	// Acyclic is set when backward induction solved the game (no cycle but self-loops; Method StrategyIteration).
+	Acyclic bool     `json:"acyclic"`
+	LP      lp.Stats `json:"lp"`
 }
 
 // Solve solves the game a for objective obj, and checks its own certificate before returning.
@@ -148,14 +216,25 @@ func Solve(a *Arena, obj Objective, opt Options) (*Solution, error) {
 	if err := a.Validate(); err != nil {
 		return nil, err
 	}
-	for _, t := range obj.Target {
-		if t < 0 || t >= a.NumVertices() {
-			return nil, lp.Unsupported("target vertex %d does not exist", t)
-		}
+	if err := obj.validate(a); err != nil {
+		return nil, err
 	}
 	var s *Solution
 	var err error
-	resolved := a.Deterministic() || opt.Chance != Probabilistic
+	resolved := a.Deterministic() || opt.Chance == Adversarial || opt.Chance == Cooperative
+	if opt.Chance == AlmostSure && obj.Kind.qualitative() && obj.Kind != Buchi {
+		return nil, lp.Unsupported("%s under Chance AlmostSure is not implemented (Büchi is)", obj.Kind)
+	}
+	switch {
+	case obj.Kind == Buchi && opt.Chance == AlmostSure:
+		s = solveAlmostSureBuchi(a, obj.Target)
+	case obj.Kind == Buchi || obj.Kind == CoBuchi || obj.Kind == Parity:
+		if !resolved {
+			return nil, lp.Unsupported("%s on an arena with random vertices: quantitative stochastic parity (the "+
+				"paper's priority mean payoff) is not implemented; use Chance: AlmostSure (Büchi) or Adversarial", obj.Kind)
+		}
+		s, err = solveQualitative(a, obj, opt)
+	}
 	switch obj.Kind {
 	case Reachability, Safety:
 		if resolved {
@@ -165,30 +244,20 @@ func Solve(a *Arena, obj Objective, opt Options) (*Solution, error) {
 		}
 	case StochasticReach:
 		s, err = solveReachType(a, obj, opt)
-	case Buchi, CoBuchi, Parity:
-		if !resolved {
-			return nil, lp.Unsupported("%s on an arena with random vertices: quantitative stochastic parity (the "+
-				"paper's priority mean payoff) is not implemented; use Chance: Adversarial for sure winning", obj.Kind)
-		}
-		s, err = solveQualitative(a, obj, opt)
+	case Buchi, CoBuchi, Parity: // above
 	case Discounted:
-		if obj.Lambda == nil || obj.Lambda.Sign() <= 0 || obj.Lambda.Cmp(big.NewRat(1, 1)) >= 0 {
-			return nil, lp.Unsupported("discount factor must be a rational in (0,1), got %v", obj.Lambda)
-		}
 		s, err = solveDiscounted(a, obj.Lambda, opt)
 	case MeanPayoff:
 		s, err = solveMeanPayoff(a, opt)
-	default:
-		return nil, lp.Unsupported("unknown objective %q", obj.Kind)
 	}
 	if err != nil {
 		return nil, err
 	}
 	s.Objective = obj
-	if obj.Kind != StochasticReach && obj.Kind != Discounted && obj.Kind != MeanPayoff {
+	if obj.Kind.qualitative() {
 		s.Chance = opt.Chance
 	}
-	if err := Check(a, s); err != nil {
+	if err := Check(a, obj, opt.Chance, s); err != nil {
 		return nil, fmt.Errorf("game: internal error, the solver's own certificate fails: %w", err)
 	}
 	return s, nil

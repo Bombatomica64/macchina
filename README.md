@@ -226,6 +226,27 @@ system stage by stage along its events (`kvasir/example_test.go` shows all four 
 
 How to apply it to a codebase, in order, with what "done" means and when to stop: [GUIDE.md](GUIDE.md).
 
+## symbolic: proofs for every parameter value
+
+Exploration proves a model for the values it was given (a budget of 8, three attempts). When the part of the state
+that grows is integers moved by affine steps (counters, budgets, retry counts, rooms and caps, queue lengths), the
+`symbolic` package proves it for **every** value at once. The model is written in a small typed DSL and is the
+reducer (`Model.Machine()`, `Model.Spec(params)` for macchina); `symbolic.Check`, `Terminates`, `Within` and
+`AssumeGuarantee` return Proven (with a certificate a separate checker validates), Disproven (a counterexample on
+concrete parameters, replayed through the reducer) or Unknown. Opaque reducers keep exhaustive checking, unchanged.
+What it proves, how, and what it doesn't: [docs/symbolic.md](docs/symbolic.md).
+
+## game and lp: strategies and exact LP on explicit state graphs
+
+`game` solves explicit games (Max: declared controllable decisions; Min: the environment; Random: known exact
+distributions) for reachability, safety, Büchi, co-Büchi, parity, discounted, mean-payoff and stochastic
+reachability objectives (and almost-sure Büchi on stochastic arenas), exactly, with positional strategies for both
+players and certificates a separate checker verifies; `FromGraph` builds an arena from an explored state graph with
+a per-event or per-transition owner classification. `lp` solves linear programs exactly with checkable
+certificates. Both follow the reductions of OpenAI's "Strongly polynomial linear programming" where they are
+practical and say where they use classical reference algorithms instead: [docs/games.md](docs/games.md). Neither
+is used by the explorers, and `scripts/vendor-into.sh` does not copy them.
+
 ## Distribution
 
 Consumers such as `example.local` build in Docker and CI with public modules
