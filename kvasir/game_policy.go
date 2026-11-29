@@ -108,7 +108,13 @@ func Settle[W any](g Game[W], q SettleQuestion) (*SettleAnswer[W], error) {
 	if err != nil {
 		return nil, err
 	}
-	ans := &SettleAnswer[W]{Arena: a, Build: time.Since(t0), Vertices: len(a.V)}
+	return settleOn(a, q, g.Sys.Name, time.Since(t0))
+}
+
+// settleOn is Settle on an arena built already (build: the time it took): a System's (Settle), or a stage's with its
+// stop copy (SettleStage).
+func settleOn[W any](a *GameArena[W], q SettleQuestion, name string, build time.Duration) (*SettleAnswer[W], error) {
+	ans := &SettleAnswer[W]{Arena: a, Build: build, Vertices: len(a.V)}
 	for _, out := range a.Out {
 		ans.Edges += len(out)
 	}
@@ -120,7 +126,7 @@ func Settle[W any](g Game[W], q SettleQuestion) (*SettleAnswer[W], error) {
 	ans.Sol, ans.Solve = sol, time.Since(t1)
 	t2 := time.Now()
 	if err := CheckSettlement(&a.Arena, sol); err != nil {
-		return nil, fmt.Errorf("kvasir: %s: the solver's certificate fails its check: %w", g.Sys.Name, err)
+		return nil, fmt.Errorf("kvasir: %s: the solver's certificate fails its check: %w", name, err)
 	}
 	ans.Check = time.Since(t2)
 	ans.Wins = sol.Wins(&a.Arena)
@@ -130,7 +136,7 @@ func Settle[W any](g Game[W], q SettleQuestion) (*SettleAnswer[W], error) {
 	if ans.Wins {
 		if p, ok := a.uniform(sol); ok {
 			if err := a.CheckPolicy(p, q); err != nil {
-				return nil, fmt.Errorf("kvasir: %s: the strategy's policy fails its check: %w", g.Sys.Name, err)
+				return nil, fmt.Errorf("kvasir: %s: the strategy's policy fails its check: %w", name, err)
 			}
 			ans.Policy, ans.PolicySource = p, "strategy"
 			return ans, nil
