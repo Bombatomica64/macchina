@@ -167,7 +167,7 @@ type QuantAnswer struct {
 func SuccessProbability[W any](a *GameArena[W], success func(W) bool, opt QuantOptions) (*QuantAnswer, error) {
 	target := make([]bool, len(a.V))
 	for v, x := range a.V {
-		target[v] = x.Kind == StateVertex && x.Settled && len(a.Events[x.State]) == 0 && success(a.States[x.State].World)
+		target[v] = x.Kind == StateVertex && x.Settled && len(a.Events[x.State]) == 0 && success(a.world(x.State))
 	}
 	owner := func(v int) Owner { return a.V[v].Owner }
 	q := a.Arena.quant(nil, owner)
@@ -246,7 +246,7 @@ func RetryOverhead[W any](a *GameArena[W], cost func(from SysState[W], e SysEven
 	second := func(v, k int) (int, *big.Rat) {
 		e := a.Out[v][k]
 		st := a.V[v].State
-		c := cost(a.States[st], a.Events[st][e.Event], a.States[a.V[e.To].State])
+		c := cost(a.State(st), a.Events[st][e.Event], a.State(a.V[e.To].State))
 		to := e.To
 		if ended(to) {
 			to = hub

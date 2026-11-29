@@ -111,7 +111,7 @@ func amongArena() *GameArena[hw] {
 	a := &GameArena[hw]{}
 	a.V = make([]GameVertex, n)
 	a.Out = make([][]GameEdge, n)
-	a.States = make([]SysState[hw], n)
+	a.states = make([]packedState[hw], n)
 	a.Events = make([][]SysEvent, n)
 	a.Pending = make([]uint64, n)
 	p := func(x, y int64) *big.Rat { return big.NewRat(x, y) }
@@ -135,7 +135,7 @@ func amongArena() *GameArena[hw] {
 		a.Out[s] = []GameEdge{{To: s, Event: -1}}
 		a.Events[s] = nil
 	}
-	a.States[T].World.Done = true
+	a.states[T].s.World.Done = true
 	a.Init = []int{r0}
 	return a
 }
@@ -195,7 +195,7 @@ func loopArena() *GameArena[hw] {
 	a := &GameArena[hw]{}
 	a.V = make([]GameVertex, n)
 	a.Out = make([][]GameEdge, n)
-	a.States = make([]SysState[hw], n)
+	a.states = make([]packedState[hw], n)
 	a.Events = make([][]SysEvent, n)
 	a.Pending = make([]uint64, n)
 	a.V[v0] = GameVertex{Kind: ChoiceVertex, Owner: Max, State: v0, Alts: []string{"stay", "go"}, Key: PolicyKey{Consumer: "w", Point: "K", Obs: "null"}}

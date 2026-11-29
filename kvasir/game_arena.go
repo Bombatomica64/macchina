@@ -18,8 +18,9 @@ import (
 // probability. Everything else is the environment's, and nothing is ever moved from the environment to the
 // controller: a choice's outcomes must be exactly its alternatives, and a failure is never one.
 //
-// The arena is explicit: every state of the System is a vertex, kept whole (exact keys, no fingerprints), so it is
-// for worlds of a game's size (a few hundred thousand states), not CheckWhole's.
+// The arena is explicit: every state of the System is a vertex, kept with its queues packed (each run of the same
+// event once, packed.go) and told apart exactly by its bytes (a hash of them, every hit compared byte for byte, no
+// fingerprints), so it is for worlds of a game's size (a few hundred thousand states), not CheckWhole's.
 
 // Owner is who picks the edge out of a vertex: the controller (Max), the environment (Min) or chance (Random), as
 // the shared conventions name them.
@@ -52,7 +53,7 @@ const (
 type GameVertex struct {
 	Kind  VertexKind
 	Owner Owner
-	// State is the System's state (an index into GameArena.States) the vertex is, or is in.
+	// State is the System's state (GameArena.State's index) the vertex is, or is in.
 	State int
 	// Settled: a StateVertex with nothing queued nor running.
 	Settled bool
@@ -109,8 +110,10 @@ type Game[W any] struct {
 // GameArena is an Arena with the System's states and steps it was built from.
 type GameArena[W any] struct {
 	Arena
-	sys    *System[W]
-	States []SysState[W]
+	sys *System[W]
+	// states are the System's states, packed (State unpacks one): a state whose queues pile up the same event (the
+	// bus drops no duplicate) takes its distinct events, not its queue
+	states []packedState[W]
 	Events [][]SysEvent
 	// parent and via: how each state was first reached (parent -1 for an initial state, via its index in Initial)
 	parent []int
@@ -143,26 +146,19 @@ func BuildArena[W any](g Game[W], live bool) (*GameArena[W], error) {
 	}
 	maxStates := cmp.Or(g.MaxStates, 200_000)
 	a := &GameArena[W]{sys: &sys, Live: live, Assumptions: assumptions}
-	index := map[string]int{}
-	var buf []byte
-	box := new(SysState[W])
-	key := func(s SysState[W]) string {
-		*box = s
-		buf = appendOf(buf[:0], box)
-		*box = SysState[W]{}
-		return string(buf)
-	}
+	seen := newStateIndex[W]()
+	var qb queueBytes
 	add := func(s SysState[W], parent, via int) (int, error) {
-		k := key(s)
-		if i, ok := index[k]; ok {
+		i, ok := seen.lookup(s, a.states)
+		if ok {
 			return i, nil
 		}
-		if len(a.States) >= maxStates {
+		if len(a.states) >= maxStates {
 			return 0, fmt.Errorf("kvasir: %s: the arena passed MaxStates (%d): too large for an explicit game", sys.Name, maxStates)
 		}
-		i := len(a.States)
-		index[k] = i
-		a.States = append(a.States, s)
+		i = len(a.states)
+		seen.insert(i)
+		a.states = append(a.states, pack(s, &qb))
 		a.parent, a.via = append(a.parent, parent), append(a.via, via)
 		return i, nil
 	}
@@ -178,8 +174,8 @@ func BuildArena[W any](g Game[W], live bool) (*GameArena[W], error) {
 		}
 	}
 	succ := [][]int{}
-	for i := 0; i < len(a.States); i++ {
-		s := a.States[i]
+	for i := 0; i < len(a.states); i++ {
+		s := a.State(i)
 		evs, env, err := safeEvents(&sys, s)
 		if err != nil {
 			return nil, fmt.Errorf("kvasir: %s: a state the model can't step from: %v", sys.Name, err)
@@ -199,7 +195,7 @@ func BuildArena[W any](g Game[W], live bool) (*GameArena[W], error) {
 		succ = append(succ, row)
 		a.Transitions += len(evs)
 	}
-	a.Arena.States = len(a.States)
+	a.Arena.States = len(a.states)
 	if err := a.vertices(probs, succ); err != nil {
 		return nil, err
 	}
@@ -316,8 +312,9 @@ func (a *GameArena[W]) vertices(probs map[string]map[string]*big.Rat, succ [][]i
 		}
 		return 0
 	}
-	a.vertex = make([]int, len(a.States))
-	for i, s := range a.States {
+	a.vertex = make([]int, len(a.states))
+	for i := range a.states {
+		s := a.State(i)
 		a.vertex[i] = len(a.V)
 		v := GameVertex{Kind: StateVertex, Owner: Min, State: i, Settled: s.Settled()}
 		for _, inv := range sys.Invariants {
@@ -336,7 +333,8 @@ func (a *GameArena[W]) vertices(probs map[string]map[string]*big.Rat, succ [][]i
 		a.Out = append(a.Out, nil)
 		a.Pending = append(a.Pending, pending(s))
 	}
-	for i, s := range a.States {
+	for i := range a.states {
+		s := a.State(i)
 		sv := a.vertex[i]
 		evs := a.Events[i]
 		if len(evs) == 0 {
@@ -390,10 +388,10 @@ func (a *GameArena[W]) vertices(probs map[string]map[string]*big.Rat, succ [][]i
 				if answered.Data != nil {
 					return fmt.Errorf("kvasir: %s: %s's choice point %q answers alternative %q with data %v: a host answers a choice with the alternative alone (Policy.Answer, ChoiceOutcomes)", sys.Name, e.Member, point, fact, answered.Data)
 				}
-				if a.Live && a.States[succ[i][k]].Faults != s.Faults {
+				if a.Live && a.states[succ[i][k]].s.Faults != s.Faults {
 					return fmt.Errorf("kvasir: %s: a choice counted as a fault", sys.Name)
 				}
-				if before, after := worldKey(s.World), worldKey(a.States[succ[i][k]].World); before != after {
+				if before, after := worldKey(s.World), worldKey(a.states[succ[i][k]].s.World); before != after {
 					return fmt.Errorf("kvasir: %s: %s's choice point %q changes the world on %q: a choice only answers (ChoiceOutcomes)", sys.Name, e.Member, point, fact)
 				}
 			} else {
@@ -447,6 +445,12 @@ func worldKey[W any](w W) string {
 	*box = w
 	return string(appendOf(nil, box))
 }
+
+// State is the System's state i.
+func (a *GameArena[W]) State(i int) SysState[W] { return a.states[i].unpack() }
+
+// world is state i's world (State(i).World, without unpacking its queues).
+func (a *GameArena[W]) world(i int) W { return a.states[i].s.World }
 
 // Path is the System's steps that first reached state i, from its initial world.
 func (a *GameArena[W]) Path(i int) (root int, steps []int) {
