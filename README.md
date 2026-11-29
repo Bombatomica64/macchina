@@ -45,7 +45,12 @@ as constants. An event's name is its `Name()` method, its value for string types
 or its type name.
 
 States, events and outputs should be JSON-encodable. The explorer identifies
-states by their JSON encoding unless you set `Spec.Key`.
+states by their JSON encoding unless you set `Spec.Key`. It keeps each state's
+key, its pending commands and its edges' events, but a state itself only until
+it has expanded it: a counterexample's states and outputs are rebuilt by
+stepping again from the initial state along the path (which is why `Step` must
+be deterministic; a replay that reaches another key panics). The memory per
+state is about the key's size.
 
 ## Exploring
 

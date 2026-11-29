@@ -143,6 +143,9 @@ In the order it mattered in the reference system:
   count one state twice: a nil and an empty slice or map are one state in a field with `omitempty` (JSON writes
   neither, a reducer's `len` reads 0 in both, and a slice cloned or re-sliced to empty is ordinary Go), two elsewhere
   (`null` and `[]`). The second checker and `System.Check`, keyed by the JSON, count the same states (macchina#26).
+  `System.Check` keeps its keys with each queue's runs of equal events written once with their count (the same
+  identity as the JSON, `kvasir/checkkey.go`), and macchina's explorer keeps keys, not states: a system whose queues
+  pile up duplicates went from about 70 KB to about 1 KB a state.
 - **All cores** (`Whole.Workers`), and memory per state: about 50–80 bytes with `CheckWhole`.
 - **Stages** before more memory: four times the memory gave four times the states and no end; stages turned 41
   million states into 1.9 million, and finished a world that 48 GiB couldn't.

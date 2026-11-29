@@ -198,27 +198,47 @@ func (r *Report[S, E, O]) Unexpected(allowed []ViolationKey) []Violation[S, E, O
 	return out
 }
 
-type edge[E, O any] struct {
-	to  int
-	ev  E
-	out []O
+// edge is a step found from a state: the node it leads to and its event. Its
+// outputs are not kept: a trace steps again to show them. tree marks the step
+// that first reached its target (the target's parent and via).
+type edge[E any] struct {
+	to   int
+	ev   E
+	tree bool
 }
 
-type node[S, E, O any] struct {
-	s                  S
+// node is what the explorer keeps of a state. The state itself is kept only
+// until it is expanded: the key identifies it from then on, and a trace
+// rebuilds it by stepping again from its initial state along the events that
+// first reached it (rebuild). A state's size is the model's (a queue that
+// grows with the depth makes it grow too), so keeping every state seen, with
+// its outputs and a copy of the step that reached it, cost several times what
+// the key costs.
+type node[S, E any] struct {
+	key    string // Spec.Key, "\x00", pendingKey: the identity, shared with the index
+	keyLen int    // the length of the Spec.Key part
+	s      S      // the state, while held
+	held   bool
+	// pend is shared by every node with the same counts (explorer.pends):
+	// never changed in place
 	pend               map[string]int
-	parent, depth      int
-	via                edge[E, O]
-	edges              []edge[E, O]
+	parent             int // -1 for an initial state
+	root               int // the index in Spec.Initial of the state this one was first reached from
+	depth              int
+	via                E // the event from parent
+	edges              []edge[E]
 	expanded, terminal bool
 	goal               bool // terminal or quiescent
 }
 
+func (n *node[S, E]) stateKey() string { return n.key[:n.keyLen] }
+
 type explorer[S, E, O any] struct {
 	spec     Spec[S, E, O]
 	opt      Options
-	nodes    []*node[S, E, O]
+	nodes    []*node[S, E]
 	index    map[string]int
+	pends    map[string]map[string]int
 	answerOf map[string][]string
 	rep      *Report[S, E, O]
 	diag     *DiagramBuilder
@@ -244,7 +264,7 @@ func Explore[S, E, O any](spec Spec[S, E, O], opt Options) *Report[S, E, O] {
 	if spec.EventName == nil {
 		spec.EventName = EventName[E]
 	}
-	x := &explorer[S, E, O]{spec: spec, opt: opt, index: map[string]int{}, answerOf: map[string][]string{}, rep: &Report[S, E, O]{}, seen: map[ViolationKey]bool{}}
+	x := &explorer[S, E, O]{spec: spec, opt: opt, index: map[string]int{}, pends: map[string]map[string]int{}, answerOf: map[string][]string{}, rep: &Report[S, E, O]{}, seen: map[ViolationKey]bool{}}
 	for c, evs := range spec.Answers {
 		for _, e := range evs {
 			x.answerOf[e] = append(x.answerOf[e], c)
@@ -273,11 +293,12 @@ func Explore[S, E, O any](spec Spec[S, E, O], opt Options) *Report[S, E, O] {
 	return x.rep
 }
 
-// violate records a violation of check in state s, unless it is already
-// known: by check alone, or by (check, state) with AllViolations. Callers
-// find violations in order of trace length, so the first kept is shortest.
-func (x *explorer[S, E, O]) violate(check, msg string, s S, mk func() Trace[S, E, O]) {
-	key := ViolationKey{check, x.spec.Key(s)}
+// violate records a violation of check in the state whose Spec.Key stateKey
+// gives, unless it is already known: by check alone, or by (check, state) with
+// AllViolations. Callers find violations in order of trace length, so the
+// first kept is shortest.
+func (x *explorer[S, E, O]) violate(check, msg string, stateKey func() string, mk func() Trace[S, E, O]) {
+	key := ViolationKey{check, stateKey()}
 	if x.opt.AllViolations {
 		if x.seen[key] {
 			return
@@ -347,18 +368,18 @@ func (x *explorer[S, E, O]) observe(s S, e E, s2 S) {
 	}
 }
 
-func (x *explorer[S, E, O]) checkState(s S, mk func() Trace[S, E, O]) {
+func (x *explorer[S, E, O]) checkState(s S, key func() string, mk func() Trace[S, E, O]) {
 	for _, inv := range x.spec.Invariants {
 		if err := inv.Check(s); err != nil {
-			x.violate("invariant:"+inv.Name, err.Error(), s, mk)
+			x.violate("invariant:"+inv.Name, err.Error(), key, mk)
 		}
 	}
 }
 
 // checkEnabled checks a state about to be expanded with its enabled events.
-func (x *explorer[S, E, O]) checkEnabled(s S, pend map[string]int, evs []E, mk func() Trace[S, E, O]) {
+func (x *explorer[S, E, O]) checkEnabled(s S, key func() string, pend map[string]int, evs []E, mk func() Trace[S, E, O]) {
 	if len(evs) == 0 && !x.goal(s) {
-		x.violate(CheckDeadlock, "no event is enabled in a state that is neither terminal nor quiescent", s, mk)
+		x.violate(CheckDeadlock, "no event is enabled in a state that is neither terminal nor quiescent", key, mk)
 	}
 	if x.opt.AllowUnanswered || x.terminal(s) {
 		return
@@ -374,32 +395,47 @@ func (x *explorer[S, E, O]) checkEnabled(s S, pend map[string]int, evs []E, mk f
 		}
 	}
 	if len(msgs) > 0 {
-		x.violate(CheckUnanswered, strings.Join(msgs, "; "), s, mk)
+		x.violate(CheckUnanswered, strings.Join(msgs, "; "), key, mk)
 	}
 }
 
-func (x *explorer[S, E, O]) checkAbsorbing(s S, e E, s2 S, out []O, mk func() Trace[S, E, O]) {
-	if len(out) > 0 || x.spec.Key(s) != x.spec.Key(s2) {
-		x.violate(CheckTerminal, fmt.Sprintf("terminal state does not self-loop on event %q", x.spec.EventName(e)), s, mk)
+// checkAbsorbing checks a step from a terminal state, the one whose Spec.Key is
+// key.
+func (x *explorer[S, E, O]) checkAbsorbing(key string, e E, s2 S, out []O, mk func() Trace[S, E, O]) {
+	if len(out) > 0 || key != x.spec.Key(s2) {
+		x.violate(CheckTerminal, fmt.Sprintf("terminal state does not self-loop on event %q", x.spec.EventName(e)),
+			func() string { return key }, mk)
 	}
 }
 
-func (x *explorer[S, E, O]) add(s S, pend map[string]int, parent int, via edge[E, O], depth int) int {
-	key := x.spec.Key(s) + "\x00" + pendingKey(pend)
+// add records s, reached from parent by via (parent -1: the initial state
+// Spec.Initial[root]), unless a state with its key and pending commands is
+// known; it returns its node and whether it is new.
+func (x *explorer[S, E, O]) add(s S, pend map[string]int, parent int, via E, depth, root int) (int, bool) {
+	k, pk := x.spec.Key(s), pendingKey(pend)
+	key := k + "\x00" + pk
 	if i, ok := x.index[key]; ok {
-		return i
+		return i, false
+	}
+	if p, ok := x.pends[pk]; ok {
+		pend = p
+	} else {
+		x.pends[pk] = pend
 	}
 	i := len(x.nodes)
-	x.nodes = append(x.nodes, &node[S, E, O]{s: s, pend: pend, parent: parent, via: via, depth: depth, terminal: x.terminal(s), goal: x.goal(s)})
+	n := &node[S, E]{key: key, keyLen: len(k), s: s, held: true, pend: pend, parent: parent, root: root, depth: depth,
+		via: via, terminal: x.terminal(s), goal: x.goal(s)}
+	x.nodes = append(x.nodes, n)
 	x.index[key] = i
 	x.rep.Depth = max(x.rep.Depth, depth)
-	x.checkState(s, func() Trace[S, E, O] { return x.trace(x.chain(i), -1) })
-	return i
+	x.checkState(s, n.stateKey, func() Trace[S, E, O] { return x.trace(x.chain(i), -1) })
+	return i, true
 }
 
 func (x *explorer[S, E, O]) search() {
-	for _, s := range x.spec.Initial {
-		x.add(s, map[string]int{}, -1, edge[E, O]{}, 0)
+	var none E
+	for r, s := range x.spec.Initial {
+		x.add(s, map[string]int{}, -1, none, 0, r)
 	}
 	x.rep.Complete = true
 	for i := 0; i < len(x.nodes); i++ {
@@ -409,51 +445,107 @@ func (x *explorer[S, E, O]) search() {
 			continue
 		}
 		n.expanded = true
-		evs := x.spec.Events(n.s)
+		s := n.s
+		evs := x.spec.Events(s)
 		here := func() Trace[S, E, O] { return x.trace(x.chain(i), -1) }
-		x.checkEnabled(n.s, n.pend, evs, here)
+		x.checkEnabled(s, n.stateKey, n.pend, evs, here)
+		n.edges = make([]edge[E], 0, len(evs))
 		for _, e := range evs {
-			s2, out := x.spec.Machine.Step(n.s, e)
-			ed := edge[E, O]{ev: e, out: out}
-			ed.to = x.add(s2, x.nextPending(n.pend, e, out), i, ed, n.depth+1)
+			s2, out := x.spec.Machine.Step(s, e)
+			to, isNew := x.add(s2, x.nextPending(n.pend, e, out), i, e, n.depth+1, n.root)
+			ed := edge[E]{to: to, ev: e, tree: isNew}
 			n.edges = append(n.edges, ed)
 			x.rep.Edges++
-			x.observe(n.s, e, s2)
+			x.observe(s, e, s2)
 			if n.terminal {
-				x.checkAbsorbing(n.s, e, s2, out, func() Trace[S, E, O] { return x.trace(append(x.chain(i), step[E, O]{i, ed}), -1) })
+				x.checkAbsorbing(n.stateKey(), e, s2, out, func() Trace[S, E, O] { return x.trace(append(x.chain(i), step[E]{i, ed}), -1) })
 			}
 		}
+		n.drop()
+	}
+	for _, n := range x.nodes { // the states left unexpanded
+		n.drop()
 	}
 	x.rep.States = len(x.nodes)
 }
 
-type step[E, O any] struct {
+// drop lets the state go: rebuild steps to it again if a trace needs it.
+func (n *node[S, E]) drop() {
+	var none S
+	n.s, n.held = none, false
+}
+
+type step[E any] struct {
 	from int
-	edge[E, O]
+	edge[E]
 }
 
 // chain returns the breadth-first (shortest) path from an initial state to i.
-func (x *explorer[S, E, O]) chain(i int) []step[E, O] {
-	var path []step[E, O]
+func (x *explorer[S, E, O]) chain(i int) []step[E] {
+	var path []step[E]
 	for ; x.nodes[i].parent >= 0; i = x.nodes[i].parent {
 		n := x.nodes[i]
-		path = append(path, step[E, O]{n.parent, edge[E, O]{i, n.via.ev, n.via.out}})
+		path = append(path, step[E]{n.parent, edge[E]{to: i, ev: n.via, tree: true}})
 	}
 	slices.Reverse(path)
 	if len(path) == 0 {
-		return []step[E, O]{{from: i, edge: edge[E, O]{to: -1}}}
+		return []step[E]{{from: i, edge: edge[E]{to: -1}}}
 	}
 	return path
 }
 
+// rebuild returns node i's state: the state it was first reached as, stepped
+// to again from its initial state along the events that first reached it
+// (Step is deterministic), and checked against the node's key.
+func (x *explorer[S, E, O]) rebuild(i int) S {
+	if n := x.nodes[i]; n.held {
+		return n.s
+	}
+	var line []int // i and its ancestors, i first
+	for j := i; j >= 0; j = x.nodes[j].parent {
+		line = append(line, j)
+	}
+	s, pend := x.spec.Initial[x.nodes[line[len(line)-1]].root], map[string]int{}
+	for k := len(line) - 2; k >= 0; k-- {
+		ev := x.nodes[line[k]].via
+		var out []O
+		s, out = x.spec.Machine.Step(s, ev)
+		pend = x.nextPending(pend, ev, out)
+	}
+	x.same(i, s, pend)
+	return s
+}
+
+// same panics unless s, with the pending commands pend, is node i's state: a
+// state stepped to again must be the one the exploration found.
+func (x *explorer[S, E, O]) same(i int, s S, pend map[string]int) {
+	if x.spec.Key(s)+"\x00"+pendingKey(pend) != x.nodes[i].key {
+		panic(fmt.Sprintf("macchina: stepping again to a state of the exploration gave another state (Step must be deterministic): %s", x.nodes[i].stateKey()))
+	}
+}
+
 // trace renders a path. A path may start with a sentinel step (to == -1)
-// that only names the initial node.
-func (x *explorer[S, E, O]) trace(path []step[E, O], loopFrom int) Trace[S, E, O] {
-	t := Trace[S, E, O]{Initial: x.nodes[path[0].from].s, Steps: []TraceStep[S, E, O]{}, LoopFrom: loopFrom}
+// that only names the initial node. Each step's outputs are Step's again, from
+// the state the explorer stepped from; the state after it is its target's
+// node's state (rebuild), as the exploration first reached it.
+func (x *explorer[S, E, O]) trace(path []step[E], loopFrom int) Trace[S, E, O] {
+	cur := path[0].from
+	s := x.rebuild(cur)
+	t := Trace[S, E, O]{Initial: s, Steps: []TraceStep[S, E, O]{}, LoopFrom: loopFrom}
 	for _, st := range path {
-		if st.to >= 0 {
-			t.Steps = append(t.Steps, TraceStep[S, E, O]{st.ev, st.out, x.nodes[st.to].s})
+		if st.to < 0 {
+			continue
 		}
+		if st.from != cur {
+			cur, s = st.from, x.rebuild(st.from)
+		}
+		s2, out := x.spec.Machine.Step(s, st.ev)
+		x.same(st.to, s2, x.nextPending(x.nodes[cur].pend, st.ev, out))
+		if !st.tree { // another state with the same key: the node's own
+			s2 = x.rebuild(st.to)
+		}
+		t.Steps = append(t.Steps, TraceStep[S, E, O]{st.ev, out, s2})
+		cur, s = st.to, s2
 	}
 	return t
 }
@@ -472,8 +564,8 @@ func (x *explorer[S, E, O]) cyclic(comp []int) bool {
 
 // within finds a shortest path of at least one step from `from` to a node
 // satisfying target, using only nodes in member.
-func (x *explorer[S, E, O]) within(from int, member map[int]bool, target func(int) bool) []step[E, O] {
-	prev := map[int]step[E, O]{}
+func (x *explorer[S, E, O]) within(from int, member map[int]bool, target func(int) bool) []step[E] {
+	prev := map[int]step[E]{}
 	queue := []int{from}
 	for len(queue) > 0 {
 		v := queue[0]
@@ -482,9 +574,9 @@ func (x *explorer[S, E, O]) within(from int, member map[int]bool, target func(in
 			if _, seen := prev[e.to]; seen || !member[e.to] {
 				continue
 			}
-			prev[e.to] = step[E, O]{v, e}
+			prev[e.to] = step[E]{v, e}
 			if target(e.to) {
-				var path []step[E, O]
+				var path []step[E]
 				for w := e.to; ; {
 					st := prev[w]
 					path = append(path, st)
@@ -508,7 +600,7 @@ func (x *explorer[S, E, O]) livelock() {
 	for _, c := range x.byDepth(comps) {
 		if x.fair(c.comp) {
 			x.violate(CheckLivelock, "the machine can cycle forever without reaching a terminal or quiescent state, even though every requested command is answered",
-				x.nodes[c.entry].s, func() Trace[S, E, O] { return x.loopTrace(c.entry, x.fairCycle(c.entry, c.comp)) })
+				x.nodes[c.entry].stateKey, func() Trace[S, E, O] { return x.loopTrace(c.entry, x.fairCycle(c.entry, c.comp)) })
 		}
 	}
 }
@@ -543,15 +635,15 @@ func (x *explorer[S, E, O]) fair(comp []int) bool {
 // fairCycle builds a cycle from entry within comp that, for every command
 // pending at entry, visits a state where it is not pending or takes an edge
 // that answers it.
-func (x *explorer[S, E, O]) fairCycle(entry int, comp []int) []step[E, O] {
+func (x *explorer[S, E, O]) fairCycle(entry int, comp []int) []step[E] {
 	member := members(comp)
-	met := func(e edge[E, O], c string) bool {
+	met := func(e edge[E], c string) bool {
 		return x.nodes[e.to].pend[c] == 0 || slices.Contains(x.answerOf[x.spec.EventName(e.ev)], c)
 	}
 	// seek is a shortest path from `from` whose last edge satisfies target,
 	// within the component (the edge may lead back to a state already seen).
-	seek := func(from int, target func(edge[E, O]) bool) []step[E, O] {
-		prev := map[int]step[E, O]{}
+	seek := func(from int, target func(edge[E]) bool) []step[E] {
+		prev := map[int]step[E]{}
 		queue := []int{from}
 		for len(queue) > 0 {
 			v := queue[0]
@@ -561,7 +653,7 @@ func (x *explorer[S, E, O]) fairCycle(entry int, comp []int) []step[E, O] {
 					continue
 				}
 				if target(e) {
-					path := []step[E, O]{{v, e}}
+					path := []step[E]{{v, e}}
 					for w := v; w != from; w = prev[w].from {
 						path = append(path, prev[w])
 					}
@@ -571,16 +663,16 @@ func (x *explorer[S, E, O]) fairCycle(entry int, comp []int) []step[E, O] {
 				if _, seen := prev[e.to]; seen || e.to == from {
 					continue
 				}
-				prev[e.to] = step[E, O]{v, e}
+				prev[e.to] = step[E]{v, e}
 				queue = append(queue, e.to)
 			}
 		}
 		return nil
 	}
-	var cycle []step[E, O]
+	var cycle []step[E]
 	cur, need := entry, maps.Clone(x.nodes[entry].pend)
 	for len(need) > 0 {
-		seg := seek(cur, func(e edge[E, O]) bool {
+		seg := seek(cur, func(e edge[E]) bool {
 			for c := range need {
 				if met(e, c) {
 					return true
@@ -593,7 +685,7 @@ func (x *explorer[S, E, O]) fairCycle(entry int, comp []int) []step[E, O] {
 		maps.DeleteFunc(need, func(c string, _ int) bool { return met(last, c) })
 	}
 	if cur != entry || len(cycle) == 0 {
-		cycle = append(cycle, seek(cur, func(e edge[E, O]) bool { return e.to == entry })...)
+		cycle = append(cycle, seek(cur, func(e edge[E]) bool { return e.to == entry })...)
 	}
 	return cycle
 }
@@ -625,7 +717,7 @@ func members(comp []int) map[int]bool {
 }
 
 // loopTrace renders the shortest path to entry followed by a cycle back to it.
-func (x *explorer[S, E, O]) loopTrace(entry int, cycle []step[E, O]) Trace[S, E, O] {
+func (x *explorer[S, E, O]) loopTrace(entry int, cycle []step[E]) Trace[S, E, O] {
 	prefix := x.chain(entry)
 	loopFrom := len(prefix)
 	if prefix[0].to < 0 {
@@ -642,7 +734,7 @@ func (x *explorer[S, E, O]) budget() {
 	if cyclic := x.byDepth(comps); len(cyclic) > 0 {
 		for _, c := range cyclic {
 			x.violate(CheckBudget, fmt.Sprintf("a cycle of non-terminal states makes the number of events unbounded (budget %d)", x.opt.Budget),
-				x.nodes[c.entry].s, func() Trace[S, E, O] {
+				x.nodes[c.entry].stateKey, func() Trace[S, E, O] {
 					return x.loopTrace(c.entry, x.within(c.entry, members(c.comp), func(j int) bool { return j == c.entry }))
 				})
 		}
@@ -650,7 +742,7 @@ func (x *explorer[S, E, O]) budget() {
 	}
 	// Acyclic: longest paths in topological order (Tarjan emits sinks first).
 	longest := make([]int, len(x.nodes))
-	via := make([]step[E, O], len(x.nodes))
+	via := make([]step[E], len(x.nodes))
 	for i := range via {
 		via[i].from = -1
 	}
@@ -658,7 +750,7 @@ func (x *explorer[S, E, O]) budget() {
 		v := comps[k][0]
 		for _, e := range x.nodes[v].edges {
 			if !x.nodes[e.to].terminal && longest[v]+1 > longest[e.to] {
-				longest[e.to], via[e.to] = longest[v]+1, step[E, O]{v, e}
+				longest[e.to], via[e.to] = longest[v]+1, step[E]{v, e}
 			}
 		}
 	}
@@ -668,8 +760,8 @@ func (x *explorer[S, E, O]) budget() {
 			continue
 		}
 		x.violate(CheckBudget, fmt.Sprintf("%d events delivered without reaching a terminal state (budget %d)", x.opt.Budget, x.opt.Budget),
-			n.s, func() Trace[S, E, O] {
-				var path []step[E, O]
+			n.stateKey, func() Trace[S, E, O] {
+				var path []step[E]
 				for v := i; via[v].from >= 0; v = via[v].from {
 					path = append(path, via[v])
 				}
@@ -689,10 +781,11 @@ func (x *explorer[S, E, O]) walks() {
 		pend := map[string]int{}
 		t := Trace[S, E, O]{Initial: s, LoopFrom: -1}
 		mk := func() Trace[S, E, O] { c := t; c.Steps = slices.Clone(t.Steps); return c }
-		x.checkState(s, mk)
+		key := func() string { return x.spec.Key(s) }
+		x.checkState(s, key, mk)
 		for range x.opt.WalkLength {
 			evs := x.spec.Events(s)
-			x.checkEnabled(s, pend, evs, mk)
+			x.checkEnabled(s, key, pend, evs, mk)
 			if len(evs) == 0 {
 				break
 			}
@@ -703,12 +796,13 @@ func (x *explorer[S, E, O]) walks() {
 			x.rep.WalkSteps++
 			x.observe(s, e, s2)
 			if x.terminal(s) {
-				x.checkAbsorbing(s, e, s2, out, mk)
+				x.checkAbsorbing(x.spec.Key(s), e, s2, out, mk)
 				break
 			}
-			x.checkState(s2, mk)
+			key2 := func() string { return x.spec.Key(s2) }
+			x.checkState(s2, key2, mk)
 			if x.opt.Budget > 0 && len(t.Steps) >= x.opt.Budget && !x.terminal(s2) {
-				x.violate(CheckBudget, fmt.Sprintf("%d events delivered without reaching a terminal state (budget %d)", len(t.Steps), x.opt.Budget), s2, mk)
+				x.violate(CheckBudget, fmt.Sprintf("%d events delivered without reaching a terminal state (budget %d)", len(t.Steps), x.opt.Budget), key2, mk)
 				break
 			}
 			s = s2

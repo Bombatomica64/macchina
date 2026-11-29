@@ -3,7 +3,6 @@ package kvasir
 import (
 	"bytes"
 	"cmp"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -597,10 +596,7 @@ func (sys *System[W]) Check() (SysReport, error) {
 	for i, w := range sys.Initial {
 		initial[i] = SysState[W]{World: w}
 	}
-	key := func(s SysState[W]) string {
-		b, _ := json.Marshal(s)
-		return string(b)
-	}
+	key := checkKey[W]
 	maxStates := cmp.Or(sys.MaxStates, 200_000)
 	rep := macchina.Explore(macchina.Spec[SysState[W], SysEvent, Out]{
 		Machine:    macchina.StepFunc[SysState[W], SysEvent, Out](sys.step),
