@@ -96,7 +96,7 @@ func (e *Explored[W]) CheckIgnores(o Whole, ignores []Msg) (WholeReport, error) 
 		done   int
 	)
 	for _, r := range roots {
-		stack = append(stack, wframe[W]{s: SysState[W]{World: sys.Initial[nodes.at(r).root]}, id: r})
+		stack = append(stack, wframe[W]{s: packedState[W]{s: SysState[W]{World: sys.Initial[nodes.at(r).root]}}, id: r})
 	}
 	// the worlds checked: the checks read only the world, and many states share one (their queues, their runs apart)
 	var worlds [seenShards]seenShard
@@ -107,6 +107,7 @@ func (e *Explored[W]) CheckIgnores(o Whole, ignores []Msg) (WholeReport, error) 
 		go func() {
 			defer wg.Done()
 			var fresh []wframe[W]
+			var qb queueBytes
 			sc := new(scratch[W])
 			for {
 				smu.Lock()
@@ -123,24 +124,25 @@ func (e *Explored[W]) CheckIgnores(o Whole, ignores []Msg) (WholeReport, error) 
 				active++
 				smu.Unlock()
 
-				sc.wb = sc.worldBytes(sc.wb, f.s.World)
+				fs := f.s.unpack()
+				sc.wb = sc.worldBytes(sc.wb, fs.World)
 				fp := fingerprint{maphash.Bytes(s1, sc.wb), maphash.Bytes(s2, sc.wb) | 1}
 				if _, isNew := worlds[fp[0]%seenShards].lookup(fp, func() uint32 { return 0 }); isNew {
 					for _, m := range ignores {
-						if err := sys.ignores(f.s.World, sc, m, e.stage.Harmless); err != nil {
+						if err := sys.ignores(fs.World, sc, m, e.stage.Harmless); err != nil {
 							report("ignores "+m.Type+" "+m.ID, err.Error(), f.id)
 						}
 					}
 				}
 				fresh = fresh[:0]
 				if ks := kids[off[f.id]:off[f.id+1]]; len(ks) > 0 {
-					env := sys.envOf(f.s)
-					evs := sys.eventsIn(f.s, env)
+					env := sys.envOf(fs)
+					evs := sys.eventsIn(fs, env)
 					for _, k := range ks {
 						if planted == plantedReplayLeaves && off[k] == off[k+1] {
 							continue
 						}
-						fresh = append(fresh, wframe[W]{s: sys.moveIn(f.s, evs[nodes.at(k).via], env), id: k})
+						fresh = append(fresh, wframe[W]{s: pack(sys.moveIn(fs, evs[nodes.at(k).via], env), &qb), id: k})
 					}
 				}
 

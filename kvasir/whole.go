@@ -152,8 +152,10 @@ func (sh *seenShard) grow() {
 	}
 }
 
+// wframe is a state on the stack, packed (packed.go: its queues' runs once each, or the stack's memory is quadratic
+// in the states where queues grow with the depth).
 type wframe[W any] struct {
-	s  SysState[W]
+	s  packedState[W]
 	id uint32
 }
 
@@ -291,11 +293,12 @@ func explore[W any](o Whole, sys *System[W], st *stage[W]) (WholeReport, []*Inte
 		active int
 	)
 	var buf0 []byte
+	var qb0 queueBytes
 	box0 := new(SysState[W])
 	for r, w := range sys.Initial {
 		s := SysState[W]{World: w}
 		if id, isNew := add(&buf0, box0, s, ^uint32(0), 0, 0, r, 0); isNew {
-			stack = append(stack, wframe[W]{s: s, id: id})
+			stack = append(stack, wframe[W]{s: pack(s, &qb0), id: id})
 		}
 	}
 	var wg sync.WaitGroup
@@ -304,6 +307,7 @@ func explore[W any](o Whole, sys *System[W], st *stage[W]) (WholeReport, []*Inte
 		go func() {
 			defer wg.Done()
 			var buf []byte
+			var qb queueBytes
 			box := new(SysState[W])
 			var out []sent[W] // what a step published, for a stage's labels
 			var fresh []wframe[W]
@@ -327,7 +331,8 @@ func explore[W any](o Whole, sys *System[W], st *stage[W]) (WholeReport, []*Inte
 				smu.Unlock()
 
 				fresh = fresh[:0]
-				evs, env, err := safeEvents(sys, f.s)
+				fs := f.s.unpack()
+				evs, env, err := safeEvents(sys, fs)
 				if err != nil {
 					report("a state the model can't step from", err.Error(), f.id)
 				}
@@ -338,7 +343,7 @@ func explore[W any](o Whole, sys *System[W], st *stage[W]) (WholeReport, []*Inte
 				r := int(nodes.at(f.id).root)
 				succ, labs, inputs = succ[:0], labs[:0], inputs[:0]
 				for i, e := range evs {
-					from := f.s
+					from := fs
 					if st != nil {
 						out = out[:0]
 						from.sent = &out
@@ -353,11 +358,11 @@ func explore[W any](o Whole, sys *System[W], st *stage[W]) (WholeReport, []*Inte
 					succ = append(succ, id)
 					if st != nil {
 						var in bool
-						ids, in = st.edge(e, env, out, f.s.World, s2.World, ids)
+						ids, in = st.edge(e, env, out, fs.World, s2.World, ids)
 						labs, inputs = append(labs, slices.Clone(ids)), append(inputs, in)
 					}
 					if isNew {
-						fresh = append(fresh, wframe[W]{s: s2, id: id})
+						fresh = append(fresh, wframe[W]{s: pack(s2, &qb), id: id})
 					}
 				}
 				edges[w] = binary.AppendUvarint(edges[w], uint64(f.id))
