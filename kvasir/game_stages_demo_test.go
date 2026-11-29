@@ -92,10 +92,10 @@ func leftPlanned(planned, pushed, compensated bool) error {
 }
 
 type demoCase struct {
-	ticks                       int
-	blind, rejecting, anytime   bool
-	maxDeliver                  int
-	reliable                    bool
+	ticks                     int
+	blind, rejecting, anytime bool
+	maxDeliver                int
+	reliable                  bool
 }
 
 func (c demoCase) String() string {
