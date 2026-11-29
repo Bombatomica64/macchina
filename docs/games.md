@@ -8,7 +8,8 @@ caveats that matter for Macchina: who the controller is, and how big the explici
 ## The one-paragraph summary
 
 Every answer is exact (`math/big`) and comes with a certificate that a separate, deliberately simple checker
-verifies (`lp.Check`, `game.Check`, `game.CheckTropical`). The paper's strongly polynomial machinery (extremal-price
+verifies (`lp.Check`, `game.Check`, `game.CheckTropical`). The checkers take the question from the caller, validate
+it (problem shape, arena, objective) and return errors, never panics, on malformed input. The paper's strongly polynomial machinery (extremal-price
 search, calibration, logarithmic compression) is *not* executable at any size (its constants give at least 2^76
 probes already at N = 1 and coefficients of about 10^19 bits at N = 31), so it is never on the default path: where
 the paper's reductions are practical they are implemented faithfully, and the one impractical component, the side
@@ -23,14 +24,14 @@ Canonical form (shared with the Rust implementation, `spec/CONVENTIONS.md`): max
 | Status | Certificate | `lp.Check` verifies |
 |---|---|---|
 | `optimal` | `X`, `Y`, `Value` | `AX ≤ b`, `Y ≥ 0`, `AᵀY = c`, `bᵀY = cᵀX = Value` |
-| `infeasible` | Farkas `Y` | `Y ≥ 0`, `AᵀY = 0`, `bᵀY < 0` |
+| `infeasible` | Farkas `Y` | `Y ≥ 0`, `AᵀY = 0`, `bᵀY < 0`, `|supp Y| ≤ rank A + 1` (CONVENTIONS changelog item 2) |
 | `unbounded` | `X`, ray `D` | `AX ≤ b`, `AD ≤ 0`, `cᵀD > 0` |
 
 Backends:
 
 | Backend | What it is | Faithful? | Complexity |
 |---|---|---|---|
-| `lp.Simplex` (default) | two-phase dense tableau, Bland's rule, duals from the artificial columns | classical reference | exact; exponential worst case |
+| `lp.Simplex` (default) | two-phase dense tableau, Bland's rule, duals from the artificial columns; a Farkas vector is reduced to support `≤ rank A + 1` (exact Carathéodory steps on the support's `[A b]` columns) | classical reference | exact; exponential worst case |
 | `lp.Certificates` | the paper's certificate pipeline (§3.3–3.4, proof of Theorem 1) over a `SideOracle` | reductions: yes; side oracle: pluggable | that of the oracle |
 
 The `Certificates` backend implements, exactly as in the paper: the homogenized slack space
@@ -40,7 +41,18 @@ subspace is a line (every restriction is formed from the original input plus the
 certificate with `|supp y| ≤ 1 + rank A`; mixed strict/weak systems homogenized with `α ≥ 1` and strict slacks
 `≥ 1`; the unbounded test on the recession system; and the strictly complementary optimal pair (`b − Ax + y > 0`)
 from the single mixed system `Ax ≤ b, y ≥ 0, Aᵀy = c, bᵀy = cᵀx, b − Ax + y > 0`. Tests assert strict
-complementarity and the support bound on every vector and random instance.
+complementarity (this backend) and the support bound (both backends) on every vector and random instance.
+
+`lp.Check` also validates the problem (a ragged or incomplete `A`, `b`, `c` is an error) and enforces the support
+bound with its own exact rank. `lp/check_test.go` breaks one checker condition per case; against `lp`'s own tests
+every source mutant of `lp/check.go` in `audit/mutants` is killed except one equivalent (counting only positive
+support entries, after `y ≥ 0` was checked).
+
+Measured limits of `lp.Certificates` (shared server, `go test -bench`, random feasible bounded LPs with `m = 2n`
+rows of 8-bit entries, reference oracle): n = 1: 21 ms, n = 2: 0.3 s, n = 4: 4 s, n = 5 and 6: 24-26 s, n = 8:
+59 s (17,000 pivots, 3·10⁷ rational operations); the simplex takes 0.5 ms, 7 ms, 128 ms and 1.8 s at n = 2, 4, 8,
+12. Every side decision and every witness restriction is a full simplex phase 1, so the backend is for checking the
+paper's reductions on small inputs, not for the LPs the game solvers build (they use `lp.Simplex` by default).
 
 The side oracle answers "does the subspace contain `v ≥ 0` with `vᵢ > 0`?":
 
@@ -64,13 +76,21 @@ probabilities that `Validate` requires to be positive and to sum to exactly 1; e
 player that is optimal from every vertex, and a certificate; `Solve` runs `Check` on its own result before
 returning it.
 
+`game.Check(arena, objective, chance, solution)` checks a solution as the answer to the caller's question: it
+validates the arena (`Validate`: probabilities positive and exactly 1, every vertex with a move) and the objective
+(known kind, target vertices of the arena, `λ ∈ (0,1)` for discounted), requires the solution's echoed `Objective`
+(target compared as a set) and `Chance` to be that question, and reads nothing about the question from the
+solution. `chance` matters only for the qualitative objectives, as `Options.Chance`. `ParseSolution` rejects a
+strategy entry naming a non-successor (also at forced vertices), an unknown vertex or one of the other owner.
+
 | Objective | Algorithm | Values | Certificate checked by `Check` |
 |---|---|---|---|
 | `reachability`, `safety` (deterministic, or Random resolved by `Chance`) | linear-time attractor (classical) | 0/1 | `gain_bias` of the mean-payoff encoding, biases in closed form from the attractor ranks (linear time) |
-| `reachability`, `safety`, `stochastic_reach` (stochastic) | mean-payoff encoding (paper §6: absorbing target, reward 1) | Max's optimal probability | `gain_bias` |
+| `reachability`, `safety`, `stochastic_reach` (stochastic) | mean-payoff encoding (paper §6: absorbing target, reward 1), then as mean payoff | Max's optimal probability | `gain_bias` |
 | `buchi`, `cobuchi`, `parity` (max-parity) | Zielonka (classical); Büchi/co-Büchi as two-priority parity | 0/1 | `parity_regions` |
+| `buchi` on stochastic arenas, `Chance: AlmostSure` | attractor algorithm for almost-sure Büchi (classical) | 1 = Max wins with probability 1 | `almost_sure_buchi` |
 | `discounted` (`v = ext(w + λv)`, unnormalized) | strategy iteration (default) or the paper's halving (`Method: Halving`) | exact | `bellman` |
-| `meanpayoff` (liminf average), deterministic or stochastic | discounted candidates near λ = 1, accepted only with an exact gain/bias proof | exact | `gain_bias` |
+| `meanpayoff` (liminf average), deterministic or stochastic | no cycle but self-loops: backward induction; otherwise discounted candidates near λ = 1, accepted only with an exact gain/bias proof | exact | `gain_bias` |
 | tropical systems (`SolveTropical`) | Corollary 12: the Akian–Gaubert–Guterman mean-payoff game | max-support solution | evaluation + no nonnegative cycle under Min's strategy |
 
 What the certificates mean (the checker fixes the positional strategies and checks only local inequalities and
@@ -80,12 +100,44 @@ graph reachability on the induced one-player games):
   contraction, so these are the values and the strategies are optimal.
 - `gain_bias`: with Max's strategy fixed, `vᵢ ≤ P_a v` and `vᵢ + hᵢ ≤ r_a + P_a h` for every action left to Min
   (Max guarantees at least `v`); with Min's strategy fixed, the reversed inequalities for a second bias (Min
-  guarantees at most `v`). Biases are found by one feasibility LP per side.
+  guarantees at most `v`). The solver first tries, without any LP, `h = hb + M·v` with `hb` the bias of the
+  strategy pair's Markov chain (it satisfies the second optimality equation when the free player's response is
+  Blackwell optimal) and `M` the least rational that fixes the gain-worsening actions; otherwise one feasibility LP
+  per strongly connected component of the side's action graph, downstream biases fixed (closed form for single
+  vertices).
+- `almost_sure_buchi`: per vertex a level (0 = won; `k` = removed in round `k`) and a rank. With Max's strategy
+  fixed the won region is closed and reaches the target with positive probability whatever Min does (the checker's
+  own attractor computation); each lost level is a target-free trap that Min keeps closed (Max may only drop to a
+  lower level) plus a region whose Min edge, some Random edge and every Max edge descend in rank. By induction on
+  the level, Max loses with positive probability.
 - `parity_regions`: with Max's strategy fixed, everything reachable from a won vertex is won and every reachable
   cycle has even maximal priority; symmetrically for Min.
 
 Planted-defect tests perturb values and change strategies at single vertices: the checker rejects every change
-that makes a strategy suboptimal (any accepted change is re-verified optimal by brute force).
+that makes a strategy suboptimal (any accepted change is re-verified optimal by brute force). `game/check_test.go`
+breaks one condition per case (wrong or invalid question, invalid arena, shapes, certificate kinds); against
+`game`'s own tests every source mutant of `game/certificate.go` in `audit/mutants` is killed except the two the
+audit classified as equivalent for soundness (g25: region closure, implied by the two cycle checks; g29: Random
+vertices kept on both sides of `parity_regions`, which then checks sure winning).
+
+**Exact evaluation is sparse.** Every policy evaluation (`(I − λP)v = r`, chain gains and biases) is Gaussian
+elimination on sparse rows with diagonal pivots in Markowitz order, class by class (safe on the strictly diagonally
+dominant discounted systems and on the M-matrices of chains; a zero pivot falls back to dense elimination), and the
+mean-payoff reduction warm-starts each discount from the previous strategies. **Arenas without cycles but
+self-loops** (kvasir's finite budgets) skip the discounted reduction: mean payoff, and reachability, safety and
+stochastic reachability through their encoding, are solved by exact backward induction (a self-loop counts its own
+weight, a Random vertex leaves its loops with probability 1) whenever `Method` is `StrategyIteration`;
+`Stats.Acyclic` reports it, and the acyclicity test (the topological sort) is tested against an independent
+depth-first search. Method `Halving` always keeps the paper's route.
+
+Measured on kvasir's 2-tick demo arena (2678 vertices, 5446 edges; shared server, one test, `GOMAXPROCS=4`):
+
+| question | before (dense evaluation, two whole-arena bias LPs) | now |
+|---|---|---|
+| stochastic reachability, `Solve` | 8 min 56 s (78 % in the bias LPs; kvasir measured 10 min 33 s) | 0.66 s strategy iteration, 0.13 s backward induction (taken: acyclic) |
+| mean payoff (cycles through a restart hub), `Solve` | kvasir measured 5 min 15 s | 0.93 s, no LP |
+| the same through kvasir's `GameSolver` | 10 min 33 s / 5 min 15 s | 85 ms / 0.89 s |
+| 1-tick arena (109 vertices), reachability / mean payoff | 100 ms / 291 ms | 1.5 ms / 12 ms |
 
 ### Paper-faithful versus reference, for games
 
@@ -99,6 +151,11 @@ that makes a strategy suboptimal (any accepted change is re-verified optimal by 
   contraction); here a floating-point Krasnoselskii–Mann iteration only *proposes* a cell (one attaining action per
   state and a clip status), and the fixed point is computed *exactly* by the cell LP of Corollary 10 and verified.
   If no cell is found within the budget the solver returns `ErrUnsupported`, never an approximation.
+- **Halving near λ = 1, measured**: on the audit's 5-vertex deterministic game at λ = 99999/100000 the halving
+  solver gives up after 48 s (`ErrUnsupported`, cell not located; strategy iteration: milliseconds), and on
+  kvasir's 1-tick demo arena it reports `ErrUnsupported` (Proposition 11); on the 2-tick arena it did not finish in
+  12 minutes, in the dense MDP-guarantee LPs. The mean-payoff reduction runs it at such discounts. Use it to
+  exercise the paper's algorithm on small arenas, not for answers on large ones.
 - **Mean payoff**: the paper's Blackwell route (the symbolic LP over `Q(t)`, §6.2–6.3, and the Gimbert–Zielonka
   transfer) is not implemented. Reference route: strategy iteration (or halving) at discounts `1 − 1/(n 2^k)` (and
   the Zwick–Paterson discount `1 − 1/(4n³W)` on deterministic arenas, which is known to suffice), a candidate
@@ -129,29 +186,35 @@ a backoff), named as such in the event classification. Making an uncontrolled ev
 Min's: that is the conservative reading (a property won against a stronger environment holds against the real
 one). Random is for events with a *known exact* distribution; a fault with unknown frequency is Min's.
 
-`game.FromGraph` builds an arena from an explored state graph (states `0..S−1`, transitions labelled by events)
-with a per-event `Classification`:
+`game.FromGraph` builds an arena from an explored state graph (states `0..S−1`, transitions labelled by events),
+classified per event name or per transition:
 
 ```go
 x, err := game.FromGraph(game.Graph{States: s, Transitions: ts}, game.Classification{
-    Owner: func(event string) game.Owner { ... }, // Max only for declared controllable decisions
+    Owner: func(event string) game.Owner { ... },    // Max only for declared controllable decisions
     Prob:  func(t game.Transition) *big.Rat { ... }, // for Random events, exact
+    // or, per transition (replaces Owner and Prob; for events whose name does not decide the class):
+    // Transition: func(i int, t game.Transition) game.Class { return game.Class{Owner: ..., Group: ..., Prob: ...} },
     Priority: func(state int) int { ... },            // optional, for parity
     SelfLoopDeadlocks: false,                         // terminal states should already self-loop
 })
 sol, err := game.Solve(x.Arena, game.Objective{Kind: game.Reachability, Target: x.Vertices(doneStates)}, game.Options{})
 ```
 
-A state whose enabled events all have one class becomes a vertex of that owner. A state with mixed classes becomes
-a Min vertex (the environment schedules) whose environment events lead directly to their targets and which may
-yield to an auxiliary Max vertex (choosing among the controllable events) or an auxiliary Random vertex. The
-controller never pre-empts the environment. `x.StateVertex` and `x.EdgeTransition` map back to states and
-transitions, so a strategy reads as "in state s, fire event e". Auxiliary steps count as steps for mean payoff
-(give them weight 0, as `FromGraph` does, and read averages accordingly).
+A state's transitions fall into classes, one per (owner, group), all Min transitions together (`Class.Group`
+names the decision or the chance draw a transition belongs to: kvasir's two members answering commands in one state
+are two Random groups). A state with one class becomes a vertex of that owner. A state with several becomes a Min
+vertex (the environment schedules) whose Min transitions lead directly to their targets and which may yield
+(`yield:<owner>[:<group>]`, weight 0) to one auxiliary vertex per Max or Random class; each Random group's
+probabilities must sum to exactly 1. The controller never pre-empts the environment. `x.StateVertex` and
+`x.EdgeTransition` map back to states and transitions, so a strategy reads as "in state s, fire event e".
+Auxiliary steps count as steps for mean payoff (they have weight 0; read averages accordingly).
 
 `Options.Chance` says how qualitative objectives read Random vertices: `Probabilistic` (default: reachability and
 safety values are probabilities; Büchi/co-Büchi/parity on stochastic arenas are `ErrUnsupported`), `Adversarial`
-(Random resolved by Min: sure winning), `Cooperative` (by Max).
+(Random resolved by Min: sure winning), `Cooperative` (by Max), `AlmostSure` (probabilities kept; Büchi value 1
+where Max wins with probability 1, 0 where Min makes Max lose with positive probability; the other objectives are
+`ErrUnsupported` under it).
 
 ## Explicit versus succinct
 
@@ -180,6 +243,8 @@ certificate passes our checkers.
   would remove the float step.
 - Mean payoff on stochastic arenas relies on Blackwell optimality being reached among the tried discounts; a
   direct multichain strategy-improvement or the paper's symbolic `Q(t)` LP would make termination unconditional.
-- Quantitative stochastic parity (the paper's priority mean payoff) is not implemented.
+- Quantitative stochastic parity (the paper's priority mean payoff) is not implemented; of the qualitative
+  stochastic questions only almost-sure Büchi is (co-Büchi, parity and positive-probability winning are not).
 - The dense `big.Rat` simplex allocates per operation; a fraction-free integer tableau would be several times
-  faster for larger LPs.
+  faster for larger LPs. The game solvers avoid it on the common path (LP-free biases, sparse evaluation), but
+  the per-component bias LP fallback, the halving solver's MDP LPs and the `Certificates` backend still use it.

@@ -8,6 +8,9 @@
 // programming" (Nov 24 2026), Section 6.3 (MethodHalving): policy guarantees by MDP linear programs (Section 6.2)
 // and exact clipped fixed points from Corollary 10's cell LPs. docs/games.md says what each solver guarantees.
 //
+// Almost-sure Büchi on stochastic arenas (Chance AlmostSure) uses the classical attractor algorithm. Policy
+// evaluation is sparse exact elimination, and arenas without cycles but self-loops are solved by backward induction.
+//
 // Everything is exact (math/big). A solver's result is polynomial in the explicit arena; for a Macchina model the
 // explicit arena is the explored state graph, which is exponential in the Go model.
 package game

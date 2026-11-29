@@ -60,6 +60,14 @@ s33 s34 were re-run after the isolated tests were added.
 
 ## Findings (reproduced; tests skip with "AUDIT FINDING" unless AUDIT_STRICT=1)
 
+**Status on splp/game-lp-fixes:** findings 1-5 are fixed and their tests are ordinary regression tests (no flag):
+game.Check(a, obj, chance, s) takes the question from the caller and validates lambda, targets and the arena; the
+simplex reduces Farkas support and lp.Check enforces the bound and validates the problem; ParseSolution rejects
+non-successors. check_certificates.py rejects lambda outside (0,1). lp/check_test.go and game/check_test.go add
+negative checker tests: against the packages' own tests the only surviving mutants of lp/check.go and
+game/certificate.go are lp35 (equivalent: y >= 0 is checked before the support count) and g25, g29 (equivalent for
+soundness, below). New mutants lp31-35 and g36-51 cover the new conditions and the almost-sure Büchi checker.
+
 1. TestGameCheckTrustsTheSolutionsObjective (medium for standalone use): game.Check(a, s) reads Objective, Lambda,
    Target and Chance from the Solution and never range-checks lambda. Accepted: bellman with lambda = 1 and
    value 5 on a weight-0 loop; lambda = 2 and value -1 on a weight-1 loop (sum diverges); values for "reach {0}"

@@ -240,12 +240,12 @@ What it proves, how, and what it doesn't: [docs/symbolic.md](docs/symbolic.md).
 
 `game` solves explicit games (Max: declared controllable decisions; Min: the environment; Random: known exact
 distributions) for reachability, safety, Büchi, co-Büchi, parity, discounted, mean-payoff and stochastic
-reachability objectives, exactly, with positional strategies for both players and certificates a separate checker
-verifies; `FromGraph` builds an arena from an explored state graph with a per-event owner classification. `lp`
-solves linear programs exactly with checkable certificates. Both follow the reductions of OpenAI's "Strongly
-polynomial linear programming" where they are practical and say where they use classical reference algorithms
-instead: [docs/games.md](docs/games.md). Neither is used by the explorers, and `scripts/vendor-into.sh` does not
-copy them.
+reachability objectives (and almost-sure Büchi on stochastic arenas), exactly, with positional strategies for both
+players and certificates a separate checker verifies; `FromGraph` builds an arena from an explored state graph with
+a per-event or per-transition owner classification. `lp` solves linear programs exactly with checkable
+certificates. Both follow the reductions of OpenAI's "Strongly polynomial linear programming" where they are
+practical and say where they use classical reference algorithms instead: [docs/games.md](docs/games.md). Neither
+is used by the explorers, and `scripts/vendor-into.sh` does not copy them.
 
 ## Distribution
 
