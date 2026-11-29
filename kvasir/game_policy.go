@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"cmp"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"math/big"
 	"slices"
 	"strings"
 	"time"
@@ -18,9 +20,22 @@ import (
 // queues, the world beyond the load. Production chooses per PolicyKey (consumer, point, what the reducer put in obs).
 // So a strategy is a policy only when it chooses alike at every vertex of one key that the play can reach; then that
 // policy wins too (it agrees with the strategy wherever the play goes). When it is not, the perfect-information
-// controller wins with knowledge production doesn't have, and the observation-based policies are enumerated (their
-// number is the product of each key's alternatives, bounded by SettleQuestion.MaxPolicies), each checked as a game of
-// the environment alone: finding one is NP-hard in general (imperfect information), and the enumeration is exact.
+// controller wins with knowledge production doesn't have, and the memoryless observation-based policies are
+// enumerated, each checked as a game of the environment alone (finding one is NP-hard in general: imperfect
+// information):
+//
+//   - the pure ones (one alternative per key: the product of each key's alternatives, bounded by
+//     SettleQuestion.MaxPolicies). For Adversarial and BusFair this is exact for memoryless policies, randomized ones
+//     included: the controller must win every play, and the plays of a randomized policy include those of the pure
+//     policy that always picks one alternative of each key's support.
+//   - under StrongFair (almost-sure), also the randomized ones (RandomPolicy: a host that picks among a support of
+//     alternatives per key at random, with any positive probabilities): a randomized policy can win where every pure
+//     one loses (a choice that must be retried with another alternative, the observation not telling which). Only the
+//     supports matter (the chain's qualitative behaviour depends on its edges, not their probabilities), so the
+//     enumeration of supports (each key's non-empty subsets) is exact for memoryless policies.
+//
+// Neither covers policies with memory (a host that remembers its earlier answers); "no policy" means no memoryless
+// observation-based policy (SettleAnswer.PolicySource says which were tried).
 
 // SettleQuestion is a settlement question.
 type SettleQuestion struct {
@@ -36,14 +51,17 @@ type SettleAnswer[W any] struct {
 	Sol   *Settlement
 	// Wins: the perfect-information controller wins from every initial state.
 	Wins bool
-	// Policy is an observation-based policy that wins (nil when none was found); PolicySource says how it was found:
-	// "strategy" (the solver's strategy, uniform on what it reaches), "enumerated", "" (none), or "none: " and why the
-	// policies were not all tried.
+	// Policy is a pure memoryless observation-based policy that wins (nil when none was found); Randomized a
+	// randomized one (StrongFair only, when no pure one wins). PolicySource says how it was found: "strategy" (the
+	// solver's strategy, uniform on what it reaches), "enumerated", "best effort" (past MaxPolicies, the strategy read
+	// as a policy, checked), "randomized"; or, when none was found, "" (the controller loses) or "none: " and which
+	// policies were tried (all of a class, or not all past MaxPolicies).
 	Policy       Policy
+	Randomized   RandomPolicy
 	PolicySource string
-	// PoliciesTried counts the policies enumerated.
+	// PoliciesTried counts the policies (and randomized supports) enumerated.
 	PoliciesTried int
-	// Counter is, when no winning policy was found, the environment's play against a policy (CounterAgainst), a
+	// Counter is, when no winning policy was found, the environment's play against a pure policy (CounterAgainst), a
 	// trace stepped through the System's reducers and replayed through macchina.Replay.
 	Counter        *Counterexample[W]
 	CounterAgainst Policy
@@ -119,13 +137,44 @@ func Settle[W any](g Game[W], q SettleQuestion) (*SettleAnswer[W], error) {
 		}
 		p, tried, err := a.enumerate(q)
 		ans.PoliciesTried = tried
-		if err != nil {
-			ans.PolicySource = "none: " + err.Error() // the counterexample below is against the strategy's best effort
-		}
 		if p != nil {
 			ans.Policy, ans.PolicySource = p, "enumerated"
 			return ans, nil
 		}
+		if err != nil && !errors.Is(err, errNotAllTried) {
+			return nil, err
+		}
+		var why []string
+		if err != nil {
+			// not all tried: the strategy's best effort may still win
+			if a.CheckPolicy(best, q) == nil {
+				ans.Policy, ans.PolicySource = best, "best effort"
+				return ans, nil
+			}
+			why = append(why, err.Error()+"; the strategy read as a policy loses")
+		} else {
+			why = append(why, fmt.Sprintf("no pure memoryless observation-based policy wins (all %d tried)", tried))
+		}
+		if q.Fair == StrongFair {
+			rp, rtried, err := a.enumerateRandomized(q)
+			ans.PoliciesTried += rtried
+			if rp != nil {
+				ans.Randomized, ans.PolicySource = rp, "randomized"
+				return ans, nil
+			}
+			if err != nil && !errors.Is(err, errNotAllTried) {
+				return nil, err
+			}
+			if err != nil {
+				why = append(why, err.Error())
+			} else {
+				why = append(why, fmt.Sprintf("no randomized one either (all %d supports tried)", rtried))
+			}
+		} else if err == nil {
+			why = append(why, "randomizing does not help: the controller must win every play")
+		}
+		why = append(why, "a policy with memory, or one that observes more, might")
+		ans.PolicySource = "none: " + strings.Join(why, "; ") // the counterexample below is against the best effort
 	}
 	c, err := a.Counter(best, q)
 	if err != nil {
@@ -240,7 +289,10 @@ func (a *GameArena[W]) CheckPolicy(p Policy, q SettleQuestion) error {
 	return nil
 }
 
-// enumerate tries every observation-based policy, the strategy's choices first.
+// errNotAllTried: the policies were not all enumerated (MaxPolicies).
+var errNotAllTried = errors.New("not all tried")
+
+// enumerate tries every pure observation-based policy, in the order of the keys' alternatives.
 func (a *GameArena[W]) enumerate(q SettleQuestion) (Policy, int, error) {
 	keys, alts := a.keys()
 	limit := cmp.Or(q.MaxPolicies, 4096)
@@ -248,7 +300,7 @@ func (a *GameArena[W]) enumerate(q SettleQuestion) (Policy, int, error) {
 	for _, k := range keys {
 		total *= len(alts[k])
 		if total > limit {
-			return nil, 0, fmt.Errorf("kvasir: more than %d observation-based policies to enumerate (MaxPolicies): the strategy needs information the observations don't carry", limit)
+			return nil, 0, fmt.Errorf("%w: more than %d pure observation-based policies (MaxPolicies)", errNotAllTried, limit)
 		}
 	}
 	idx := make([]int, len(keys))
@@ -274,6 +326,145 @@ func (a *GameArena[W]) enumerate(q SettleQuestion) (Policy, int, error) {
 		i := 0
 		for ; i < len(keys); i++ {
 			if idx[i]++; idx[i] < len(alts[keys[i]]) {
+				break
+			}
+			idx[i] = 0
+		}
+		if i == len(keys) {
+			return nil, tried, nil
+		}
+	}
+}
+
+// RandomPolicy is a randomized memoryless observation-based controller: for each key, the support its host picks
+// among at random (with any positive probabilities, the same distribution every time: only the support matters for
+// StrongFair, the almost-sure question it answers).
+type RandomPolicy map[PolicyKey][]string
+
+// Support is the alternatives a host picks among, at random, for the choice point o asked by consumer: an error as
+// for Policy.Answer.
+func (p RandomPolicy) Support(consumer string, o Out) ([]string, error) {
+	point, arg, ok := ChoicePoint(o)
+	if !ok {
+		return nil, fmt.Errorf("kvasir: %s is not a choice point", o.Name)
+	}
+	k := policyKey(consumer, point, arg)
+	alts, ok := p[k]
+	if !ok || len(alts) == 0 {
+		return nil, fmt.Errorf("kvasir: the randomized policy has no support for %s", k)
+	}
+	for _, alt := range alts {
+		if !slices.Contains(arg.Alts, alt) {
+			return nil, fmt.Errorf("kvasir: the randomized policy's choice %q for %s is not one of %q", alt, k, arg.Alts)
+		}
+	}
+	return slices.Clone(alts), nil
+}
+
+// restrictRandomized is the arena with each choice vertex keeping p's support and owned by who picks among it: chance
+// under StrongFair (any positive probabilities: only the edges matter), the environment otherwise (Adversarial and
+// BusFair ask for every play, so a random pick is as good as the environment's).
+func (a *Arena) restrictRandomized(p RandomPolicy, fair Fairness) (*Arena, error) {
+	r := *a
+	r.Out = slices.Clone(a.Out)
+	r.V = slices.Clone(a.V)
+	for v, x := range a.V {
+		if x.Kind != ChoiceVertex {
+			continue
+		}
+		alts, ok := p[x.Key]
+		if !ok || len(alts) == 0 {
+			return nil, fmt.Errorf("kvasir: the randomized policy has no support for %s", x.Key)
+		}
+		var out []GameEdge
+		for _, alt := range alts {
+			i := slices.Index(x.Alts, alt)
+			if i < 0 {
+				return nil, fmt.Errorf("kvasir: the randomized policy's choice %q for %s is not one of %q", alt, x.Key, x.Alts)
+			}
+			e := a.Out[v][i]
+			if fair == StrongFair {
+				e.Prob = big.NewRat(1, int64(len(alts)))
+			}
+			out = append(out, e)
+		}
+		r.Out[v] = out
+		r.V[v].Owner = Min
+		if fair == StrongFair {
+			r.V[v].Owner = Random
+		}
+	}
+	return &r, nil
+}
+
+// CheckRandomized checks that the randomized policy p wins q from every initial state: under StrongFair with
+// probability 1 (its choice vertices chance), otherwise on every play (its choice vertices the environment's); the
+// game solved and certified.
+func (a *GameArena[W]) CheckRandomized(p RandomPolicy, q SettleQuestion) error {
+	wins, err := a.randomizedWins(p, q)
+	if err == nil && !wins {
+		err = fmt.Errorf("kvasir: the randomized policy loses from an initial state")
+	}
+	return err
+}
+
+// randomizedWins solves and certifies the game against p; an error is a malformed policy or a failed certificate.
+func (a *GameArena[W]) randomizedWins(p RandomPolicy, q SettleQuestion) (bool, error) {
+	r, err := a.restrictRandomized(p, q.Fair)
+	if err != nil {
+		return false, err
+	}
+	sol, err := SolveSettlement(r, q.Fair, q.Safe)
+	if err != nil {
+		return false, err
+	}
+	if err := CheckSettlement(r, sol); err != nil {
+		return false, err
+	}
+	return sol.Wins(r), nil
+}
+
+// enumerateRandomized tries every randomized observation-based policy (a non-empty support per key), smallest
+// supports first in each key's order.
+func (a *GameArena[W]) enumerateRandomized(q SettleQuestion) (RandomPolicy, int, error) {
+	keys, alts := a.keys()
+	limit := cmp.Or(q.MaxPolicies, 4096)
+	total := 1
+	subsets := make([][][]string, len(keys))
+	for i, k := range keys {
+		if len(alts[k]) > 16 {
+			return nil, 0, fmt.Errorf("randomized ones %w: %s has %d alternatives", errNotAllTried, k, len(alts[k]))
+		}
+		for m := 1; m < 1<<len(alts[k]); m++ {
+			var sub []string
+			for j, alt := range alts[k] {
+				if m&(1<<j) != 0 {
+					sub = append(sub, alt)
+				}
+			}
+			subsets[i] = append(subsets[i], sub)
+		}
+		slices.SortStableFunc(subsets[i], func(x, y []string) int { return len(x) - len(y) })
+		if total *= len(subsets[i]); total > limit {
+			return nil, 0, fmt.Errorf("randomized ones %w: more than %d supports (MaxPolicies)", errNotAllTried, limit)
+		}
+	}
+	idx := make([]int, len(keys))
+	for tried := 1; ; tried++ {
+		p := RandomPolicy{}
+		for i, k := range keys {
+			p[k] = subsets[i][idx[i]]
+		}
+		wins, err := a.randomizedWins(p, q)
+		if err != nil {
+			return nil, tried, err
+		}
+		if wins {
+			return p, tried, nil
+		}
+		i := 0
+		for ; i < len(keys); i++ {
+			if idx[i]++; idx[i] < len(subsets[i]) {
 				break
 			}
 			idx[i] = 0
@@ -460,7 +651,7 @@ func (a *GameArena[W]) Counter(p Policy, q SettleQuestion) (*Counterexample[W], 
 	}
 	why := map[Fairness]string{
 		Adversarial: "the environment keeps the play away from rest for ever",
-		BusFair:     "the environment keeps the play away from rest for ever, every queued event delivered and every run stepped (fair)",
+		BusFair:     "the environment keeps the play away from rest for ever, every non-empty queue served (some event of it delivered) and every run stepped: fair per queue, so an event may wait for ever behind others of its queue",
 		StrongFair:  "the play reaches states from which rest can't be reached, and loops among them",
 	}[q.Fair]
 	return a.counterOf(r, root(entry), prefix(entry), cycle, why)

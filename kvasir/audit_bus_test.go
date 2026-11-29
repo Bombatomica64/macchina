@@ -233,11 +233,12 @@ func starver() *System[aw] {
 	}
 }
 
-// CONFIRMED (docs overstate; pre-existing in System.Check): the bus's fairness is per queue, not per event. A loop
-// that redelivers y for ever while x sits in the same queue answers "queue:m" every time, so System.Check reports a
-// livelock and the bus-fair game loses with a counterexample whose Why says "every queued event delivered", though x
-// is queued in every state of the loop and never delivered. The verdict is conservative (no unsound win), but the
-// counterexample is not a play of the bus the documentation describes.
+// FIXED in the game's labels and docs (was CONFIRMED, docs overstated; System.Check's part is pre-existing): the bus's
+// fairness is per queue, not per event. A loop that redelivers y for ever while x sits in the same queue answers
+// "queue:m" every time, so System.Check reports a livelock and the bus-fair game loses with a loop in which x is queued
+// in every state and never delivered. The counterexample used to say "every queued event delivered"; BusFair is now
+// documented and labelled as what it assumes: every non-empty queue served, fair per queue (an event may wait for ever
+// behind others of its queue). The verdict is conservative: per-event fairness (JetStream's) would win here.
 func TestAuditBusFairnessIsPerQueueNotPerEvent(t *testing.T) {
 	sys := starver()
 	_, err := sys.Check()
@@ -265,7 +266,7 @@ func TestAuditBusFairnessIsPerQueueNotPerEvent(t *testing.T) {
 			t.Fatalf("x not queued at loop step %d: %s", i, c)
 		}
 	}
-	if !strings.Contains(c.Why, "every queued event delivered") {
+	if !strings.Contains(c.Why, "every non-empty queue served") || !strings.Contains(c.Why, "fair per queue") {
 		t.Fatalf("why: %s", c.Why)
 	}
 	t.Logf("a 'fair' counterexample that starves x:\n%s", c)
