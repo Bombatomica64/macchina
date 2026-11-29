@@ -1,0 +1,1022 @@
+{
+ "g01": {
+  "audit_detail": "--- FAIL: TestGameCertificateMutationsOnVectors (0.03s)",
+  "file": "game/certificate.go",
+  "killed_audit": true,
+  "killed_pkg": false,
+  "pkg_detail": "",
+  "seconds": 5,
+  "status": "RUN",
+  "what": "values length: extra values accepted"
+ },
+ "g02": {
+  "audit_detail": "--- FAIL: TestGameCertificateMutationsOnVectors (0.02s)",
+  "file": "game/certificate.go",
+  "killed_audit": true,
+  "killed_pkg": false,
+  "pkg_detail": "",
+  "seconds": 10,
+  "status": "RUN",
+  "what": "missing value accepted (nil deref later)"
+ },
+ "g03": {
+  "audit_detail": "--- FAIL: TestGameCertificateMutationsOnVectors (0.02s)",
+  "file": "game/certificate.go",
+  "killed_audit": true,
+  "killed_pkg": false,
+  "pkg_detail": "",
+  "seconds": 4,
+  "status": "RUN",
+  "what": "strategy edge of another vertex accepted"
+ },
+ "g04": {
+  "audit_detail": "--- FAIL: TestGameCertificateMutationsOnVectors (0.03s)",
+  "file": "game/certificate.go",
+  "killed_audit": true,
+  "killed_pkg": false,
+  "pkg_detail": "",
+  "seconds": 5,
+  "status": "RUN",
+  "what": "strategy at vertex 0 not validated"
+ },
+ "g05": {
+  "audit_detail": "--- FAIL: TestGameCertificateMutationsOnVectors (0.02s)",
+  "file": "game/certificate.go",
+  "killed_audit": true,
+  "killed_pkg": true,
+  "pkg_detail": "--- FAIL: TestCheckRejectsTampering (0.00s)",
+  "seconds": 3,
+  "status": "RUN",
+  "what": "probabilities ignored when unresolved"
+ },
+ "g06": {
+  "audit_detail": "--- FAIL: TestGameCheckTrustsTheSolutionsObjective (0.05s)",
+  "file": "game/certificate.go",
+  "killed_audit": true,
+  "killed_pkg": true,
+  "pkg_detail": "--- FAIL: TestFromGraph (0.00s)",
+  "seconds": 2,
+  "status": "RUN",
+  "what": "Chance resolution inverted"
+ },
+ "g07": {
+  "audit_detail": "--- FAIL: TestGameGainBiasAndBellmanIsolatedDefects (0.00s)",
+  "file": "game/certificate.go",
+  "killed_audit": true,
+  "killed_pkg": false,
+  "pkg_detail": "",
+  "seconds": 3,
+  "status": "RUN",
+  "what": "bellman accepted for any objective with a lambda"
+ },
+ "g08": {
+  "audit_detail": "--- FAIL: TestGameGainBiasAndBellmanIsolatedDefects (0.00s)",
+  "file": "game/certificate.go",
+  "killed_audit": true,
+  "killed_pkg": true,
+  "pkg_detail": "--- FAIL: TestCheckRejectsTampering (0.02s)",
+  "seconds": 2,
+  "status": "RUN",
+  "what": "bellman: random vertex value may exceed the average"
+ },
+ "g09": {
+  "audit_detail": "--- FAIL: TestGameCertificateMutationsOnVectors (0.00s)",
+  "file": "game/certificate.go",
+  "killed_audit": true,
+  "killed_pkg": true,
+  "pkg_detail": "--- FAIL: TestPaperTwoStateBothMethods (0.00s)",
+  "seconds": 2,
+  "status": "RUN",
+  "what": "bellman: Max takes the min"
+ },
+ "g10": {
+  "audit_detail": "--- FAIL: TestGameCertificateMutationsOnVectors (0.00s)",
+  "file": "game/certificate.go",
+  "killed_audit": true,
+  "killed_pkg": true,
+  "pkg_detail": "--- FAIL: TestPaperTwoStateBothMethods (0.00s)",
+  "seconds": 2,
+  "status": "RUN",
+  "what": "bellman: Min takes the max"
+ },
+ "g11": {
+  "audit_detail": "--- FAIL: TestGameCertificateMutationsOnVectors (0.03s)",
+  "file": "game/certificate.go",
+  "killed_audit": true,
+  "killed_pkg": true,
+  "pkg_detail": "--- FAIL: TestCheckRejectsTampering (0.00s)",
+  "seconds": 2,
+  "status": "RUN",
+  "what": "bellman: v = ext unchecked (only attainment)"
+ },
+ "g12": {
+  "audit_detail": "--- FAIL: TestGameGainBiasAndBellmanIsolatedDefects (0.00s)",
+  "file": "game/certificate.go",
+  "killed_audit": true,
+  "killed_pkg": true,
+  "pkg_detail": "--- FAIL: TestCheckRejectsTampering (0.00s)",
+  "seconds": 2,
+  "status": "RUN",
+  "what": "bellman: strategy attainment unchecked"
+ },
+ "g13": {
+  "audit_detail": "--- FAIL: TestGameCertificateMutationsOnVectors (0.00s)",
+  "file": "game/certificate.go",
+  "killed_audit": true,
+  "killed_pkg": true,
+  "pkg_detail": "--- FAIL: TestPaperTwoStateBothMethods (0.00s)",
+  "seconds": 1,
+  "status": "RUN",
+  "what": "bellman: weight subtracted"
+ },
+ "g14": {
+  "audit_detail": "--- FAIL: TestGameCertificateMutationsOnVectors (0.02s)",
+  "file": "game/certificate.go",
+  "killed_audit": true,
+  "killed_pkg": true,
+  "pkg_detail": "--- FAIL: TestCheckRejectsTampering (0.00s)",
+  "seconds": 1,
+  "status": "RUN",
+  "what": "gain_bias: lower side disabled (sgn 0)"
+ },
+ "g15": {
+  "audit_detail": "--- FAIL: TestGameCertificateMutationsOnVectors (0.02s)",
+  "file": "game/certificate.go",
+  "killed_audit": true,
+  "killed_pkg": true,
+  "pkg_detail": "--- FAIL: TestCheckRejectsTampering (0.00s)",
+  "seconds": 2,
+  "status": "RUN",
+  "what": "gain_bias: upper side disabled (sgn 0)"
+ },
+ "g16": {
+  "audit_detail": "--- FAIL: TestGameCertificateMutationsOnVectors (0.00s)",
+  "file": "game/certificate.go",
+  "killed_audit": true,
+  "killed_pkg": true,
+  "pkg_detail": "--- FAIL: TestCheckRejectsTampering (0.00s)",
+  "seconds": 2,
+  "status": "RUN",
+  "what": "gain_bias: fixed players swapped"
+ },
+ "g17": {
+  "audit_detail": "--- FAIL: TestGameCertificateMutationsOnVectors (0.04s)",
+  "file": "game/certificate.go",
+  "killed_audit": true,
+  "killed_pkg": true,
+  "pkg_detail": "--- FAIL: TestCheckRejectsTampering (0.00s)",
+  "seconds": 2,
+  "status": "RUN",
+  "what": "gain_bias: gain inequality unchecked"
+ },
+ "g18": {
+  "audit_detail": "--- FAIL: TestGameCertificateMutationsOnVectors (0.03s)",
+  "file": "game/certificate.go",
+  "killed_audit": true,
+  "killed_pkg": true,
+  "pkg_detail": "--- FAIL: TestCheckRejectsTampering (0.00s)",
+  "seconds": 2,
+  "status": "RUN",
+  "what": "gain_bias: bias inequality unchecked"
+ },
+ "g19": {
+  "audit_detail": "--- FAIL: TestGameCertificateMutationsOnVectors (0.01s)",
+  "file": "game/certificate.go",
+  "killed_audit": true,
+  "killed_pkg": true,
+  "pkg_detail": "--- FAIL: TestCheckRejectsTampering (0.00s)",
+  "seconds": 1,
+  "status": "RUN",
+  "what": "gain_bias: fixed player's strategy edge not checked either"
+ },
+ "g20": {
+  "audit_detail": "--- FAIL: TestGameCertificateMutationsOnVectors (0.01s)",
+  "file": "game/certificate.go",
+  "killed_audit": true,
+  "killed_pkg": true,
+  "pkg_detail": "--- FAIL: TestCheckRejectsTampering (0.00s)",
+  "seconds": 1,
+  "status": "RUN",
+  "what": "gain_bias: absorbing reward inverted"
+ },
+ "g21": {
+  "audit_detail": "--- FAIL: TestGameCertificateMutationsOnVectors (0.02s)",
+  "file": "game/certificate.go",
+  "killed_audit": true,
+  "killed_pkg": true,
+  "pkg_detail": "--- FAIL: TestAgainstOracle (0.00s)",
+  "seconds": 2,
+  "status": "RUN",
+  "what": "gain_bias: safety edge weight 0"
+ },
+ "g22": {
+  "audit_detail": "--- FAIL: TestGameGainBiasAndBellmanIsolatedDefects (0.00s)",
+  "file": "game/certificate.go",
+  "killed_audit": true,
+  "killed_pkg": false,
+  "pkg_detail": "",
+  "seconds": 3,
+  "status": "RUN",
+  "what": "gain_bias: long h accepted"
+ },
+ "g23": {
+  "audit_detail": "--- FAIL: TestGameCertificateMutationsOnVectors (0.02s)",
+  "file": "game/certificate.go",
+  "killed_audit": true,
+  "killed_pkg": true,
+  "pkg_detail": "--- FAIL: TestCheckRejectsTampering (0.00s)",
+  "seconds": 2,
+  "status": "RUN",
+  "what": "gain_bias: random reward not probability-weighted"
+ },
+ "g24": {
+  "audit_detail": "--- FAIL: TestGameCertificateMutationsOnVectors (0.02s)",
+  "file": "game/certificate.go",
+  "killed_audit": true,
+  "killed_pkg": false,
+  "pkg_detail": "",
+  "seconds": 3,
+  "status": "RUN",
+  "what": "parity: non-0/1 value read as 1"
+ },
+ "g25": {
+  "audit_detail": "",
+  "file": "game/certificate.go",
+  "killed_audit": false,
+  "killed_pkg": false,
+  "pkg_detail": "",
+  "seconds": 4,
+  "status": "RUN",
+  "what": "parity: region closure unchecked"
+ },
+ "g26": {
+  "audit_detail": "--- FAIL: TestGameCertificateMutationsOnVectors (0.03s)",
+  "file": "game/certificate.go",
+  "killed_audit": true,
+  "killed_pkg": true,
+  "pkg_detail": "--- FAIL: TestCheckRejectsTampering (0.00s)",
+  "seconds": 1,
+  "status": "RUN",
+  "what": "parity: cycle check on the wrong parity"
+ },
+ "g27": {
+  "audit_detail": "--- FAIL: TestGameCertificateMutationsOnVectors (0.08s)",
+  "file": "game/certificate.go",
+  "killed_audit": true,
+  "killed_pkg": true,
+  "pkg_detail": "--- FAIL: TestCheckRejectsTampering (0.00s)",
+  "seconds": 3,
+  "status": "RUN",
+  "what": "parity: cycles through equal priorities missed"
+ },
+ "g28": {
+  "audit_detail": "--- FAIL: TestGameCertificateMutationsOnVectors (0.02s)",
+  "file": "game/certificate.go",
+  "killed_audit": true,
+  "killed_pkg": true,
+  "pkg_detail": "--- FAIL: TestCheckRejectsTampering (0.00s)",
+  "seconds": 2,
+  "status": "RUN",
+  "what": "parity: Min side looks for odd cycles"
+ },
+ "g29": {
+  "audit_detail": "",
+  "file": "game/certificate.go",
+  "killed_audit": false,
+  "killed_pkg": false,
+  "pkg_detail": "",
+  "seconds": 3,
+  "status": "RUN",
+  "what": "parity: random vertices allowed"
+ },
+ "g30": {
+  "audit_detail": "--- FAIL: TestGameParityIsolatedDefects (0.00s)",
+  "file": "game/certificate.go",
+  "killed_audit": true,
+  "killed_pkg": true,
+  "pkg_detail": "--- FAIL: TestAgainstOracle (0.00s)",
+  "seconds": 2,
+  "status": "RUN",
+  "what": "B\u00fcchi: non-target priority even"
+ },
+ "g31": {
+  "audit_detail": "--- FAIL: TestGameParityIsolatedDefects (0.04s)",
+  "file": "game/certificate.go",
+  "killed_audit": true,
+  "killed_pkg": true,
+  "pkg_detail": "--- FAIL: TestAgainstOracle (0.02s)",
+  "seconds": 3,
+  "status": "RUN",
+  "what": "co-B\u00fcchi: target priority 2"
+ },
+ "g32": {
+  "audit_detail": "--- FAIL: TestGameCertificateMutationsOnVectors (0.02s)",
+  "file": "game/certificate.go",
+  "killed_audit": true,
+  "killed_pkg": true,
+  "pkg_detail": "--- FAIL: TestCheckRejectsTampering (0.00s)",
+  "seconds": 2,
+  "status": "RUN",
+  "what": "parity: cycle search disabled"
+ },
+ "g33": {
+  "audit_detail": "--- FAIL: TestGameParityIsolatedDefects (0.00s)",
+  "file": "game/certificate.go",
+  "killed_audit": true,
+  "killed_pkg": true,
+  "pkg_detail": "--- FAIL: TestCheckRejectsTampering (0.00s)",
+  "seconds": 2,
+  "status": "RUN",
+  "what": "parity: region not started from vertex 0"
+ },
+ "g34": {
+  "audit_detail": "--- FAIL: TestGameCertificateMutationsOnVectors (0.01s)",
+  "file": "game/certificate.go",
+  "killed_audit": true,
+  "killed_pkg": true,
+  "pkg_detail": "--- FAIL: TestCheckRejectsTampering (0.00s)",
+  "seconds": 1,
+  "status": "RUN",
+  "what": "gain_bias accepted unchecked"
+ },
+ "g35": {
+  "audit_detail": "--- FAIL: TestGameCertificateMutationsOnVectors (0.02s)",
+  "file": "game/certificate.go",
+  "killed_audit": true,
+  "killed_pkg": true,
+  "pkg_detail": "--- FAIL: TestCheckRejectsTampering (0.00s)",
+  "seconds": 1,
+  "status": "RUN",
+  "what": "gain_bias: vertex 0 unchecked"
+ },
+ "lp01": {
+  "audit_detail": "--- FAIL: TestLPCertificateMutationsOnVectors (2.82s)",
+  "file": "lp/check.go",
+  "killed_audit": true,
+  "killed_pkg": false,
+  "pkg_detail": "",
+  "seconds": 10,
+  "status": "RUN",
+  "what": "vector length: longer vectors accepted"
+ },
+ "lp02": {
+  "audit_detail": "--- FAIL: TestLPCertificateMutationsOnVectors (0.00s)",
+  "file": "lp/check.go",
+  "killed_audit": true,
+  "killed_pkg": false,
+  "pkg_detail": "",
+  "seconds": 6,
+  "status": "RUN",
+  "what": "vector nil-entry check disabled"
+ },
+ "lp03": {
+  "audit_detail": "--- FAIL: TestLPCertificateMutationsOnVectors (0.00s)",
+  "file": "lp/check.go",
+  "killed_audit": true,
+  "killed_pkg": true,
+  "pkg_detail": "--- FAIL: TestTable (0.00s)",
+  "seconds": 2,
+  "status": "RUN",
+  "what": "dot product skips index 0"
+ },
+ "lp04": {
+  "audit_detail": "--- FAIL: TestLPCertificateMutationsOnVectors (3.74s)",
+  "file": "lp/check.go",
+  "killed_audit": true,
+  "killed_pkg": false,
+  "pkg_detail": "",
+  "seconds": 15,
+  "status": "RUN",
+  "what": "row 0 of A x <= rhs never checked"
+ },
+ "lp05": {
+  "audit_detail": "--- FAIL: TestLPCertificateMutationsOnVectors (6.98s)",
+  "file": "lp/check.go",
+  "killed_audit": true,
+  "killed_pkg": false,
+  "pkg_detail": "",
+  "seconds": 16,
+  "status": "RUN",
+  "what": "last row of A x <= rhs never checked"
+ },
+ "lp06": {
+  "audit_detail": "--- FAIL: TestLPCertificateMutationsOnVectors (0.00s)",
+  "file": "lp/check.go",
+  "killed_audit": true,
+  "killed_pkg": true,
+  "pkg_detail": "--- FAIL: TestTable (0.00s)",
+  "seconds": 2,
+  "status": "RUN",
+  "what": "A x <= rhs made strict (rejects tight rows)"
+ },
+ "lp07": {
+  "audit_detail": "--- FAIL: TestLPCheckIsolatedDefects (0.00s)",
+  "file": "lp/check.go",
+  "killed_audit": true,
+  "killed_pkg": false,
+  "pkg_detail": "",
+  "seconds": 12,
+  "status": "RUN",
+  "what": "y[0] >= 0 never checked"
+ },
+ "lp08": {
+  "audit_detail": "--- FAIL: TestLPCertificateMutationsOnVectors (0.00s)",
+  "file": "lp/check.go",
+  "killed_audit": true,
+  "killed_pkg": true,
+  "pkg_detail": "--- FAIL: TestTable (0.00s)",
+  "seconds": 4,
+  "status": "RUN",
+  "what": "y > 0 required (rejects zeros)"
+ },
+ "lp09": {
+  "audit_detail": "--- FAIL: TestLPCheckIsolatedDefects (0.00s)",
+  "file": "lp/check.go",
+  "killed_audit": true,
+  "killed_pkg": false,
+  "pkg_detail": "",
+  "seconds": 16,
+  "status": "RUN",
+  "what": "last y entry never sign-checked"
+ },
+ "lp10": {
+  "audit_detail": "--- FAIL: TestLPCertificateMutationsOnVectors (0.00s)",
+  "file": "lp/check.go",
+  "killed_audit": true,
+  "killed_pkg": false,
+  "pkg_detail": "",
+  "seconds": 12,
+  "status": "RUN",
+  "what": "optimal: x length unchecked"
+ },
+ "lp11": {
+  "audit_detail": "--- FAIL: TestLPCertificateMutationsOnVectors (0.00s)",
+  "file": "lp/check.go",
+  "killed_audit": true,
+  "killed_pkg": false,
+  "pkg_detail": "",
+  "seconds": 13,
+  "status": "RUN",
+  "what": "optimal: y length unchecked"
+ },
+ "lp12": {
+  "audit_detail": "--- FAIL: TestLPCertificateMutationsOnVectors (6.83s)",
+  "file": "lp/check.go",
+  "killed_audit": true,
+  "killed_pkg": false,
+  "pkg_detail": "",
+  "seconds": 31,
+  "status": "RUN",
+  "what": "optimal: primal feasibility unchecked"
+ },
+ "lp13": {
+  "audit_detail": "--- FAIL: TestLPCheckIsolatedDefects (0.00s)",
+  "file": "lp/check.go",
+  "killed_audit": true,
+  "killed_pkg": false,
+  "pkg_detail": "",
+  "seconds": 30,
+  "status": "RUN",
+  "what": "optimal: y >= 0 unchecked"
+ },
+ "lp14": {
+  "audit_detail": "--- FAIL: TestLPCertificateMutationsOnVectors (3.96s)",
+  "file": "lp/check.go",
+  "killed_audit": true,
+  "killed_pkg": false,
+  "pkg_detail": "",
+  "seconds": 26,
+  "status": "RUN",
+  "what": "optimal: last column of A^T y = c unchecked"
+ },
+ "lp15": {
+  "audit_detail": "--- FAIL: TestLPCertificateMutationsOnVectors (4.88s)",
+  "file": "lp/check.go",
+  "killed_audit": true,
+  "killed_pkg": false,
+  "pkg_detail": "",
+  "seconds": 19,
+  "status": "RUN",
+  "what": "optimal: A^T y >= c only... (A^T y <= c accepted)"
+ },
+ "lp16": {
+  "audit_detail": "--- FAIL: TestLPCertificateMutationsOnVectors (3.27s)",
+  "file": "lp/check.go",
+  "killed_audit": true,
+  "killed_pkg": false,
+  "pkg_detail": "",
+  "seconds": 18,
+  "status": "RUN",
+  "what": "optimal: value check || -> &&"
+ },
+ "lp17": {
+  "audit_detail": "--- FAIL: TestLPCertificateMutationsOnVectors (6.35s)",
+  "file": "lp/check.go",
+  "killed_audit": true,
+  "killed_pkg": false,
+  "pkg_detail": "",
+  "seconds": 34,
+  "status": "RUN",
+  "what": "optimal: b^T y = value dropped"
+ },
+ "lp18": {
+  "audit_detail": "--- FAIL: TestLPCertificateMutationsOnVectors (4.47s)",
+  "file": "lp/check.go",
+  "killed_audit": true,
+  "killed_pkg": false,
+  "pkg_detail": "",
+  "seconds": 26,
+  "status": "RUN",
+  "what": "optimal: c^T x = value dropped"
+ },
+ "lp19": {
+  "audit_detail": "--- FAIL: TestLPCertificateMutationsOnVectors (0.15s)",
+  "file": "lp/check.go",
+  "killed_audit": true,
+  "killed_pkg": false,
+  "pkg_detail": "",
+  "seconds": 65,
+  "status": "RUN",
+  "what": "infeasible: y length unchecked"
+ },
+ "lp20": {
+  "audit_detail": "--- FAIL: TestLPCheckIsolatedDefects (0.00s)",
+  "file": "lp/check.go",
+  "killed_audit": true,
+  "killed_pkg": false,
+  "pkg_detail": "",
+  "seconds": 79,
+  "status": "RUN",
+  "what": "infeasible: y >= 0 unchecked"
+ },
+ "lp21": {
+  "audit_detail": "--- FAIL: TestLPCertificateMutationsOnVectors (12.44s)",
+  "file": "lp/check.go",
+  "killed_audit": true,
+  "killed_pkg": false,
+  "pkg_detail": "",
+  "seconds": 31,
+  "status": "RUN",
+  "what": "infeasible: A^T y <= 0 accepted"
+ },
+ "lp22": {
+  "audit_detail": "--- FAIL: TestLPCertificateMutationsOnVectors (14.25s)",
+  "file": "lp/check.go",
+  "killed_audit": true,
+  "killed_pkg": false,
+  "pkg_detail": "",
+  "seconds": 42,
+  "status": "RUN",
+  "what": "infeasible: b^T y = 0 accepted"
+ },
+ "lp23": {
+  "audit_detail": "--- FAIL: TestLPCertificateMutationsOnVectors (22.86s)",
+  "file": "lp/check.go",
+  "killed_audit": true,
+  "killed_pkg": false,
+  "pkg_detail": "",
+  "seconds": 53,
+  "status": "RUN",
+  "what": "infeasible: b^T y < 0 unchecked"
+ },
+ "lp24": {
+  "audit_detail": "--- FAIL: TestLPCertificateMutationsOnVectors (5.37s)",
+  "file": "lp/check.go",
+  "killed_audit": true,
+  "killed_pkg": false,
+  "pkg_detail": "",
+  "seconds": 20,
+  "status": "RUN",
+  "what": "unbounded: base point feasibility unchecked"
+ },
+ "lp25": {
+  "audit_detail": "--- FAIL: TestLPCertificateMutationsOnVectors (6.89s)",
+  "file": "lp/check.go",
+  "killed_audit": true,
+  "killed_pkg": false,
+  "pkg_detail": "",
+  "seconds": 19,
+  "status": "RUN",
+  "what": "unbounded: A d <= 0 unchecked"
+ },
+ "lp26": {
+  "audit_detail": "--- FAIL: TestLPCertificateMutationsOnVectors (6.18s)",
+  "file": "lp/check.go",
+  "killed_audit": true,
+  "killed_pkg": false,
+  "pkg_detail": "",
+  "seconds": 18,
+  "status": "RUN",
+  "what": "unbounded: c^T d = 0 accepted"
+ },
+ "lp27": {
+  "audit_detail": "--- FAIL: TestLPCertificateMutationsOnVectors (0.00s)",
+  "file": "lp/check.go",
+  "killed_audit": true,
+  "killed_pkg": false,
+  "pkg_detail": "",
+  "seconds": 9,
+  "status": "RUN",
+  "what": "unbounded: d length unchecked"
+ },
+ "lp28": {
+  "audit_detail": "--- FAIL: TestLPCertificateMutationsOnVectors (3.05s)",
+  "file": "lp/check.go",
+  "killed_audit": true,
+  "killed_pkg": false,
+  "pkg_detail": "",
+  "seconds": 16,
+  "status": "RUN",
+  "what": "unknown status accepted"
+ },
+ "lp29": {
+  "audit_detail": "--- FAIL: TestLPCertificateMutationsOnVectors (0.22s)",
+  "file": "lp/check.go",
+  "killed_audit": true,
+  "killed_pkg": true,
+  "pkg_detail": "--- FAIL: TestTable (0.07s)",
+  "seconds": 3,
+  "status": "RUN",
+  "what": "col(j) reads column 0"
+ },
+ "lp30": {
+  "audit_detail": "--- FAIL: TestLPCertificateMutationsOnVectors (0.14s)",
+  "file": "lp/check.go",
+  "killed_audit": true,
+  "killed_pkg": false,
+  "pkg_detail": "",
+  "seconds": 11,
+  "status": "RUN",
+  "what": "unbounded: x length unchecked"
+ },
+ "s01": {
+  "audit_detail": "--- FAIL: TestSymbolicHandCertificatesFalseClaims (0.00s)",
+  "file": "symbolic/certificate.go",
+  "killed_audit": true,
+  "killed_pkg": false,
+  "pkg_detail": "",
+  "seconds": 38,
+  "status": "RUN",
+  "what": "negative multipliers accepted"
+ },
+ "s02": {
+  "audit_detail": "--- FAIL: TestSymbolicObligationMutations (6.11s)",
+  "file": "symbolic/certificate.go",
+  "killed_audit": true,
+  "killed_pkg": false,
+  "pkg_detail": "",
+  "seconds": 40,
+  "status": "RUN",
+  "what": "fewer multipliers than premises accepted"
+ },
+ "s03": {
+  "audit_detail": "--- FAIL: TestSymbolicObligationMutations (3.78s)",
+  "file": "symbolic/certificate.go",
+  "killed_audit": true,
+  "killed_pkg": true,
+  "pkg_detail": "--- FAIL: TestCertificateTamperingIsRejected (0.12s)",
+  "seconds": 7,
+  "status": "RUN",
+  "what": "vacuous: negative combination accepted"
+ },
+ "s04": {
+  "audit_detail": "--- FAIL: TestSymbolicObligationMutations (4.93s)",
+  "file": "symbolic/certificate.go",
+  "killed_audit": true,
+  "killed_pkg": false,
+  "pkg_detail": "",
+  "seconds": 43,
+  "status": "RUN",
+  "what": "vacuous: bound 0 accepted (0 <= 0 is no contradiction)"
+ },
+ "s05": {
+  "audit_detail": "--- FAIL: TestSymbolicObligationMutations (5.03s)",
+  "file": "symbolic/certificate.go",
+  "killed_audit": true,
+  "killed_pkg": false,
+  "pkg_detail": "",
+  "seconds": 44,
+  "status": "RUN",
+  "what": "combination may differ from the goal"
+ },
+ "s06": {
+  "audit_detail": "",
+  "file": "symbolic/certificate.go",
+  "killed_audit": false,
+  "killed_pkg": true,
+  "pkg_detail": "--- FAIL: TestChvatalGomoryRounding (0.00s)",
+  "seconds": 7,
+  "status": "RUN",
+  "what": "rounding with a non-integral goal accepted"
+ },
+ "s07": {
+  "audit_detail": "--- FAIL: TestSymbolicHandCertificatesIsolateEachRule (0.00s)",
+  "file": "symbolic/certificate.go",
+  "killed_audit": true,
+  "killed_pkg": false,
+  "pkg_detail": "",
+  "seconds": 51,
+  "status": "RUN",
+  "what": "rounding truncates toward 0 (ceil for negatives)"
+ },
+ "s08": {
+  "audit_detail": "--- FAIL: TestSymbolicHandCertificatesIsolateEachRule (0.00s)",
+  "file": "symbolic/certificate.go",
+  "killed_audit": true,
+  "killed_pkg": false,
+  "pkg_detail": "",
+  "seconds": 46,
+  "status": "RUN",
+  "what": "rounding one too far (floor - 1)"
+ },
+ "s09": {
+  "audit_detail": "--- FAIL: TestSymbolicClaimMutations (0.30s)",
+  "file": "symbolic/certificate.go",
+  "killed_audit": true,
+  "killed_pkg": true,
+  "pkg_detail": "--- FAIL: TestCertificateTamperingIsRejected (0.24s)",
+  "seconds": 8,
+  "status": "RUN",
+  "what": "final bound unchecked"
+ },
+ "s10": {
+  "audit_detail": "--- FAIL: TestSymbolicObligationMutations (0.04s)",
+  "file": "symbolic/certificate.go",
+  "killed_audit": true,
+  "killed_pkg": true,
+  "pkg_detail": "--- FAIL: TestCertificateTamperingIsRejected (0.05s)",
+  "seconds": 3,
+  "status": "RUN",
+  "what": "equalities read as <= only"
+ },
+ "s11": {
+  "audit_detail": "--- FAIL: TestSymbolicObligationMutations (0.05s)",
+  "file": "symbolic/certificate.go",
+  "killed_audit": true,
+  "killed_pkg": true,
+  "pkg_detail": "--- FAIL: TestCertificateTamperingIsRejected (0.05s)",
+  "seconds": 3,
+  "status": "RUN",
+  "what": "after(): unchanged variables dropped"
+ },
+ "s12": {
+  "audit_detail": "--- FAIL: TestSymbolicObligationMutations (0.14s)",
+  "file": "symbolic/certificate.go",
+  "killed_audit": true,
+  "killed_pkg": true,
+  "pkg_detail": "--- FAIL: TestCertificateTamperingIsRejected (0.10s)",
+  "seconds": 4,
+  "status": "RUN",
+  "what": "after(): update constant sign flipped"
+ },
+ "s13": {
+  "audit_detail": "--- FAIL: TestSymbolicObligationMutations (0.17s)",
+  "file": "symbolic/certificate.go",
+  "killed_audit": true,
+  "killed_pkg": true,
+  "pkg_detail": "--- FAIL: TestRetryTerminatesWithinItsBudget (0.12s)",
+  "seconds": 39,
+  "status": "RUN",
+  "what": "ranking constant sign flipped"
+ },
+ "s14": {
+  "audit_detail": "--- FAIL: TestSymbolicClaimMutations (0.23s)",
+  "file": "symbolic/certificate.go",
+  "killed_audit": true,
+  "killed_pkg": false,
+  "pkg_detail": "",
+  "seconds": 49,
+  "status": "RUN",
+  "what": "model hash unchecked"
+ },
+ "s15": {
+  "audit_detail": "--- FAIL: TestSymbolicObligationMutations (3.75s)",
+  "file": "symbolic/certificate.go",
+  "killed_audit": true,
+  "killed_pkg": true,
+  "pkg_detail": "--- FAIL: TestCertificateTamperingIsRejected (0.14s)",
+  "seconds": 6,
+  "status": "RUN",
+  "what": "init obligations skipped"
+ },
+ "s16": {
+  "audit_detail": "--- FAIL: TestSymbolicObligationMutations (4.49s)",
+  "file": "symbolic/certificate.go",
+  "killed_audit": true,
+  "killed_pkg": true,
+  "pkg_detail": "--- FAIL: TestCertificateTamperingIsRejected (0.11s)",
+  "seconds": 7,
+  "status": "RUN",
+  "what": "step obligations unchecked"
+ },
+ "s17": {
+  "audit_detail": "--- FAIL: TestSymbolicObligationMutations (0.04s)",
+  "file": "symbolic/certificate.go",
+  "killed_audit": true,
+  "killed_pkg": true,
+  "pkg_detail": "--- FAIL: TestCertificateTamperingIsRejected (0.04s)",
+  "seconds": 2,
+  "status": "RUN",
+  "what": "step goal is the source invariant"
+ },
+ "s18": {
+  "audit_detail": "--- FAIL: TestSymbolicObligationMutations (0.05s)",
+  "file": "symbolic/certificate.go",
+  "killed_audit": true,
+  "killed_pkg": true,
+  "pkg_detail": "--- FAIL: TestCertificateTamperingIsRejected (0.04s)",
+  "seconds": 2,
+  "status": "RUN",
+  "what": "pre(): target invariant assumed (circular)"
+ },
+ "s19": {
+  "audit_detail": "--- FAIL: TestSymbolicObligationMutations (3.07s)",
+  "file": "symbolic/certificate.go",
+  "killed_audit": true,
+  "killed_pkg": true,
+  "pkg_detail": "--- FAIL: TestCertificateTamperingIsRejected (0.12s)",
+  "seconds": 5,
+  "status": "RUN",
+  "what": "claimed properties unchecked"
+ },
+ "s20": {
+  "audit_detail": "--- FAIL: TestSymbolicObligationMutations (5.66s)",
+  "file": "symbolic/certificate.go",
+  "killed_audit": true,
+  "killed_pkg": true,
+  "pkg_detail": "--- FAIL: TestCertificateTamperingIsRejected (0.08s)",
+  "seconds": 8,
+  "status": "RUN",
+  "what": "properties checked at the wrong locations"
+ },
+ "s21": {
+  "audit_detail": "--- FAIL: TestSymbolicObligationMutations (4.38s)",
+  "file": "symbolic/certificate.go",
+  "killed_audit": true,
+  "killed_pkg": false,
+  "pkg_detail": "",
+  "seconds": 36,
+  "status": "RUN",
+  "what": "determinism unchecked"
+ },
+ "s22": {
+  "audit_detail": "--- FAIL: TestSymbolicObligationMutations (3.10s)",
+  "file": "symbolic/certificate.go",
+  "killed_audit": true,
+  "killed_pkg": false,
+  "pkg_detail": "",
+  "seconds": 35,
+  "status": "RUN",
+  "what": "determinism skips adjacent pairs"
+ },
+ "s23": {
+  "audit_detail": "--- FAIL: TestSymbolicClaimMutations (0.30s)",
+  "file": "symbolic/certificate.go",
+  "killed_audit": true,
+  "killed_pkg": false,
+  "pkg_detail": "",
+  "seconds": 34,
+  "status": "RUN",
+  "what": "short level list accepted (would panic)"
+ },
+ "s24": {
+  "audit_detail": "",
+  "file": "symbolic/certificate.go",
+  "killed_audit": false,
+  "killed_pkg": true,
+  "pkg_detail": "--- FAIL: TestCertificateTamperingIsRejected (0.11s)",
+  "seconds": 8,
+  "status": "RUN",
+  "what": "dead transitions unchecked"
+ },
+ "s25": {
+  "audit_detail": "--- FAIL: TestSymbolicHandCertificatesFalseClaims (0.00s)",
+  "file": "symbolic/certificate.go",
+  "killed_audit": true,
+  "killed_pkg": false,
+  "pkg_detail": "",
+  "seconds": 42,
+  "status": "RUN",
+  "what": "ranking decrease of 0 accepted"
+ },
+ "s26": {
+  "audit_detail": "--- FAIL: TestSymbolicObligationMutations (15.08s)",
+  "file": "symbolic/certificate.go",
+  "killed_audit": true,
+  "killed_pkg": false,
+  "pkg_detail": "",
+  "seconds": 98,
+  "status": "RUN",
+  "what": "ranking lower bound unchecked"
+ },
+ "s27": {
+  "audit_detail": "--- FAIL: TestSymbolicHandCertificatesFalseClaims (0.00s)",
+  "file": "symbolic/certificate.go",
+  "killed_audit": true,
+  "killed_pkg": false,
+  "pkg_detail": "",
+  "seconds": 40,
+  "status": "RUN",
+  "what": "lexicographic: earlier components may increase"
+ },
+ "s28": {
+  "audit_detail": "--- FAIL: TestSymbolicClaimMutations (0.21s)",
+  "file": "symbolic/certificate.go",
+  "killed_audit": true,
+  "killed_pkg": true,
+  "pkg_detail": "panic: test timed out after 10m0s",
+  "seconds": 687,
+  "status": "RUN",
+  "what": "within: f <= Within (off by one)"
+ },
+ "s29": {
+  "audit_detail": "--- FAIL: TestSymbolicObligationMutations (9.36s)",
+  "file": "symbolic/certificate.go",
+  "killed_audit": true,
+  "killed_pkg": false,
+  "pkg_detail": "",
+  "seconds": 55,
+  "status": "RUN",
+  "what": "within: f >= 0 before entering the target unchecked"
+ },
+ "s30": {
+  "audit_detail": "--- FAIL: TestSymbolicHandCertificatesIsolateEachRule (0.00s)",
+  "file": "symbolic/certificate.go",
+  "killed_audit": true,
+  "killed_pkg": false,
+  "pkg_detail": "",
+  "seconds": 236,
+  "status": "RUN",
+  "what": "deadlock: guard negation off by one (unsound)"
+ },
+ "s31": {
+  "audit_detail": "--- FAIL: TestSymbolicObligationMutations (8.83s)",
+  "file": "symbolic/certificate.go",
+  "killed_audit": true,
+  "killed_pkg": true,
+  "pkg_detail": "--- FAIL: TestCertificateTamperingIsRejected (0.14s)",
+  "seconds": 12,
+  "status": "RUN",
+  "what": "deadlock cases skipped"
+ },
+ "s32": {
+  "audit_detail": "--- FAIL: TestSymbolicObligationMutations (0.16s)",
+  "file": "symbolic/certificate.go",
+  "killed_audit": true,
+  "killed_pkg": true,
+  "pkg_detail": "--- FAIL: TestCertificateTamperingIsRejected (0.11s)",
+  "seconds": 4,
+  "status": "RUN",
+  "what": "deadlock checked at target locations only"
+ },
+ "s33": {
+  "audit_detail": "",
+  "file": "symbolic/certificate.go",
+  "killed_audit": false,
+  "killed_pkg": false,
+  "pkg_detail": "",
+  "seconds": 39,
+  "status": "RUN",
+  "what": "invariant may name unknown variables"
+ },
+ "s34": {
+  "audit_detail": "--- FAIL: TestSymbolicHandCertificatesFalseClaims (0.00s)",
+  "file": "symbolic/certificate.go",
+  "killed_audit": true,
+  "killed_pkg": false,
+  "pkg_detail": "",
+  "seconds": 37,
+  "status": "RUN",
+  "what": "model not validated"
+ },
+ "s35": {
+  "audit_detail": "--- FAIL: TestSymbolicObligationMutations (0.06s)",
+  "file": "symbolic/certificate.go",
+  "killed_audit": true,
+  "killed_pkg": true,
+  "pkg_detail": "--- FAIL: TestCertificateTamperingIsRejected (0.06s)",
+  "seconds": 2,
+  "status": "RUN",
+  "what": "ckLin bound uses the wrong scale"
+ },
+ "s36": {
+  "audit_detail": "--- FAIL: TestSymbolicObligationMutations (5.34s)",
+  "file": "symbolic/certificate.go",
+  "killed_audit": true,
+  "killed_pkg": false,
+  "pkg_detail": "",
+  "seconds": 47,
+  "status": "RUN",
+  "what": "within: initial bound unchecked"
+ },
+ "s37": {
+  "audit_detail": "--- FAIL: TestSymbolicObligationMutations (6.33s)",
+  "file": "symbolic/certificate.go",
+  "killed_audit": true,
+  "killed_pkg": true,
+  "pkg_detail": "--- FAIL: TestCertificateTamperingIsRejected (0.13s)",
+  "seconds": 9,
+  "status": "RUN",
+  "what": "deadlock obligations unchecked"
+ }
+}
