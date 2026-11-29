@@ -53,11 +53,11 @@ func TestAuditChoiceRefusals(t *testing.T) {
 	}
 }
 
-// CONFIRMED (gap in the refusal, minor): the check that no alternative is a failure asks System.Fault about
-// Fact(alt, nil), the name alone. A Fault that reads the fact's data (documented: "a store's fault a command reports
-// in its fact") is not consulted on the data the choice really answers. Outside the liveness exploration (StrongFair,
-// Adversarial, the quantitative questions) such a choice is accepted: an outcome the System counts as the outside
-// failing is the controller's to pick. (BuildArena(live) refuses it: the fault counter moves.)
+// FIXED (was CONFIRMED, gap in the refusal): the check that no alternative is a failure asked System.Fault about
+// Fact(alt, nil), the name alone, so a Fault that reads the fact's data ("a store's fault a command reports in its
+// fact") was not consulted on the data the choice really answers, and outside the liveness exploration such a choice
+// was accepted. The builder now asks System.Fault about the fact the choice answers, and refuses a choice answered
+// with data at all (a host answers with the alternative alone: Policy.Answer).
 func TestAuditChoiceFaultByDataAccepted(t *testing.T) {
 	sys := choiceWith(func(w iw) []Outcome[iw] {
 		return []Outcome[iw]{{Fact: Fact("good", "store fault"), World: w}, {Fact: Fact("bad", nil), World: w}}
@@ -65,16 +65,15 @@ func TestAuditChoiceFaultByDataAccepted(t *testing.T) {
 	if !sys.fault(Fact("good", "store fault")) {
 		t.Fatal("the fixture's fact is no failure")
 	}
-	a, err := BuildArena(Game[iw]{Sys: sys}, false)
-	if err != nil {
-		t.Fatalf("fixed? refused: %v", err)
-	}
-	for _, v := range a.V {
-		if v.Owner == Max {
-			t.Logf("BUG: controller vertex with alternatives %q, the first a failure by System.Fault", v.Alts)
+	for _, live := range []bool{false, true} {
+		if _, err := BuildArena(Game[iw]{Sys: sys}, live); err == nil || !strings.Contains(err.Error(), "calls a failure") {
+			t.Fatalf("live %v: %v", live, err)
 		}
 	}
-	if _, err := BuildArena(Game[iw]{Sys: sys}, true); err == nil {
-		t.Fatal("live: accepted too")
+	data := choiceWith(func(w iw) []Outcome[iw] {
+		return []Outcome[iw]{{Fact: Fact("good", "detail"), World: w}, {Fact: Fact("bad", nil), World: w}}
+	}, nil, "good", "bad")
+	if _, err := BuildArena(Game[iw]{Sys: data}, false); err == nil || !strings.Contains(err.Error(), "with data") {
+		t.Fatalf("data: %v", err)
 	}
 }

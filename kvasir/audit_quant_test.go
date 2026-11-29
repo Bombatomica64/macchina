@@ -57,47 +57,34 @@ func TestAuditAcyclicSolverRefusesCycles(t *testing.T) {
 	}
 }
 
-// CONFIRMED (nit): Game.Probabilities are parsed with big.Rat.SetString, which reads a leading 0 as octal: "010/32"
-// is 8/32 = 1/4, and is reported "P(...) = 1/4 (assumed)". A distribution written with a leading zero can be accepted
-// with other numbers than the ones written (here it sums to 1 only because of the misreading).
+// FIXED (was CONFIRMED, nit): Game.Probabilities were parsed with big.Rat.SetString, which reads a leading 0 as
+// octal ("010/32" was 8/32) and accepts signs, underscores, 0x and exponents. They are now n or n/d in decimal digits,
+// a leading zero decimal as written; and a distribution declared for a choice point is refused, not ignored.
 func TestAuditProbabilityLeadingZeroIsOctal(t *testing.T) {
-	probs, text, err := parseProbabilities(map[string]map[string]string{"push": {"ok": "1/2", "transient": "010/32", "rejected": "1/4"}})
-	if err != nil {
-		t.Fatalf("fixed? %v", err)
+	_, _, err := parseProbabilities(map[string]map[string]string{"push": {"ok": "1/2", "transient": "010/32", "rejected": "1/4"}})
+	if err == nil || !strings.Contains(err.Error(), "sum to 17/16") {
+		t.Fatalf("010/32 is 10/32: %v", err)
 	}
-	if probs["push"]["transient"].Cmp(big.NewRat(1, 4)) != 0 {
-		t.Fatalf("fixed? transient %s", probs["push"]["transient"].RatString())
+	probs, _, err := parseProbabilities(map[string]map[string]string{"push": {"ok": "1/2", "transient": "08/032", "rejected": "1/4"}})
+	if err != nil || probs["push"]["transient"].Cmp(big.NewRat(1, 4)) != 0 {
+		t.Fatalf("08/032 is 1/4: %v %v", err, probs)
 	}
-	t.Logf("written 010/32, assumed: %s", strings.Join(text, "; "))
-	// what is refused, as documented
-	for _, bad := range []map[string]string{{"ok": "0.5", "x": "1/2"}, {"ok": "1/2"}, {"ok": "3/2", "x": "-1/2"}, {"ok": "1", "x": "0"}, {"ok": "1/0"}} {
+	for _, bad := range []map[string]string{{"ok": "0.5", "x": "1/2"}, {"ok": "1/2"}, {"ok": "3/2", "x": "-1/2"}, {"ok": "1", "x": "0"},
+		{"ok": "1/0"}, {"ok": "+1/2", "x": "1/2"}, {"ok": "0x1/2", "x": "1/2"}, {"ok": "1_0/20", "x": "1/2"}, {"ok": "1e0"},
+		{"ok": " 1/2", "x": "1/2"}, {"ok": "1/", "x": "1/1"}, {"ok": "/2", "x": "1/2"}, {"ok": "1/2/1", "x": "1/2"}} {
 		if _, _, err := parseProbabilities(map[string]map[string]string{"push": bad}); err == nil {
 			t.Errorf("accepted %v", bad)
 		}
 	}
 }
 
-// CONFIRMED (nit): a distribution declared for a choice point ("choose:<point>") is silently ignored: the choice stays
-// the controller's, and the probabilities are still listed as assumptions of every quantitative answer.
+// FIXED (was CONFIRMED, nit): a distribution declared for a choice point ("choose:<point>") was silently ignored (the
+// choice stayed the controller's, the probabilities still listed as assumptions). It is refused.
 func TestAuditDistributionOnAChoicePointIgnored(t *testing.T) {
 	g := Game[iw]{Sys: chooser(1), Probabilities: map[string]map[string]string{"choose:p": {"good": "1/2", "bad": "1/2"}}}
-	a, err := BuildArena(g, false)
-	if err != nil {
-		t.Fatalf("fixed? refused: %v", err)
+	if _, err := BuildArena(g, false); err == nil || !strings.Contains(err.Error(), `a distribution for the choice point "p"`) {
+		t.Fatalf("accepted: %v", err)
 	}
-	max := 0
-	for _, v := range a.V {
-		if v.Owner == Max {
-			max++
-		}
-		if v.Owner == Random {
-			t.Fatal("fixed? the choice became chance")
-		}
-	}
-	if max != 1 || len(a.Assumptions) == 0 {
-		t.Fatalf("controller vertices %d, assumptions %v", max, a.Assumptions)
-	}
-	t.Logf("still reported: %v", a.Assumptions)
 }
 
 // amongArena: Init r0 (chance, 1/2 each) to v0 or a gadget. v0 (key K1) chooses p → v1 or q → v2. v1 and v2 share the

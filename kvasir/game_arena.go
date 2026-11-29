@@ -133,6 +133,11 @@ func BuildArena[W any](g Game[W], live bool) (*GameArena[W], error) {
 	if err != nil {
 		return nil, err
 	}
+	for cmdName := range probs {
+		if point, ok := strings.CutPrefix(cmdName, ChoosePrefix); ok {
+			return nil, fmt.Errorf("kvasir: %s: a distribution for the choice point %q: a choice is the controller's, never chance (leave it out of Probabilities, or model the decision as a command whose outcomes are the environment's)", sys.Name, point)
+		}
+	}
 	if g.Assumption != "" && len(assumptions) > 0 {
 		assumptions = append([]string{"source: " + g.Assumption}, assumptions...)
 	}
@@ -161,9 +166,15 @@ func BuildArena[W any](g Game[W], live bool) (*GameArena[W], error) {
 		a.parent, a.via = append(a.parent, parent), append(a.via, via)
 		return i, nil
 	}
+	// the initial states, each once: System.Initial may repeat a world (CheckWhole and System.Check explore it once)
+	var initial []int
 	for r, w := range sys.Initial {
-		if _, err := add(SysState[W]{World: w}, -1, r); err != nil {
+		i, err := add(SysState[W]{World: w}, -1, r)
+		if err != nil {
 			return nil, err
+		}
+		if !slices.Contains(initial, i) {
+			initial = append(initial, i)
 		}
 	}
 	succ := [][]int{}
@@ -192,8 +203,8 @@ func BuildArena[W any](g Game[W], live bool) (*GameArena[W], error) {
 	if err := a.vertices(probs, succ); err != nil {
 		return nil, err
 	}
-	for r := range sys.Initial {
-		a.Init = append(a.Init, a.vertex[r])
+	for _, i := range initial {
+		a.Init = append(a.Init, a.vertex[i])
 	}
 	return a, nil
 }
@@ -206,9 +217,9 @@ func parseProbabilities(p map[string]map[string]string) (map[string]map[string]*
 		sum := new(big.Rat)
 		out[cmdName] = map[string]*big.Rat{}
 		for _, fact := range slices.Sorted(mapKeys(p[cmdName])) {
-			r, ok := new(big.Rat).SetString(p[cmdName][fact])
-			if !ok || strings.ContainsAny(p[cmdName][fact], ".eE") {
-				return nil, nil, fmt.Errorf("kvasir: unsupported: probability of %s → %s is %q, not an exact rational", cmdName, fact, p[cmdName][fact])
+			r, ok := parseRat(p[cmdName][fact])
+			if !ok {
+				return nil, nil, fmt.Errorf("kvasir: unsupported: probability of %s → %s is %q, not an exact rational written n or n/d in decimal digits", cmdName, fact, p[cmdName][fact])
 			}
 			if r.Sign() <= 0 {
 				return nil, nil, fmt.Errorf("kvasir: unsupported: probability of %s → %s is %s, not positive (leave an impossible outcome out of the model)", cmdName, fact, r.RatString())
@@ -222,6 +233,27 @@ func parseProbabilities(p map[string]map[string]string) (map[string]map[string]*
 		}
 	}
 	return out, text, nil
+}
+
+// parseRat reads n or n/d, each a run of decimal digits (leading zeros are decimal, as written: big.Rat.SetString
+// would read 010 as octal and accept signs, underscores, 0x and exponents), d not zero.
+func parseRat(s string) (*big.Rat, bool) {
+	num, den, frac := strings.Cut(s, "/")
+	digits := func(t string) bool {
+		return t != "" && !strings.ContainsFunc(t, func(r rune) bool { return r < '0' || r > '9' })
+	}
+	if !digits(num) || frac && !digits(den) {
+		return nil, false
+	}
+	n, _ := new(big.Int).SetString(num, 10)
+	d := big.NewInt(1)
+	if frac {
+		d.SetString(den, 10)
+	}
+	if d.Sign() == 0 {
+		return nil, false
+	}
+	return new(big.Rat).SetFrac(n, d), true
 }
 
 func mapKeys[K comparable, V any](m map[K]V) func(func(K) bool) {
@@ -350,8 +382,13 @@ func (a *GameArena[W]) vertices(probs map[string]map[string]*big.Rat, succ [][]i
 					return fmt.Errorf("kvasir: %s: %s's choice point %q answered %q, not its alternative %d of %q: a choice's outcomes are exactly its alternatives (ChoiceOutcomes)",
 						sys.Name, e.Member, point, fact, e.Index, arg.Alts)
 				}
-				if sys.fault(Fact(fact, nil)) {
-					return fmt.Errorf("kvasir: %s: %s's choice point %q has alternative %q, which System.Fault calls a failure: the environment's, not a choice", sys.Name, e.Member, point, fact)
+				// the fact the choice really answers (its data too: System.Fault may read it), as move takes it
+				answered := sys.member(e.Member).effect(s.World, s.Running[e.Member].Run, cmd)[e.Index].Fact
+				if sys.fault(answered) {
+					return fmt.Errorf("kvasir: %s: %s's choice point %q answers alternative %q with a fact System.Fault calls a failure: the environment's, not a choice", sys.Name, e.Member, point, fact)
+				}
+				if answered.Data != nil {
+					return fmt.Errorf("kvasir: %s: %s's choice point %q answers alternative %q with data %v: a host answers a choice with the alternative alone (Policy.Answer, ChoiceOutcomes)", sys.Name, e.Member, point, fact, answered.Data)
 				}
 				if a.Live && a.States[succ[i][k]].Faults != s.Faults {
 					return fmt.Errorf("kvasir: %s: a choice counted as a fault", sys.Name)
