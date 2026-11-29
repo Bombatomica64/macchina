@@ -1,0 +1,204 @@
+lp01 pkg survived | audit KILLED | vector length: longer vectors accepted
+lp02 pkg survived | audit KILLED | vector nil-entry check disabled
+lp03 pkg KILLED | audit KILLED | dot product skips index 0
+lp04 pkg survived | audit KILLED | row 0 of A x <= rhs never checked
+lp05 pkg survived | audit KILLED | last row of A x <= rhs never checked
+lp06 pkg KILLED | audit KILLED | A x <= rhs made strict (rejects tight rows)
+lp07 pkg survived | audit survived | y[0] >= 0 never checked
+lp08 pkg KILLED | audit KILLED | y > 0 required (rejects zeros)
+lp09 pkg survived | audit KILLED | last y entry never sign-checked
+lp10 pkg survived | audit KILLED | optimal: x length unchecked
+lp11 pkg survived | audit KILLED | optimal: y length unchecked
+lp12 pkg survived | audit KILLED | optimal: primal feasibility unchecked
+lp13 pkg survived | audit KILLED | optimal: y >= 0 unchecked
+lp14 pkg survived | audit KILLED | optimal: last column of A^T y = c unchecked
+lp15 pkg survived | audit KILLED | optimal: A^T y >= c only... (A^T y <= c accepted)
+lp16 pkg survived | audit KILLED | optimal: value check || -> &&
+lp17 pkg survived | audit KILLED | optimal: b^T y = value dropped
+lp18 pkg survived | audit KILLED | optimal: c^T x = value dropped
+lp19 pkg survived | audit KILLED | infeasible: y length unchecked
+lp20 pkg survived | audit KILLED | infeasible: y >= 0 unchecked
+lp21 pkg survived | audit KILLED | infeasible: A^T y <= 0 accepted
+lp22 pkg survived | audit KILLED | infeasible: b^T y = 0 accepted
+lp23 pkg survived | audit KILLED | infeasible: b^T y < 0 unchecked
+lp24 pkg survived | audit KILLED | unbounded: base point feasibility unchecked
+lp25 pkg survived | audit KILLED | unbounded: A d <= 0 unchecked
+lp26 pkg survived | audit KILLED | unbounded: c^T d = 0 accepted
+lp27 pkg survived | audit KILLED | unbounded: d length unchecked
+lp28 pkg survived | audit KILLED | unknown status accepted
+lp29 pkg KILLED | audit KILLED | col(j) reads column 0
+lp30 pkg survived | audit KILLED | unbounded: x length unchecked
+g01 pkg survived | audit KILLED | values length: extra values accepted
+g02 pkg survived | audit KILLED | missing value accepted (nil deref later)
+g03 pkg survived | audit KILLED | strategy edge of another vertex accepted
+g04 pkg survived | audit KILLED | strategy at vertex 0 not validated
+g05 pkg KILLED | audit KILLED | probabilities ignored when unresolved
+g06 pkg KILLED | audit KILLED | Chance resolution inverted
+g07 pkg survived | audit KILLED | bellman accepted for any objective with a lambda
+g08 pkg KILLED | audit KILLED | bellman: random vertex value may exceed the average
+g09 pkg KILLED | audit KILLED | bellman: Max takes the min
+g10 pkg KILLED | audit KILLED | bellman: Min takes the max
+g11 pkg KILLED | audit KILLED | bellman: v = ext unchecked (only attainment)
+g12 pkg KILLED | audit KILLED | bellman: strategy attainment unchecked
+g13 pkg KILLED | audit KILLED | bellman: weight subtracted
+g14 pkg KILLED | audit KILLED | gain_bias: lower side disabled (sgn 0)
+g15 pkg KILLED | audit KILLED | gain_bias: upper side disabled (sgn 0)
+g16 pkg KILLED | audit KILLED | gain_bias: fixed players swapped
+g17 pkg KILLED | audit KILLED | gain_bias: gain inequality unchecked
+g18 pkg KILLED | audit KILLED | gain_bias: bias inequality unchecked
+g19 pkg KILLED | audit KILLED | gain_bias: fixed player's strategy edge not checked either
+g20 pkg KILLED | audit KILLED | gain_bias: absorbing reward inverted
+g21 pkg KILLED | audit KILLED | gain_bias: safety edge weight 0
+g22 pkg survived | audit survived | gain_bias: long h accepted
+g23 pkg KILLED | audit KILLED | gain_bias: random reward not probability-weighted
+g24 pkg survived | audit KILLED | parity: non-0/1 value read as 1
+g25 pkg survived | audit survived | parity: region closure unchecked
+g26 pkg KILLED | audit KILLED | parity: cycle check on the wrong parity
+g27 pkg KILLED | audit KILLED | parity: cycles through equal priorities missed
+g28 pkg KILLED | audit KILLED | parity: Min side looks for odd cycles
+g29 pkg survived | audit survived | parity: random vertices allowed
+g30 pkg KILLED | audit KILLED | Büchi: non-target priority even
+g31 pkg KILLED | audit KILLED | co-Büchi: target priority 2
+g32 pkg KILLED | audit KILLED | parity: cycle search disabled
+g33 pkg KILLED | audit KILLED | parity: region not started from vertex 0
+g34 pkg KILLED | audit KILLED | gain_bias accepted unchecked
+g35 pkg KILLED | audit KILLED | gain_bias: vertex 0 unchecked
+s01 pkg survived | audit survived | negative multipliers accepted
+s02 pkg survived | audit KILLED | fewer multipliers than premises accepted
+s03 pkg KILLED | audit KILLED | vacuous: negative combination accepted
+s04 pkg survived | audit KILLED | vacuous: bound 0 accepted (0 <= 0 is no contradiction)
+s05 pkg survived | audit KILLED | combination may differ from the goal
+s06 pkg KILLED | audit survived | rounding with a non-integral goal accepted
+s07 pkg survived | audit KILLED | rounding truncates toward 0 (ceil for negatives)
+s08 pkg survived | audit KILLED | rounding one too far (floor - 1)
+s09 pkg KILLED | audit KILLED | final bound unchecked
+s10 pkg KILLED | audit KILLED | equalities read as <= only
+s11 pkg KILLED | audit KILLED | after(): unchanged variables dropped
+s12 pkg KILLED | audit KILLED | after(): update constant sign flipped
+s13 pkg KILLED | audit KILLED | ranking constant sign flipped
+s14 pkg survived | audit KILLED | model hash unchecked
+s15 pkg KILLED | audit KILLED | init obligations skipped
+s16 pkg KILLED | audit KILLED | step obligations unchecked
+s17 pkg KILLED | audit KILLED | step goal is the source invariant
+s18 pkg KILLED | audit KILLED | pre(): target invariant assumed (circular)
+s19 pkg KILLED | audit KILLED | claimed properties unchecked
+s20 pkg KILLED | audit KILLED | properties checked at the wrong locations
+s21 pkg survived | audit KILLED | determinism unchecked
+s22 pkg survived | audit KILLED | determinism skips adjacent pairs
+s23 pkg survived | audit KILLED | short level list accepted (would panic)
+s24 pkg KILLED | audit survived | dead transitions unchecked
+s25 pkg survived | audit survived | ranking decrease of 0 accepted
+s26 pkg survived | audit KILLED | ranking lower bound unchecked
+s27 pkg survived | audit survived | lexicographic: earlier components may increase
+s28 pkg KILLED | audit KILLED | within: f <= Within (off by one)
+s29 pkg survived | audit KILLED | within: f >= 0 before entering the target unchecked
+s30 pkg survived | audit KILLED | deadlock: guard negation off by one (unsound)
+s31 pkg KILLED | audit KILLED | deadlock cases skipped
+s32 pkg KILLED | audit KILLED | deadlock checked at target locations only
+s33 pkg survived | audit survived | invariant may name unknown variables
+s34 pkg survived | audit survived | model not validated
+s35 pkg KILLED | audit KILLED | ckLin bound uses the wrong scale
+s36 pkg survived | audit KILLED | within: initial bound unchecked
+s37 pkg KILLED | audit KILLED | deadlock obligations unchecked
+lp01 pkg survived | audit KILLED | vector length: longer vectors accepted
+lp02 pkg survived | audit KILLED | vector nil-entry check disabled
+lp03 pkg KILLED | audit KILLED | dot product skips index 0
+lp04 pkg survived | audit KILLED | row 0 of A x <= rhs never checked
+lp05 pkg survived | audit KILLED | last row of A x <= rhs never checked
+lp06 pkg KILLED | audit KILLED | A x <= rhs made strict (rejects tight rows)
+lp07 pkg survived | audit survived | y[0] >= 0 never checked
+lp08 pkg KILLED | audit KILLED | y > 0 required (rejects zeros)
+lp09 pkg survived | audit KILLED | last y entry never sign-checked
+lp10 pkg survived | audit KILLED | optimal: x length unchecked
+lp11 pkg survived | audit KILLED | optimal: y length unchecked
+lp12 pkg survived | audit KILLED | optimal: primal feasibility unchecked
+lp13 pkg survived | audit KILLED | optimal: y >= 0 unchecked
+lp14 pkg survived | audit KILLED | optimal: last column of A^T y = c unchecked
+lp15 pkg survived | audit KILLED | optimal: A^T y >= c only... (A^T y <= c accepted)
+lp16 pkg survived | audit KILLED | optimal: value check || -> &&
+lp17 pkg survived | audit KILLED | optimal: b^T y = value dropped
+lp18 pkg survived | audit KILLED | optimal: c^T x = value dropped
+lp19 pkg survived | audit KILLED | infeasible: y length unchecked
+lp20 pkg survived | audit KILLED | infeasible: y >= 0 unchecked
+lp21 pkg survived | audit KILLED | infeasible: A^T y <= 0 accepted
+lp22 pkg survived | audit KILLED | infeasible: b^T y = 0 accepted
+lp23 pkg survived | audit KILLED | infeasible: b^T y < 0 unchecked
+lp24 pkg survived | audit KILLED | unbounded: base point feasibility unchecked
+lp25 pkg survived | audit KILLED | unbounded: A d <= 0 unchecked
+lp26 pkg survived | audit KILLED | unbounded: c^T d = 0 accepted
+lp27 pkg survived | audit KILLED | unbounded: d length unchecked
+lp28 pkg survived | audit KILLED | unknown status accepted
+lp29 pkg KILLED | audit KILLED | col(j) reads column 0
+lp30 pkg survived | audit KILLED | unbounded: x length unchecked
+g01 pkg survived | audit KILLED | values length: extra values accepted
+g02 pkg survived | audit KILLED | missing value accepted (nil deref later)
+g03 pkg survived | audit KILLED | strategy edge of another vertex accepted
+g04 pkg survived | audit KILLED | strategy at vertex 0 not validated
+g05 pkg KILLED | audit KILLED | probabilities ignored when unresolved
+g06 pkg KILLED | audit KILLED | Chance resolution inverted
+g07 pkg survived | audit KILLED | bellman accepted for any objective with a lambda
+g08 pkg KILLED | audit KILLED | bellman: random vertex value may exceed the average
+g09 pkg KILLED | audit KILLED | bellman: Max takes the min
+g10 pkg KILLED | audit KILLED | bellman: Min takes the max
+g11 pkg KILLED | audit KILLED | bellman: v = ext unchecked (only attainment)
+g12 pkg KILLED | audit KILLED | bellman: strategy attainment unchecked
+g13 pkg KILLED | audit KILLED | bellman: weight subtracted
+g14 pkg KILLED | audit KILLED | gain_bias: lower side disabled (sgn 0)
+g15 pkg KILLED | audit KILLED | gain_bias: upper side disabled (sgn 0)
+g16 pkg KILLED | audit KILLED | gain_bias: fixed players swapped
+g17 pkg KILLED | audit KILLED | gain_bias: gain inequality unchecked
+g18 pkg KILLED | audit KILLED | gain_bias: bias inequality unchecked
+g19 pkg KILLED | audit KILLED | gain_bias: fixed player's strategy edge not checked either
+g20 pkg KILLED | audit KILLED | gain_bias: absorbing reward inverted
+g21 pkg KILLED | audit KILLED | gain_bias: safety edge weight 0
+g22 pkg survived | audit survived | gain_bias: long h accepted
+g23 pkg KILLED | audit KILLED | gain_bias: random reward not probability-weighted
+g24 pkg survived | audit KILLED | parity: non-0/1 value read as 1
+g25 pkg survived | audit survived | parity: region closure unchecked
+g26 pkg KILLED | audit KILLED | parity: cycle check on the wrong parity
+g27 pkg KILLED | audit KILLED | parity: cycles through equal priorities missed
+g28 pkg KILLED | audit KILLED | parity: Min side looks for odd cycles
+g29 pkg survived | audit survived | parity: random vertices allowed
+g30 pkg KILLED | audit KILLED | Büchi: non-target priority even
+g31 pkg KILLED | audit KILLED | co-Büchi: target priority 2
+g32 pkg KILLED | audit KILLED | parity: cycle search disabled
+g33 pkg KILLED | audit KILLED | parity: region not started from vertex 0
+g34 pkg KILLED | audit KILLED | gain_bias accepted unchecked
+g35 pkg KILLED | audit KILLED | gain_bias: vertex 0 unchecked
+s01 pkg survived | audit survived | negative multipliers accepted
+s02 pkg survived | audit KILLED | fewer multipliers than premises accepted
+s03 pkg KILLED | audit KILLED | vacuous: negative combination accepted
+s04 pkg survived | audit KILLED | vacuous: bound 0 accepted (0 <= 0 is no contradiction)
+s05 pkg survived | audit KILLED | combination may differ from the goal
+s06 pkg KILLED | audit survived | rounding with a non-integral goal accepted
+s07 pkg survived | audit KILLED | rounding truncates toward 0 (ceil for negatives)
+s08 pkg survived | audit KILLED | rounding one too far (floor - 1)
+s09 pkg KILLED | audit KILLED | final bound unchecked
+s10 pkg KILLED | audit KILLED | equalities read as <= only
+s11 pkg KILLED | audit KILLED | after(): unchanged variables dropped
+s12 pkg KILLED | audit KILLED | after(): update constant sign flipped
+s13 pkg KILLED | audit KILLED | ranking constant sign flipped
+s14 pkg survived | audit KILLED | model hash unchecked
+s15 pkg KILLED | audit KILLED | init obligations skipped
+s16 pkg KILLED | audit KILLED | step obligations unchecked
+s17 pkg KILLED | audit KILLED | step goal is the source invariant
+s18 pkg KILLED | audit KILLED | pre(): target invariant assumed (circular)
+s19 pkg KILLED | audit KILLED | claimed properties unchecked
+s20 pkg KILLED | audit KILLED | properties checked at the wrong locations
+s21 pkg survived | audit KILLED | determinism unchecked
+s22 pkg survived | audit KILLED | determinism skips adjacent pairs
+s23 pkg survived | audit KILLED | short level list accepted (would panic)
+s24 pkg KILLED | audit survived | dead transitions unchecked
+s25 pkg survived | audit survived | ranking decrease of 0 accepted
+s26 pkg survived | audit KILLED | ranking lower bound unchecked
+s27 pkg survived | audit survived | lexicographic: earlier components may increase
+s28 pkg KILLED | audit KILLED | within: f <= Within (off by one)
+s29 pkg survived | audit KILLED | within: f >= 0 before entering the target unchecked
+s30 pkg survived | audit KILLED | deadlock: guard negation off by one (unsound)
+s31 pkg KILLED | audit KILLED | deadlock cases skipped
+s32 pkg KILLED | audit KILLED | deadlock checked at target locations only
+s33 pkg survived | audit survived | invariant may name unknown variables
+s34 pkg survived | audit survived | model not validated
+s35 pkg KILLED | audit KILLED | ckLin bound uses the wrong scale
+s36 pkg survived | audit KILLED | within: initial bound unchecked
+s37 pkg KILLED | audit KILLED | deadlock obligations unchecked
