@@ -7,6 +7,7 @@ import (
 	"math/rand/v2"
 	"os"
 	"path/filepath"
+	"strconv"
 	"testing"
 
 	"github.com/Bombatomica64/macchina"
@@ -125,7 +126,9 @@ func TestEquivalenceDump(t *testing.T) {
 	}
 	defer f.Close()
 	enc := json.NewEncoder(f)
-	for seed := range uint64(3000) {
+	seed0 := auditSeed0()
+	for i := range uint64(3000) {
+		seed := seed0 + i
 		r := rand.New(rand.NewPCG(seed, 99))
 		m := genMachine(r)
 		sp := m.spec(r)
@@ -160,4 +163,10 @@ func TestEquivalenceDump(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+}
+
+// auditSeed0 (audit of PR #42) is the first seed of the corpus: $EXPLORE_SEED0, default 0.
+func auditSeed0() uint64 {
+	n, _ := strconv.ParseUint(os.Getenv("EXPLORE_SEED0"), 10, 64)
+	return n
 }
