@@ -140,12 +140,11 @@ func amongArena() *GameArena[hw] {
 	return a
 }
 
-// CONFIRMED (overstated guarantee): QuantOptions.Among says the quantity is "optimised among the policies that keep
-// the qualitative guarantee" and, on an arena without cycles, "that is exactly those policies". The enumeration,
-// though, keeps per key only the alternatives every vertex of the key still offers, including vertices the policy never
-// reaches: x is dropped from K2 because it is unsafe at v2, which the best policy (p, x, c) never visits. On this
-// acyclic arena the answer reports 1/2 as the best policy's guarantee; (p, x, c) keeps the guarantee (CheckPolicy) and
-// guarantees 5/8.
+// FIXED (was CONFIRMED, overstated guarantee): the enumeration kept per key only the alternatives every vertex of
+// the key still offers, including vertices the policy never reaches: x was dropped from K2 because it is unsafe at
+// v2, which the best policy (p, x, c) never visits, and 1/2 was reported as the best safe policy's guarantee. The
+// enumeration now branches on a key where the play under the policy reaches it, on what that vertex offers, so a
+// policy is excluded only by a vertex it reaches: (p, x, c), 5/8, is found.
 func TestAuditAmongEnumerationMissesTheBestSafePolicy(t *testing.T) {
 	a := amongArena()
 	among, err := SolveSettlement(&a.Arena, Adversarial, true)
@@ -176,10 +175,12 @@ func TestAuditAmongEnumerationMissesTheBestSafePolicy(t *testing.T) {
 	if pv.Value.Cmp(big.NewRat(5, 8)) != 0 {
 		t.Fatalf("(p, x, c) guarantees %s", pv.Value.RatString())
 	}
-	if ans.PolicyValue == nil || ans.PolicyValue.Cmp(pv.Value) >= 0 {
-		t.Fatalf("fixed? reported %v, (p, x, c) %s", ans.PolicyValue, pv.Value.RatString())
+	if ans.PolicyValue == nil || ans.PolicyValue.Cmp(pv.Value) != 0 {
+		t.Fatalf("reported %v, (p, x, c) %s", ans.PolicyValue, pv.Value.RatString())
 	}
-	t.Logf("BUG: reported best safe policy guarantees %s; the safe policy (p, x, c) guarantees %s", ans.PolicyValue.RatString(), pv.Value.RatString())
+	if err := a.CheckPolicy(ans.Policy, SettleQuestion{Fair: Adversarial, Safe: true}); err != nil {
+		t.Fatalf("the reported policy %v breaks the guarantee: %v", ans.Policy, err)
+	}
 }
 
 // loopArena: v0 (key K) chooses stay (to u, which returns to v0) or go (to Z, a consistent rest). Success (T) is out
@@ -211,11 +212,10 @@ func loopArena() *GameArena[hw] {
 	return a
 }
 
-// CONFIRMED (docs overstate): docs/games-kvasir.md section 5 says that with cycles "the resulting policy is checked
-// with CheckPolicy"; quantAnswer never calls it (only QuantOptions.Among's comment asks the caller to). With a cycle,
-// a certified optimal strategy that stays in Among's winning region can still lose the settlement game, and is
-// returned as the policy ("strategy") with no warning. Here the certified answer (CheckReach passes) is "always stay",
-// which never comes to rest, though Among (Adversarial) is won by "go".
+// FIXED (was CONFIRMED, docs overstated): docs/games-kvasir.md said that with cycles "the resulting policy is checked
+// with CheckPolicy", but quantAnswer never called it: a certified optimal strategy staying in Among's winning region
+// ("always stay", every value 0) was returned as the policy though it never comes to rest. With Among, a policy is now
+// returned only if it keeps the qualitative guarantee: here "go".
 func TestAuditAmongWithCyclesReturnsALosingPolicyUnchecked(t *testing.T) {
 	a := loopArena()
 	among, _ := SolveSettlement(&a.Arena, Adversarial, false)
@@ -227,17 +227,19 @@ func TestAuditAmongWithCyclesReturnsALosingPolicyUnchecked(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Logf("answer: value %s, policy %v (%s)", ans.Value.RatString(), ans.Policy, ans.PolicySource)
-	err = a.CheckPolicy(ans.Policy, SettleQuestion{Fair: Adversarial})
-	if err == nil {
-		t.Fatal("fixed? the returned policy keeps the guarantee")
+	if err := a.CheckPolicy(ans.Policy, SettleQuestion{Fair: Adversarial}); err != nil {
+		t.Fatalf("the returned policy loses the settlement game Among was won by: %v", err)
 	}
-	t.Logf("BUG: the returned policy loses the settlement game Among was won by: %v", err)
+	if got := ans.Policy[PolicyKey{Consumer: "w", Point: "K", Obs: "null"}]; got != "go" || ans.PolicyValue.Sign() != 0 {
+		t.Fatalf("policy %v value %v", ans.Policy, ans.PolicyValue)
+	}
 }
 
-// CONFIRMED (docs overstate, minor): RetryOverhead is documented as "the worst-case long-run cost per step", cost the
-// price "of each of the System's steps". The mean is over the arena's edges instead: the edge into a choice or chance
-// vertex, the restart from rest into the hub and the hub's edge are steps of weight 0. With a cost of 1 on every
-// System step the answer should be 1 per step (−1, negated); it is less.
+// FIXED (was CONFIRMED, docs overstated): RetryOverhead is "the worst-case long-run cost per step", cost the price
+// of each of the System's steps, but the mean was over the arena's edges (the edge into a choice or chance vertex, the
+// restart from rest into the hub and the hub's edge were steps of weight 0): a cost of 1 on every System step gave
+// less than 1 per step. The mean is now per System step: 1 on every step gives exactly 1; 1 on the answers alone gives
+// 1/3 (env, deliver, answer good) against 2/4 (env, deliver, answer bad, answer broken), the controller picking good.
 func TestAuditRetryOverheadIsPerArenaEdge(t *testing.T) {
 	a := mustArena(t, chooser(1))
 	one := func(SysState[iw], SysEvent, SysState[iw]) int64 { return 1 }
@@ -245,8 +247,29 @@ func TestAuditRetryOverheadIsPerArenaEdge(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if ans.Value.Cmp(big.NewRat(-1, 1)) == 0 {
-		t.Fatal("fixed? cost 1 per step gives 1 per step")
+	if ans.Value.Cmp(big.NewRat(-1, 1)) != 0 {
+		t.Fatalf("cost 1 on every System step: RetryOverhead says %s per step", new(big.Rat).Neg(ans.Value).RatString())
 	}
-	t.Logf("cost 1 on every System step: RetryOverhead says %s per step", new(big.Rat).Neg(ans.Value).RatString())
+	answers := func(_ SysState[iw], e SysEvent, _ SysState[iw]) int64 {
+		if e.Kind == "answer" {
+			return 1
+		}
+		return 0
+	}
+	for _, s := range []QuantSolver{AcyclicSolver{}, brute{}} {
+		ans, err := RetryOverhead(a, answers, QuantOptions{Solver: s})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if ans.Value.Cmp(big.NewRat(-1, 3)) != 0 {
+			t.Fatalf("%T: cost 1 on answers: %s per step", s, new(big.Rat).Neg(ans.Value).RatString())
+		}
+		bad, err := a.Under(Policy{{Consumer: "w", Point: "p", Obs: "null"}: "bad"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if b, err := RetryOverhead(bad, answers, QuantOptions{Solver: s}); err != nil || b.Value.Cmp(big.NewRat(-1, 2)) != 0 {
+			t.Fatalf("%T: always bad: %v %v", s, b, err)
+		}
+	}
 }

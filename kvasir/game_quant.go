@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"errors"
 	"fmt"
+	"maps"
 	"math"
 	"math/big"
 	"slices"
@@ -171,7 +172,9 @@ func SuccessProbability[W any](a *GameArena[W], success func(W) bool, opt QuantO
 	owner := func(v int) Owner { return a.V[v].Owner }
 	q := a.Arena.quant(nil, owner)
 	q.Target = target
-	opt.among(q)
+	if err := opt.among(&a.Arena, q); err != nil {
+		return nil, err
+	}
 	for v := range target {
 		if target[v] {
 			q.Out[v] = []QEdge{{To: v, Weight: new(big.Rat)}}
@@ -188,51 +191,111 @@ func SuccessProbability[W any](a *GameArena[W], success func(W) bool, opt QuantO
 		return opt.Solver.StochasticReach(q.Conv(), t)
 	}
 	check := func(q *QArena, o QuantOutcome) error { return CheckReach(q, o) }
-	return a.quantAnswer(ans, q, solve, check, opt.MaxPolicies)
+	return a.quantAnswer(ans, q, solve, check, opt)
 }
 
-// RetryOverhead is the worst-case long-run cost per step that the controller guarantees, cost the price of each of
-// the System's steps (Redeliveries: a delivery of an event that failed before). The System runs again from an initial
-// world each time it ends at rest (a new cycle), so the long run is over cycles; chance is the environment here (the
-// worst case).
+// RetryOverhead is the worst-case long-run cost per System step that the controller guarantees, cost the price of
+// each of the System's steps (Redeliveries: a delivery of an event that failed before). The System runs again from an
+// initial world each time it ends at rest (a new cycle), so the long run is over cycles; chance is the environment here
+// (the worst case).
+//
+// The mean is per System step, not per arena edge: in the arena a step into a choice or chance vertex is two edges
+// (into the vertex, then the alternative or outcome), and a restart is no step. So the game it solves has every step
+// as exactly two edges (a plain step through a vertex of its own, the environment's, with one edge; the second half
+// carrying twice the step's cost), and a restart as none: each step into a state at rest with nothing left (the end of
+// a cycle) goes to a hub, the environment's, whose edges are the first halves of the initial states' steps (it picks
+// the next initial world and its first step: both the environment's). The mean per edge is then the mean per step. An
+// initial world with no step is left out of the restart (a cycle through it would add no step and no cost); with no
+// step from any initial world the cost per step is undefined, an error.
 func RetryOverhead[W any](a *GameArena[W], cost func(from SysState[W], e SysEvent, to SysState[W]) int64,
 	opt QuantOptions) (*QuantAnswer, error) {
-	weight := func(v, k int) *big.Rat {
+	n := len(a.V)
+	ended := func(v int) bool { x := a.V[v]; return x.Kind == StateVertex && len(a.Events[x.State]) == 0 }
+	q := &QArena{Owner: make([]Owner, n), Out: make([][]QEdge, n), Init: slices.Clone(a.Init), Target: make([]bool, n),
+		edgeOf: make([]map[int][]int, n)}
+	for v := range n {
+		q.Owner[v] = a.V[v].Owner
+		if q.Owner[v] == Random {
+			q.Owner[v] = Min
+		}
+		q.edgeOf[v] = map[int][]int{}
+	}
+	vertex := func() int {
+		q.Owner = append(q.Owner, Min)
+		q.Out = append(q.Out, nil)
+		q.Target = append(q.Target, false)
+		q.edgeOf = append(q.edgeOf, map[int][]int{})
+		return len(q.Owner) - 1
+	}
+	hub := vertex()
+	// add is an edge v → to of weight w standing for arena edge k (-1: none), parallel edges merged for v's owner
+	add := func(v, k, to int, w *big.Rat) {
+		if k >= 0 {
+			q.edgeOf[v][to] = append(q.edgeOf[v][to], k)
+		}
+		i := slices.IndexFunc(q.Out[v], func(e QEdge) bool { return e.To == to })
+		if i < 0 {
+			q.Out[v] = append(q.Out[v], QEdge{To: to, Weight: w})
+			return
+		}
+		if x := &q.Out[v][i]; q.Owner[v] == Max && w.Cmp(x.Weight) > 0 || q.Owner[v] == Min && w.Cmp(x.Weight) < 0 {
+			x.Weight = w
+		}
+	}
+	// second is the doubled, negated cost of the step arena edge k out of v is, and where it leads
+	second := func(v, k int) (int, *big.Rat) {
 		e := a.Out[v][k]
-		if e.Event < 0 {
-			return new(big.Rat)
-		}
 		st := a.V[v].State
-		return big.NewRat(-cost(a.States[st], a.Events[st][e.Event], a.States[a.V[e.To].State]), 1)
-	}
-	owner := func(v int) Owner {
-		if a.V[v].Owner == Random {
-			return Min
+		c := cost(a.States[st], a.Events[st][e.Event], a.States[a.V[e.To].State])
+		to := e.To
+		if ended(to) {
+			to = hub
 		}
-		return a.V[v].Owner
+		return to, big.NewRat(-2*c, 1)
 	}
-	q := a.Arena.quant(weight, owner)
-	// a cycle that ended starts again: through a hub (the environment's: it picks the next initial world)
-	hub := len(q.Owner)
-	q.Owner = append(q.Owner, Min)
-	q.Target = append(q.Target, false)
-	q.edgeOf = append(q.edgeOf, map[int][]int{})
-	var restart []QEdge
-	for _, i := range a.Init {
-		restart = append(restart, QEdge{To: i, Weight: new(big.Rat)})
-	}
-	q.Out = append(q.Out, restart)
-	for v, x := range a.V {
-		if x.Kind == StateVertex && len(a.Events[x.State]) == 0 {
+	mid := map[[2]int]int{} // a plain step's middle vertex, per state vertex and successor
+	for v := range n {
+		if ended(v) {
 			q.Out[v] = []QEdge{{To: hub, Weight: new(big.Rat)}}
-			q.edgeOf[v] = map[int][]int{}
+			continue
+		}
+		for k, e := range a.Out[v] {
+			switch {
+			case e.Event == -2: // into a choice or chance vertex: the step's first half
+				add(v, k, e.To, new(big.Rat))
+			case a.V[v].Kind == StateVertex: // a plain step: both halves
+				to, w := second(v, k)
+				m, ok := mid[[2]int{v, to}]
+				if !ok {
+					m = vertex()
+					mid[[2]int{v, to}] = m
+				}
+				add(v, k, m, new(big.Rat))
+				add(m, -1, to, w)
+			default: // out of a choice or chance vertex: the step's second half
+				to, w := second(v, k)
+				add(v, k, to, w)
+			}
 		}
 	}
-	ans := &QuantAnswer{Question: "the worst-case long-run retries per step (negated: Max maximises)"}
-	opt.among(q)
+	for _, i := range a.Init {
+		if ended(i) {
+			continue
+		}
+		for _, e := range q.Out[i] {
+			add(hub, -1, e.To, e.Weight)
+		}
+	}
+	if len(q.Out[hub]) == 0 {
+		return nil, fmt.Errorf("kvasir: %s: no initial world takes a step: the cost per step is undefined", a.sys.Name)
+	}
+	if err := opt.among(&a.Arena, q); err != nil {
+		return nil, err
+	}
+	ans := &QuantAnswer{Question: "the worst-case long-run retries per System step (negated: Max maximises)"}
 	solve := func(q *QArena) (QuantOutcome, error) { return opt.Solver.MeanPayoff(q.Conv()) }
 	check := func(q *QArena, o QuantOutcome) error { return CheckMeanPayoff(q, o) }
-	return a.quantAnswer(ans, q, solve, check, opt.MaxPolicies)
+	return a.quantAnswer(ans, q, solve, check, opt)
 }
 
 // Redeliveries is a cost: 1 for a delivery of an event that failed before (a retry the bus makes), 0 otherwise.
@@ -249,10 +312,11 @@ func Redeliveries[W any](sys *System[W]) func(SysState[W], SysEvent, SysState[W]
 	}
 }
 
-// quantAnswer solves q, checks the certificate, and turns the strategy into a policy (enumerating the
-// observation-based ones when it isn't one).
+// quantAnswer solves q, checks the certificate, and turns the strategy into a policy (enumerating the pure
+// observation-based ones when it isn't one). With QuantOptions.Among, a policy is returned only if it keeps the
+// qualitative guarantee (CheckPolicy).
 func (a *GameArena[W]) quantAnswer(ans *QuantAnswer, q *QArena, solve func(*QArena) (QuantOutcome, error),
-	check func(*QArena, QuantOutcome) error, maxPolicies int) (*QuantAnswer, error) {
+	check func(*QArena, QuantOutcome) error, opt QuantOptions) (*QuantAnswer, error) {
 	n := len(q.Owner)
 	ans.Vertices = n
 	for _, out := range q.Out {
@@ -284,74 +348,83 @@ func (a *GameArena[W]) quantAnswer(ans *QuantAnswer, q *QArena, solve func(*QAre
 	ans.Value = worst(q, ans.Values)
 	t2 := time.Now()
 	defer func() { ans.Enumerate = time.Since(t2) }()
+	// keeps: the policy keeps Among's qualitative guarantee (staying in its winning region is not enough with cycles)
+	keeps := func(p Policy) (bool, error) {
+		if opt.Among == nil {
+			return true, nil
+		}
+		r, err := a.Restrict(p)
+		if err != nil {
+			return false, err
+		}
+		sol, err := SolveSettlement(r, opt.Among.Fair, opt.Among.Safe)
+		if err != nil {
+			return false, err
+		}
+		if err := CheckSettlement(r, sol); err != nil {
+			return false, err
+		}
+		return sol.Wins(r), nil
+	}
 	if p, ok := a.quantUniform(q, ans.StrategyMax); ok {
-		ans.Policy, ans.PolicySource, ans.PolicyValue = p, "strategy", ans.Value
+		kept, err := keeps(p)
+		if err != nil {
+			return nil, err
+		}
+		if kept {
+			ans.Policy, ans.PolicySource, ans.PolicyValue = p, "strategy", ans.Value
+			return ans, nil
+		}
+	}
+	limit := cmp.Or(opt.MaxPolicies, 4096)
+	tried := 0
+	complete := a.reachablePolicies(q, limit, func(p Policy, r *QArena) error {
+		tried++
+		kept, err := keeps(p)
+		if err != nil || !kept {
+			return err
+		}
+		o, err := solve(r)
+		if err != nil {
+			return err
+		}
+		if err := check(r, o); err != nil {
+			return fmt.Errorf("kvasir: a policy's quantitative certificate fails its check: %w", err)
+		}
+		vals := make([]*big.Rat, n)
+		for v := range n {
+			vals[v] = o.Values[v]
+		}
+		if w := worst(r, vals); ans.PolicyValue == nil || w.Cmp(ans.PolicyValue) > 0 {
+			ans.Policy, ans.PolicySource, ans.PolicyValue = p, "enumerated", w
+		}
+		if ans.PolicyValue.Cmp(ans.Value) == 0 {
+			return errOptimal // the strategy's value bounds every policy's: none does better
+		}
+		return nil
+	})
+	if errors.Is(complete.err, errOptimal) {
+		ans.PolicySource = fmt.Sprintf("enumerated (%d tried; it achieves the strategy's value, which bounds every policy's)", tried)
 		return ans, nil
 	}
-	keys, all := a.keys()
-	// each key's admissible alternatives: those every vertex of the key still offers (QuantOptions.Among prunes)
-	alts := map[PolicyKey][]string{}
-	for _, k := range keys {
-		alts[k] = all[k]
+	if complete.err != nil {
+		return nil, complete.err
 	}
-	for v, x := range a.V {
-		if x.Kind != ChoiceVertex || q.Owner[v] != Max {
-			continue
+	if !complete.all {
+		if ans.Policy != nil {
+			ans.PolicySource = fmt.Sprintf("enumerated, not all: the best of the first %d (MaxPolicies)", tried)
+		} else {
+			ans.PolicySource = fmt.Sprintf("none: the strategy needs information the observations don't carry, and more than %d policies (MaxPolicies)", limit)
 		}
-		alts[x.Key] = slices.DeleteFunc(slices.Clone(alts[x.Key]), func(alt string) bool {
-			to := a.Out[v][slices.Index(x.Alts, alt)].To
-			return !slices.ContainsFunc(q.Out[v], func(e QEdge) bool { return e.To == to })
-		})
+		return ans, nil
 	}
-	limit := cmp.Or(maxPolicies, 4096)
-	total := 1
-	for _, k := range keys {
-		if len(alts[k]) == 0 {
-			return ans, nil // no policy keeps the guarantee at every vertex of this key
-		}
-		if total *= len(alts[k]); total > limit {
-			ans.PolicySource = fmt.Sprintf("none: the strategy needs information the observations don't carry, and more than %d policies", limit)
-			return ans, nil
+	if ans.Policy == nil {
+		ans.PolicySource = "none: no pure memoryless observation-based policy"
+		if opt.Among != nil {
+			ans.PolicySource += " keeps the qualitative guarantee"
 		}
 	}
-	idx := make([]int, len(keys))
-	for {
-		p := Policy{}
-		for i, k := range keys {
-			p[k] = alts[k][idx[i]]
-		}
-		r, ok := a.restrictQ(q, p)
-		if !ok {
-			goto next
-		}
-		{
-			o, err := solve(r)
-			if err != nil {
-				return nil, err
-			}
-			if err := check(r, o); err != nil {
-				return nil, fmt.Errorf("kvasir: a policy's quantitative certificate fails its check: %w", err)
-			}
-			vals := make([]*big.Rat, n)
-			for v := range n {
-				vals[v] = o.Values[v]
-			}
-			if w := worst(r, vals); ans.PolicyValue == nil || w.Cmp(ans.PolicyValue) > 0 {
-				ans.Policy, ans.PolicySource, ans.PolicyValue = p, "enumerated", w
-			}
-		}
-	next:
-		i := 0
-		for ; i < len(keys); i++ {
-			if idx[i]++; idx[i] < len(alts[keys[i]]) {
-				break
-			}
-			idx[i] = 0
-		}
-		if i == len(keys) {
-			return ans, nil
-		}
-	}
+	return ans, nil
 }
 
 func worst(q *QArena, vals []*big.Rat) *big.Rat {
@@ -414,21 +487,133 @@ func (a *GameArena[W]) quantUniform(q *QArena, sigma []int) (Policy, bool) {
 	return p, true
 }
 
-// restrictQ keeps, at each choice vertex, the policy's alternative's successor; not ok when an alternative is one the
-// arena no longer offers (QuantOptions.Among).
+// errOptimal stops the enumeration at a policy that achieves the strategy's value.
+var errOptimal = errors.New("optimal")
+
+// enumeration is how reachablePolicies ended: every policy visited (all), or an error from visit.
+type enumeration struct {
+	all bool
+	err error
+}
+
+// reachablePolicies visits every pure observation-based policy that differs where it matters: it branches on a key
+// only when the play under the choices made so far reaches a vertex of it, and then only on the alternatives that
+// vertex still offers (QuantOptions.Among), so policies that agree on every vertex they reach are visited once
+// (a key the play never reaches is given its first offered alternative). Each is visited with restrictQ's arena. At
+// most limit are visited.
+func (a *GameArena[W]) reachablePolicies(q *QArena, limit int, visit func(Policy, *QArena) error) enumeration {
+	keys, all := a.keys()
+	visited := 0
+	var walk func(p Policy) enumeration
+	walk = func(p Policy) enumeration {
+		// the first choice vertex the play reaches whose key p doesn't decide yet
+		seen := make([]bool, len(q.Owner))
+		stack := slices.Clone(q.Init)
+		for _, v := range stack {
+			seen[v] = true
+		}
+		for len(stack) > 0 {
+			v := stack[len(stack)-1]
+			stack = stack[:len(stack)-1]
+			out := q.Out[v]
+			if v < len(a.V) && a.V[v].Kind == ChoiceVertex && q.Owner[v] == Max {
+				x := a.V[v]
+				alt, ok := p[x.Key]
+				if !ok {
+					for _, alt := range x.Alts {
+						if a.qEdge(q, v, alt) < 0 {
+							continue
+						}
+						p[x.Key] = alt
+						res := walk(p)
+						delete(p, x.Key)
+						if !res.all {
+							return res
+						}
+					}
+					return enumeration{all: true}
+				}
+				i := a.qEdge(q, v, alt)
+				if i < 0 {
+					return enumeration{all: true} // decided elsewhere, not offered here: no such policy
+				}
+				out = out[i : i+1]
+			}
+			for _, e := range out {
+				if !seen[e.To] {
+					seen[e.To] = true
+					stack = append(stack, e.To)
+				}
+			}
+		}
+		if visited >= limit {
+			return enumeration{}
+		}
+		visited++
+		full := maps.Clone(p)
+		for _, k := range keys {
+			if _, ok := full[k]; !ok {
+				full[k] = all[k][0]
+				for v, x := range a.V { // an alternative some vertex of the key offers, if any does
+					if x.Kind == ChoiceVertex && x.Key == k && q.Owner[v] == Max {
+						if i := slices.IndexFunc(x.Alts, func(alt string) bool { return a.qEdge(q, v, alt) >= 0 }); i >= 0 {
+							full[k] = x.Alts[i]
+							break
+						}
+					}
+				}
+			}
+		}
+		r, ok := a.restrictQ(q, full)
+		if !ok {
+			return enumeration{err: fmt.Errorf("kvasir: a policy the enumeration built is not one the arena offers (a bug)")}
+		}
+		if err := visit(full, r); err != nil {
+			return enumeration{err: err}
+		}
+		return enumeration{all: true}
+	}
+	return walk(Policy{})
+}
+
+// qEdge is the index in q.Out[v] of the edge that alternative alt of the choice vertex v became; -1 when q no longer
+// offers it (QuantOptions.Among).
+func (a *GameArena[W]) qEdge(q *QArena, v int, alt string) int {
+	k := slices.Index(a.V[v].Alts, alt)
+	if k < 0 {
+		return -1
+	}
+	return slices.IndexFunc(q.Out[v], func(e QEdge) bool { return slices.Contains(q.edgeOf[v][e.To], k) })
+}
+
+// restrictQ keeps, at each choice vertex the play reaches under p, the edge of p's alternative: the questions asked of
+// the policy from the initial states. Not ok when a vertex p reaches no longer offers p's alternative
+// (QuantOptions.Among: the policy leaves the winning region there). A vertex p never reaches keeps its edges: what is
+// chosen there is never played, so it neither excludes the policy nor changes its value from the initial states.
 func (a *GameArena[W]) restrictQ(q *QArena, p Policy) (*QArena, bool) {
 	r := *q
 	r.Out = slices.Clone(q.Out)
-	for v, x := range a.V {
-		if x.Kind != ChoiceVertex || q.Owner[v] != Max {
-			continue
+	seen := make([]bool, len(q.Owner))
+	stack := slices.Clone(q.Init)
+	for _, v := range stack {
+		seen[v] = true
+	}
+	for len(stack) > 0 {
+		v := stack[len(stack)-1]
+		stack = stack[:len(stack)-1]
+		if v < len(a.V) && a.V[v].Kind == ChoiceVertex && q.Owner[v] == Max {
+			i := a.qEdge(q, v, p[a.V[v].Key])
+			if i < 0 {
+				return nil, false
+			}
+			r.Out[v] = q.Out[v][i : i+1]
 		}
-		to := a.Out[v][slices.Index(x.Alts, p[x.Key])].To
-		i := slices.IndexFunc(q.Out[v], func(e QEdge) bool { return e.To == to })
-		if i < 0 {
-			return nil, false
+		for _, e := range r.Out[v] {
+			if !seen[e.To] {
+				seen[e.To] = true
+				stack = append(stack, e.To)
+			}
 		}
-		r.Out[v] = q.Out[v][i : i+1]
 	}
 	return &r, true
 }
@@ -438,18 +623,24 @@ type QuantOptions struct {
 	Solver QuantSolver
 	// MaxPolicies bounds the observation-based policies enumerated when the strategy isn't one (default 4096).
 	MaxPolicies int
-	// Among, if set, a settlement game solved on the same arena (not live): the controller keeps to the moves that
-	// stay in its winning region, so the quantity is optimised among the policies that keep the qualitative guarantee
-	// (consistency first, then the probability). In an arena without cycles but at rest that is exactly those
-	// policies; with cycles staying in the region is necessary, not sufficient: check the policy (CheckPolicy).
+	// Among, if set, a settlement game solved on the same arena: the controller keeps to the moves that stay in its
+	// winning region, and a policy is returned only if it keeps the qualitative guarantee (CheckPolicy against Among's
+	// question), so the policy's value is optimised among the pure policies that keep it (consistency first, then the
+	// quantity). In an arena without cycles but at rest, staying in the region is keeping the guarantee, and the
+	// strategy's Value is the best a strategy keeping it achieves; with cycles staying in the region is necessary, not
+	// sufficient, and Value is an upper bound (a strategy that stays in the region may still lose the settlement).
 	Among *Settlement
 }
 
-// among prunes q's controller edges that leave Among's winning region (from inside it).
-func (opt QuantOptions) among(q *QArena) {
+// among prunes q's controller edges that leave Among's winning region (from inside it), each judged by the arena edge
+// it stands for (edgeOf: q may route it elsewhere).
+func (opt QuantOptions) among(a *Arena, q *QArena) error {
 	sol := opt.Among
 	if sol == nil {
-		return
+		return nil
+	}
+	if len(sol.Win) != len(a.V) {
+		return fmt.Errorf("kvasir: QuantOptions.Among is a settlement of another arena (%d vertices, this one %d)", len(sol.Win), len(a.V))
 	}
 	for v := range sol.Win {
 		if q.Owner[v] != Max || !sol.Win[v] {
@@ -457,12 +648,13 @@ func (opt QuantOptions) among(q *QArena) {
 		}
 		var keep []QEdge
 		for _, e := range q.Out[v] {
-			if sol.Win[e.To] {
+			if slices.ContainsFunc(q.edgeOf[v][e.To], func(k int) bool { return sol.Win[a.Out[v][k].To] }) {
 				keep = append(keep, e)
 			}
 		}
 		q.Out[v] = keep
 	}
+	return nil
 }
 
 // CheckReach checks a stochastic reachability outcome without solving anything: the values are a super-solution of

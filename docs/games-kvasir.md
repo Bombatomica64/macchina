@@ -31,8 +31,10 @@ consumer's `Answers` with `kvasir.ChoiceAnswers(o)`.
 
 What the arena builder refuses (an error, never a silent coercion):
 
-- an alternative named `error`, `fail`, `wait`, `published` or `deliver`, or one that `System.Fault` calls a failure: a
-  failure is the environment's;
+- an alternative named `error`, `fail`, `wait`, `published` or `deliver`, or one answered with a fact that
+  `System.Fault` calls a failure (asked of the fact the choice really answers, its data included): a failure is the
+  environment's;
+- a choice answered with data (a host answers with the alternative alone: `Policy.Answer`);
 - a choice whose explored outcomes are not exactly its alternatives in order, or that changes the world, or that counts
   as a fault: the environment can't interfere in a choice, and a choice only answers;
 - an alternative never explored.
@@ -54,16 +56,21 @@ counts of states and steps are `CheckWhole`'s, tested) and lays out:
 | a choice point being answered by a member in a state | Max | one per alternative |
 | a command with an assumed distribution being answered in a state | Random | one per outcome, with its probability |
 
-`live` builds it as `System.Check`'s liveness exploration does (failures counted, at most `Faults`).
+`live` builds it as `System.Check`'s liveness exploration does (failures counted, at most `Faults`). The initial
+vertices are the initial states, each once: a world repeated in `System.Initial` is one state, as in `CheckWhole` and
+`System.Check`.
 
-**Probabilities** are given only explicitly (`Game.Probabilities`: command name, fact, exact rational like `"1/20"`),
-labelled as assumptions (`GameArena.Assumptions`, reported with every quantitative answer, with `Game.Assumption`, the
+**Probabilities** are given only explicitly (`Game.Probabilities`: command name, fact, an exact rational written `n`
+or `n/d` in decimal digits, like `"1/20"`; a leading zero is decimal, as written, and signs, `0x`, `_`, decimals and
+exponents are refused), labelled as assumptions (`GameArena.Assumptions`, reported with every quantitative answer, with `Game.Assumption`, the
 source), never inferred from production data. Checked: positive exact rationals summing to exactly 1; wherever the
 command is answered its outcomes are exactly the listed facts, each once (a fault bound that takes failures away in a
-state is reported, not renormalised). A command not listed stays adversarial.
+state is reported, not renormalised). A command not listed stays adversarial. A distribution for a choice point
+(`choose:<point>`) is refused: a choice is the controller's, never chance.
 
-**The fairness obligations** of the bus are on the arena: `queue:<q>` (an event of queue q is delivered: open while q is
-not empty, answered by a delivery from q) and `run:<m>` (m's run takes its next step: open while m runs, answered by
+**The fairness obligations** of the bus are on the arena: `queue:<q>` (queue q is served: open while q is not empty,
+answered by a delivery from q, by any pod that takes from it; per queue, not per event: an event may wait for ever while
+others of its queue are redelivered) and `run:<m>` (m's run takes its next step: open while m runs, answered by
 m's next answer or a crash).
 
 The arena is **explicit**: every state of the System is a vertex, kept whole, keyed by its exact bytes (no
@@ -76,8 +83,8 @@ Write Settled for "nothing queued, nothing running".
 1. **AG EF Settled** (`CheckWhole`'s "comes to rest"): from every reachable state, some continuation reaches rest. It is
    a property of the whole graph, every choice point taken every way. Equivalently: every run under strong transition
    fairness (every step enabled infinitely often is taken infinitely often) visits rest infinitely often.
-2. **Every fair execution settles** (`System.Check`'s livelock check): no run that meets the bus's fairness (every queued
-   event delivered, every run stepped) and has finitely many failures (`Faults`) avoids rest for ever.
+2. **Every fair execution settles** (`System.Check`'s livelock check): no run that meets the bus's fairness (every
+   non-empty queue served, every run stepped) and has finitely many failures (`Faults`) avoids rest for ever.
 3. **The controller can force settlement** (the game): there is a policy such that every run the environment can make,
    under the stated fairness, visits rest infinitely often (and, with `Safe`, never breaks an invariant or a settled
    condition).
@@ -87,7 +94,7 @@ Write Settled for "nothing queued, nothing running".
 | Fairness | the environment | equals, without choice points |
 |---|---|---|
 | `StrongFair` | strong transition fairness of every environment and chance edge | 1, `CheckWhole` (with `Safe`: all of `CheckWhole`'s conditions) |
-| `BusFair` (arena built live) | every queue obligation and run obligation met infinitely often; faults ≤ `Faults` | 2, `System.Check`'s livelock |
+| `BusFair` (arena built live) | every queue obligation (per queue, not per event) and run obligation met infinitely often; faults ≤ `Faults` | 2, `System.Check`'s livelock |
 | `Adversarial` | anything | (stronger than both) |
 
 With choice points, 1 and 2 treat the controller's choices as they treat the environment's: every reachable state
@@ -138,15 +145,29 @@ No LP is needed for any qualitative question, and none is used. Quantitative val
 **Policies.** A strategy chooses per vertex, a vertex being a whole System state; production chooses per `PolicyKey`.
 `Settle` reads the strategy as a policy when it chooses alike at every vertex of one key it can reach (then the policy
 agrees with the strategy wherever the play goes, and wins); checks it (`CheckPolicy`: the environment's game against
-it, solved and certified); otherwise it enumerates the observation-based policies (the product of the keys'
-alternatives, bounded by `MaxPolicies`), each a game of the environment alone. Synthesis with imperfect information is
-NP-hard for positional observation-based policies (EXPTIME with memory); the enumeration is exact. The perfect-information
-answer stays an upper bound and is reported: when it wins and no policy does, the controller would need information
-its observation lacks.
+it, solved and certified). Otherwise it enumerates the memoryless observation-based policies, each a game of the
+environment alone (synthesis with imperfect information is NP-hard for memoryless observation-based policies, EXPTIME
+with memory):
 
-**Counterexamples.** When no policy wins, `Settle` returns the environment's play against the best-effort policy (the
+- the pure ones (one alternative per key; their number, the product of the keys' alternatives, bounded by
+  `MaxPolicies`). Past `MaxPolicies` the strategy read as a policy (at each key, its choice at the first winning vertex)
+  is checked and returned when it wins (`PolicySource` "best effort").
+- under `StrongFair`, when no pure one wins, the randomized ones (`RandomPolicy`: per key a support the host picks
+  among at random, with any positive probabilities; `CheckRandomized`). Only the supports matter for an almost-sure
+  objective, so enumerating each key's non-empty subsets is exact for memoryless policies; a randomized policy can win
+  where every pure one loses (a wrong call retried, the observation not saying which call is right:
+  `TestAuditRandomizedObservationPolicyWinsWhereSettleFindsNone`). Under `Adversarial` and `BusFair` randomizing can't
+  help: the controller must win every play, and the plays of a randomized policy include those of the pure policy that
+  always picks one alternative of each support.
+
+"No policy" therefore means no memoryless observation-based policy (of the classes `PolicySource` names as tried); a
+policy with memory, or one that observes more, might still win. The perfect-information answer stays an upper bound and
+is reported.
+
+**Counterexamples.** When no policy is found, `Settle` returns the environment's play against the best-effort policy (the
 strategy where it wins, the first alternative elsewhere): a path to a bad state, or a lasso whose loop avoids rest
-(Adversarial), avoids rest and meets every obligation (BusFair), or stays where rest can't be reached (StrongFair). It is
+(Adversarial), avoids rest and meets every obligation (BusFair: every non-empty queue served, so another event of a
+served queue may starve in it), or stays where rest can't be reached (StrongFair). It is
 stepped through the System's reducers with `macchina.Recorder`, each step checked to reach the arena's state, and the
 record replayed with `macchina.Replay` (no divergence allowed): the code's own path. `Counter(policy, q)` gives the
 environment's play against any given policy. The environment's full winning strategy (it may need memory against all
@@ -158,14 +179,25 @@ policies) is the loss certificate, not a single trace.
   outside done) in a world where `success` holds, chance following the stated distribution, everything else (delivery
   order, crashes, undistributed outcomes) adversarial: a simple stochastic game, max over policies, min over the
   environment.
-- `RetryOverhead(a, cost, opt)`: the worst-case long-run cost per step, `cost` per step (`Redeliveries`: a delivery of an
-  event that failed before). A run that ends at rest starts again from an initial world (through a hub the environment
-  owns), so the long run is over cycles; chance is the environment here (worst case). A mean-payoff game.
+- `RetryOverhead(a, cost, opt)`: the worst-case long-run cost per System step, `cost` per step (`Redeliveries`: a
+  delivery of an event that failed before). A run that ends at rest starts again from an initial world, so the long
+  run is over cycles; chance is the environment here (worst case). A mean-payoff game in which every System step is
+  exactly two edges (a plain step through a vertex of its own; a step through a choice or chance vertex is two edges
+  already) and a restart none: a step into a state at rest with nothing left goes to a hub, the environment's, whose
+  edges are the first halves of the initial states' steps. So the mean per edge is the mean per step (cost 1 on every
+  step gives 1: `TestAuditRetryOverheadIsPerArenaEdge`). An initial world with no step is left out of the restart (it
+  adds neither step nor cost); with none taking a step the question is an error.
 - `QuantOptions.Among`: a settlement game solved on the same arena; the controller keeps to the moves that stay in its
-  winning region, so the quantity is optimised among the policies that keep the qualitative guarantee (consistency
-  first, then probability). Exact for arenas without cycles but at rest; with cycles, necessary only: the resulting
-  policy is checked with `CheckPolicy`.
-- Policies as in section 4; the enumeration keeps, per key, only the alternatives every vertex of the key still offers.
+  winning region, and a policy is returned only if `CheckPolicy` passes against Among's question. Without cycles but at
+  rest, staying in the region is keeping the guarantee and `Value` is the best a guarantee-keeping strategy achieves;
+  with cycles staying is necessary, not sufficient, and `Value` is an upper bound (a strategy that stays may still
+  lose: `TestAuditAmongWithCyclesReturnsALosingPolicyUnchecked`).
+- Policies as in section 4, pure and memoryless: `PolicyValue` is the best pure memoryless observation-based policy's
+  guarantee (randomizing, or memory, can do better for a quantity, up to `Value`). The enumeration branches on a key
+  only where the play under the choices made so far reaches one of its vertices, and there only on the alternatives
+  that vertex still offers, so a policy is excluded only by a vertex it reaches
+  (`TestAuditAmongEnumerationMissesTheBestSafePolicy`); it stops at a policy achieving `Value`, which bounds every
+  policy's. Past `MaxPolicies` the best of those tried is reported as such.
 
 **Which algorithm, and why.**
 
@@ -200,6 +232,7 @@ at most it (Karp, exact).
 | `AcyclicSolver`, `GameSolver` (both methods) | brute force over every pair of positional strategies, exact Markov chains (1500 / 300 random arenas) | equal |
 | `CheckReach`, `CheckMeanPayoff` | one value perturbed | rejected |
 | counterexamples | `macchina.Replay` of every one produced (746 answers on random systems) | no divergence |
+| audit regressions (`kvasir/audit_*_test.go`) | repeated initial worlds; randomized observation policies; best effort past `MaxPolicies`; choice faults by data; probabilities' grammar; distributions on choice points; `Among`'s enumeration and its check with cycles; cost per System step; per-queue fairness labelled | each fixed, pinned |
 
 ## 7. Demonstration: a production-shaped retry and compensation workflow
 
@@ -261,7 +294,15 @@ observation.
 
 - **The delivery count is not observable.** A member's `Load` reads the world and the event, not the bus's delivery
   count (`queued.Fails`), so a retry policy keyed on JetStream's `NumDelivered` can't be modelled faithfully; the demo
-  shows what it costs to key on a counter kept in the world instead.
+  keys on a counter kept in the world instead (on the demo that costs nothing: a pure policy reaches the
+  perfect-information bound).
+- **Per-event fairness.** `BusFair`, like `System.Check`, assumes each non-empty queue is served, not each queued event
+  delivered: a loop that redelivers one event while another waits in its queue is fair
+  (`TestAuditBusFairnessIsPerQueueNotPerEvent`; conservative: the verdict can only be a loss JetStream would avoid).
+  Per-event obligations would need more than the 64 obligation bits per vertex (one per distinct queued event) here,
+  and requests keyed by the event in `System.Check`.
+- **Memory.** Policies are memoryless; observation-based policies with memory (a knowledge or belief-support
+  construction) are not searched.
 - **Imperfect information** is handled by enumeration (bounded by `MaxPolicies`); a knowledge-based (subset)
   construction or a SAT encoding would scale further.
 - **Stages.** The game layer works on a whole System; games over `CheckStage`'s interfaces are not designed.
@@ -271,10 +312,14 @@ observation.
 - **Fault bounds and probabilities.** With `BoundFaults` or the liveness exploration a failure outcome disappears after
   `Faults`, and a stated distribution then no longer matches the outcomes: the arena builder refuses. Probabilistic
   questions use the unbounded safety exploration.
-- **`System.Check` on a shared queue.** Its queue requests are named per member (`queue:<member>`, answered by
-  `deliver:<member>`), so a delivery by the second pod of a shared queue does not answer the request its event made in
-  the owner's queue. The game's obligations are per queue. On 83 random systems with a shared queue the two verdicts
-  agree; no system where the difference matters was constructed.
+- **`System.Check` on a shared queue, and forced failures** (pre-existing in `System.Check`, fixed on
+  `fix/system-check-shared-queue`, not on this branch). Its queue requests were named per member, so a delivery by the
+  second pod of a shared queue left a request pending: a livelock in which only that pod delivers was reported "not all
+  explored", and a correct wait loop on a shared queue failed (`TestAuditSystemCheckMissesSharedQueueLivelock`,
+  `TestAuditSystemCheckSharedQueueWaitLoopNeverCompletes`). And a failure the command can't avoid was counted in
+  `Faults`, so a poison job republished from dead letter never repeated a state (`TestAuditForcedFailureLoopNeverCompletes`;
+  the bus-fair game inherits it through the live arena). The game's obligations are per queue already. The audit tests
+  pin today's behaviour here and flip when the fix is merged.
 - **Package `game`, what would make it fit kvasir** (it is used through a thin adapter, `GameSolver`, with its own
   arena constructors, not `FromGraph`):
   - `FromGraph` classifies a step by its event's name; kvasir's step names (`answer:writer`) are the same for a choice,
