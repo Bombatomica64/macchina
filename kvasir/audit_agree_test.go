@@ -154,14 +154,16 @@ func TestAuditForcedFailureLoopNeverCompletes(t *testing.T) {
 	if err != nil || sf.Wins {
 		t.Fatalf("strong-fair: %v", err)
 	}
+	// fixed by #39 (a failure the command can't avoid is not counted in Faults): the livelock is reported
 	_, cerr := poison(3000).Check()
-	if cerr == nil || strings.Contains(cerr.Error(), macchina.CheckLivelock) || !strings.Contains(cerr.Error(), "not all explored") {
-		t.Fatalf("fixed? System.Check: %v", cerr)
+	if cerr == nil || !strings.Contains(cerr.Error(), macchina.CheckLivelock) {
+		t.Fatalf("System.Check: %v", cerr)
 	}
 	t.Logf("System.Check: %v", cerr)
-	_, err = Settle(Game[gw]{Sys: poison(0), MaxStates: 3000}, SettleQuestion{Fair: BusFair})
-	if err == nil || !strings.Contains(err.Error(), "MaxStates") {
-		t.Fatalf("fixed? bus-fair: %v", err)
+	// and the bus-fair game, which counts faults as System.Check does, now has an answer: lost (the livelock)
+	bf, err := Settle(Game[gw]{Sys: poison(0), MaxStates: 3000}, SettleQuestion{Fair: BusFair})
+	if err != nil || bf.Wins {
+		t.Fatalf("bus-fair: wins %v, %v", bf.Wins, err)
 	}
 	a, err := BuildArena(Game[gw]{Sys: poison(0), MaxStates: 3000}, true)
 	_ = a
