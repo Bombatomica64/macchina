@@ -2,7 +2,9 @@ package kvasir
 
 import (
 	"bytes"
+	"encoding"
 	"encoding/binary"
+	"encoding/json"
 	"math"
 	"reflect"
 	"slices"
@@ -15,7 +17,8 @@ import (
 // A state's fingerprint is its bytes as stateEncoder writes them, hashed: what json.Marshal of the state would say, in
 // a compact form, a few times faster (CheckWhole's states are fingerprinted millions of times). Never coarser than the
 // JSON: the same exported fields (json:"-" left out, an unexported embedded struct's own taken in), nil apart from empty where JSON tells them apart, and an
-// interface's dynamic type besides its value (which JSON can't tell apart), so two states taken for one are two whose
+// interface's dynamic type besides its value (which JSON can't tell apart), a type with its own JSON or text marshaler
+// also as what the marshaler writes (its fields may be unexported, as a math/big.Int's), so two states taken for one are two whose
 // JSON is one; it may be finer, which only explores a state twice. Nor finer where it would count one state twice: a
 // slice or map field with omitempty, which JSON leaves out nil or empty, is written alike for both (as nil), as the
 // reducers' len reads them (a slice cloned or re-sliced to empty is the state a nil one is: macchina#26). Elsewhere
@@ -123,8 +126,46 @@ type sliceHeader struct {
 }
 
 // newEncoder builds t's encoder, sub giving the encoders of the types it holds (an interface's dynamic type's comes
-// from encoderOf when encoding: it is known only then).
+// from encoderOf when encoding: it is known only then). A type with its own JSON or text marshaler is written as its
+// fields and, after them, as what the marshaler writes: its fields alone may be the same for different JSON (a
+// math/big.Int, a netip.Addr, a decimal: their state is unexported), and taking such states for one would leave a
+// reachable state unexplored.
 func newEncoder(t reflect.Type, sub func(reflect.Type) encodeFunc) encodeFunc {
+	if !marshals(t) {
+		return fieldEncoder(t, sub)
+	}
+	fields := fieldEncoder(t, sub)
+	return func(b []byte, p unsafe.Pointer) []byte {
+		b = fields(b, p)
+		// through a pointer, so a marshaler with a pointer receiver is called too (finer than json.Marshal of the
+		// value, never coarser)
+		j, err := json.Marshal(reflect.NewAt(t, p).Interface())
+		if err != nil {
+			return appendString(append(b, 1), err.Error())
+		}
+		return appendString(append(b, 0), string(j))
+	}
+}
+
+var (
+	jsonMarshalerType = reflect.TypeFor[json.Marshaler]()
+	textMarshalerType = reflect.TypeFor[encoding.TextMarshaler]()
+)
+
+// marshals says t's values (or pointers to them) write their own JSON or text, so its fields don't say its JSON. A
+// pointer and an interface say nothing of their own: the encoder of what they hold decides. time.Time is written exactly
+// already.
+func marshals(t reflect.Type) bool {
+	if t == timeType || t.Kind() == reflect.Pointer || t.Kind() == reflect.Interface {
+		return false
+	}
+	pt := reflect.PointerTo(t)
+	return t.Implements(jsonMarshalerType) || t.Implements(textMarshalerType) ||
+		pt.Implements(jsonMarshalerType) || pt.Implements(textMarshalerType)
+}
+
+// fieldEncoder is t's encoder from its fields, elements and kind alone.
+func fieldEncoder(t reflect.Type, sub func(reflect.Type) encodeFunc) encodeFunc {
 	if t == timeType {
 		return func(b []byte, p unsafe.Pointer) []byte {
 			tm := (*time.Time)(p)
