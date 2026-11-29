@@ -165,6 +165,9 @@ type QuantAnswer struct {
 // success holds (and the outside is done), against every scheduling, crash and outcome the assumptions leave to the
 // environment, chance following Game.Probabilities.
 func SuccessProbability[W any](a *GameArena[W], success func(W) bool, opt QuantOptions) (*QuantAnswer, error) {
+	if a.stops {
+		return nil, errStageArena
+	}
 	target := make([]bool, len(a.V))
 	for v, x := range a.V {
 		target[v] = x.Kind == StateVertex && x.Settled && len(a.Events[x.State]) == 0 && success(a.world(x.State))
@@ -209,6 +212,9 @@ func SuccessProbability[W any](a *GameArena[W], success func(W) bool, opt QuantO
 // step from any initial world the cost per step is undefined, an error.
 func RetryOverhead[W any](a *GameArena[W], cost func(from SysState[W], e SysEvent, to SysState[W]) int64,
 	opt QuantOptions) (*QuantAnswer, error) {
+	if a.stops {
+		return nil, errStageArena
+	}
 	n := len(a.V)
 	ended := func(v int) bool { x := a.V[v]; return x.Kind == StateVertex && len(a.Events[x.State]) == 0 }
 	q := &QArena{Owner: make([]Owner, n), Out: make([][]QEdge, n), Init: slices.Clone(a.Init), Target: make([]bool, n),

@@ -20,6 +20,9 @@ import (
 // gets the environment's self-loop. So the values of the states agree (SuccessProbability's, the adversarial
 // settlement's Büchi), and Exported.StateVertex maps a System state (an index into States) to its vertex.
 func (a *GameArena[W]) Export() (*game.Exported, error) {
+	if a.stops {
+		return nil, errStageArena
+	}
 	g := game.Graph{States: len(a.states)}
 	var classes []game.Class
 	add := func(from, to int, e SysEvent, c game.Class) {

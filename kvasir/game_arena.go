@@ -124,7 +124,12 @@ type GameArena[W any] struct {
 	Live bool
 	// Assumptions are the probabilities used, as text, for the reports.
 	Assumptions []string
+	// stops: a stage's arena with its stop copy (game_stages.go), for the settlement questions only.
+	stops bool
 }
+
+// errStageArena refuses a question a stage's arena with its stop copy doesn't answer.
+var errStageArena = fmt.Errorf("kvasir: a stage's arena with its stop copy (SettleStage) answers the settlement question only: the quantitative questions and Export are not compositional (games-kvasir.md, section 10)")
 
 // BuildArena explores g's System into an arena. live counts the faults (at most Faults, as System.Check's liveness
 // exploration does, for the bus's fairness); otherwise the faults are bounded only where the System says
