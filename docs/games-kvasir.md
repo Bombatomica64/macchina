@@ -252,9 +252,9 @@ Quantitative (`TestDemoQuantitative`; times on the shared server, one goroutine)
 
 | world | System (= CheckWhole) | CheckWhole | arena | build | settlement solve+check | P(pushed): strategy / best policy | solve / check | retries/step: best policy / least |
 |---|---|---|---|---|---|---|---|---|
-| 1 tick | 85 states, 132 steps | 6 ms | 109 vertices | 0.5 ms | 0.05 ms | 391/400 / 391/400 (enumerated, 6 keys) | 0.1 ms / 0.06 ms | 1/8 / 1/11 |
-| 1 tick, writer blind to attempts | 85, 132 | 4 ms | 109 | 0.7 ms | 0.04 ms | 391/400 / **17/20** (2 keys) | 0.1 ms / 0.08 ms | 1/11 / 1/11 |
-| 2 ticks | 1916 states, 4806 steps | 26 ms | 2678 vertices | 27 ms | 1.4 ms | 3199757/3200000 / 7973/8000 (12 keys, enumerated in 0.25 s) | 7 ms / 2.6 ms | 4/29 / 2/19 |
+| 1 tick | 85 states, 132 steps | 3 ms | 109 vertices | 0.5 ms | 0.04 ms | 391/400 / 391/400 (6 keys, the first policy tried) | 0.08 ms / 0.04 ms | 2/11 / 1/8 |
+| 1 tick, writer blind to attempts | 85, 132 | 2 ms | 109 | 0.3 ms | 0.03 ms | 391/400 / **17/20** (2 keys) | 0.08 ms / 0.05 ms | 1/8 / 1/8 |
+| 2 ticks | 1916 states, 4806 steps | 22 ms | 2678 vertices | 26 ms | 1.1 ms | 3199757/3200000 / 3199757/3200000 (12 keys, the first policy tried) | 5 ms / 3 ms | 5/24 / 2/15 |
 
 Package `game` on the same questions (`TestDemoWithPackageGame`): strategy iteration gives the same values every time.
 1 tick (`KVASIR_GAME_LP=1`): P = 391/400 in 65 ms, mean payoff −1/11 in 159 ms (the acyclic solver: 0.2 ms and
@@ -272,9 +272,12 @@ What the numbers say:
   policy production can run does better than compensating at once (17/20): retrying without knowing the attempt
   risks the dead letter, which breaks consistency. The observation is part of the controllability model, and it
   matters.
-- Even with the attempt count, the strategy is not a policy: the writer's count (failures it recorded in the world)
-  misses a delivery cut by a crash, so at one observation a retry is safe in some states and not in others. The best
-  policy loses 3199757/3200000 − 7973/8000 = 10557/3200000 against the perfect-information bound at 2 ticks. A policy
+- With the attempt count, the success-optimal strategy is a policy at 2 ticks too (3199757/3200000, the first policy
+  tried). The least retry overhead is not reached by any of the first 4096 policies: the writer's count misses a
+  delivery cut by a crash, so at one observation a retry is cheap in some states and not in others, and the strategy's
+  2/15 retries per step is not a policy there. The search then runs to `MaxPolicies`, every policy solved and
+  certified (about 0.2 s each on this arena: the default 4096 take about 15 minutes; the best of the first 150 costs
+  4/21 per step). The default test suite searches the first 4, `MACCHINA_LONG=1` all 4096. A policy
   keyed on the bus's delivery count would close the gap; kvasir's `Load` does not see it today (section 9).
 - The cost of the game over plain exploration is the explicit arena (about the same time as `CheckWhole` to build here,
   and memory per state that `CheckWhole` does not need) plus solving, which on these sizes is below the exploration.

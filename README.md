@@ -248,6 +248,15 @@ certificates. Both follow the reductions of OpenAI's "Strongly polynomial linear
 practical and say where they use classical reference algorithms instead: [docs/games.md](docs/games.md). Neither
 is used by the explorers, and `scripts/vendor-into.sh` does not copy them.
 
+## Tests
+
+`go test ./...` (CI: `go test -race ./...`) runs every test. The large randomized comparisons and the long
+demonstrations run at a reduced size by default, so the whole suite stays within minutes under the race detector;
+`MACCHINA_LONG=1` runs the same tests at full size (thousands of random arenas and systems, kvasir's whole demo
+policy search, the audit's heavy sweeps): `MACCHINA_LONG=1 go test -timeout 3h ./...`. Nothing is skipped either
+way, only sizes change (`internal/longtest`). Narrower switches: `AUDIT_HEAVY=1` (the audit's sweeps alone),
+`KVASIR_GAME_LP=1` or `2` (the demo on package `game`'s solvers), `SYMBOLIC_MEASURE=1` (docs/symbolic.md's tables).
+
 ## Distribution
 
 Consumers such as `example.local` build in Docker and CI with public modules

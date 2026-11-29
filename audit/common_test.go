@@ -13,10 +13,12 @@ import (
 	"path/filepath"
 	"runtime"
 	"testing"
+
+	"github.com/Bombatomica64/macchina/internal/longtest"
 )
 
-// heavy reports whether the large sweeps are requested (AUDIT_HEAVY=1).
-func heavy() bool { return os.Getenv("AUDIT_HEAVY") == "1" }
+// heavy reports whether the large sweeps are requested (AUDIT_HEAVY=1, or the long suite: MACCHINA_LONG=1).
+func heavy() bool { return os.Getenv("AUDIT_HEAVY") == "1" || longtest.Enabled() }
 
 // scale returns light in a normal run and heavyN under AUDIT_HEAVY=1.
 func scale(light, heavyN int) int {

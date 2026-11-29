@@ -9,7 +9,6 @@ import (
 	"math"
 	"math/big"
 	"math/rand/v2"
-	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -751,7 +750,7 @@ func randModel(rng *rand.Rand, id int) *symbolic.Model {
 
 func TestSymRandomModelsSoundness(t *testing.T) {
 	n := 20
-	if os.Getenv("AUDIT_HEAVY") != "" {
+	if heavy() {
 		n = 300
 	}
 	rng := rand.New(rand.NewPCG(2026, 11))
@@ -1006,7 +1005,7 @@ func randTermModel(rng *rand.Rand, id int) *symbolic.Model {
 
 func TestSymRandomTerminationSoundness(t *testing.T) {
 	n := 40
-	if os.Getenv("AUDIT_HEAVY") != "" {
+	if heavy() {
 		n = 400
 	}
 	rng := rand.New(rand.NewPCG(5, 2026))

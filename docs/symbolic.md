@@ -321,7 +321,7 @@ space.
   a false vacuity, a ranking coefficient, an unranked transition, a missing deadlock case) and the JSON round trip
   kept valid; false invariants given never prove anything; four planted mistakes each disproven with a replayed
   counterexample; Chvátal–Gomory rounding accepted only for integral goals; Karr finding the conservation laws with no
-  candidates; overflow panicking; and **80 random models**: whatever is Proven for all parameters is never contradicted
+  candidates; overflow panicking; and **80 random models** (the first 30 in the default suite, all 80 with `MACCHINA_LONG=1`): whatever is Proven for all parameters is never contradicted
   by macchina's exhaustive exploration of 16 instances each, termination included.
 - `checker_rules_test.go`: hand-written certificates, each probing one rule of the checker: a false claim wrong in
   exactly one way (negative multiplier, combination below the goal, too few multipliers, vacuous bound 0, a missing

@@ -11,6 +11,7 @@ import (
 
 	"github.com/Bombatomica64/macchina"
 	"github.com/Bombatomica64/macchina/game"
+	"github.com/Bombatomica64/macchina/internal/longtest"
 	"github.com/Bombatomica64/macchina/kvasir"
 	"github.com/Bombatomica64/macchina/lp"
 )
@@ -277,12 +278,24 @@ func TestDemoQuantitative(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		least, err := kvasir.RetryOverhead(a, kvasir.Redeliveries(sys), opt)
+		// At 2 ticks no policy reaches the least overhead (the strategy needs the bus's delivery count), so the search
+		// runs to MaxPolicies, each policy solved and certified (about 0.2 s on the 2678-vertex arena: the default
+		// 4096 take a quarter of an hour). The default suite searches the first 4; MACCHINA_LONG=1 all 4096.
+		leastOpt := opt
+		if c.ticks == 2 {
+			leastOpt.MaxPolicies = longtest.Size(4, 0)
+		}
+		least, err := kvasir.RetryOverhead(a, kvasir.Redeliveries(sys), leastOpt)
 		if err != nil {
 			t.Fatal(err)
 		}
-		t.Logf("  worst-case retries/step: %s under that policy, %s at least (solve %v, check %v)",
-			new(big.Rat).Neg(cost.Value).RatString(), new(big.Rat).Neg(least.Value).RatString(), least.Solve, least.Check)
+		best := "none"
+		if least.PolicyValue != nil {
+			best = new(big.Rat).Neg(least.PolicyValue).RatString()
+		}
+		t.Logf("  worst-case retries/step: %s under that policy, %s at least (solve %v, check %v); best policy %s (%s, searched in %v)",
+			new(big.Rat).Neg(cost.Value).RatString(), new(big.Rat).Neg(least.Value).RatString(), least.Solve, least.Check,
+			best, least.PolicySource, least.Enumerate)
 		for k, v := range succ.Policy {
 			t.Logf("    %s → %s", k, v)
 		}

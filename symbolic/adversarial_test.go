@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/Bombatomica64/macchina"
+	"github.com/Bombatomica64/macchina/internal/longtest"
 )
 
 func provenRetry(t *testing.T) (*Model, *Certificate, *Certificate) {
@@ -346,7 +347,8 @@ func TestRandomModelsSoundness(t *testing.T) {
 		}
 		return out
 	}
-	for id := range 80 {
+	// 80 models in the long suite (MACCHINA_LONG=1), the first 30 by default
+	for id := range longtest.Size(30, 80) {
 		m := randModel(r, id)
 		if m.Validate() != nil {
 			continue

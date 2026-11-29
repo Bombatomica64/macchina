@@ -5,6 +5,7 @@ import (
 	"math/rand/v2"
 	"testing"
 
+	"github.com/Bombatomica64/macchina/internal/longtest"
 	"github.com/Bombatomica64/macchina/lp"
 )
 
@@ -160,7 +161,7 @@ func TestSimplexDualRouteCertificates(t *testing.T) {
 func TestLPPackageBehindTheInterface(t *testing.T) {
 	r := rand.New(rand.NewPCG(5, 6))
 	for _, s := range []LPSolver{LPPackage{}, LPPackage{Options: lp.Options{Backend: lp.Certificates}}} {
-		for i := range 300 {
+		for i := range longtest.Size(100, 300) { // 300 in the long suite (MACCHINA_LONG=1)
 			p := randLP(r)
 			res, err := s.Solve(p)
 			if err != nil {

@@ -151,7 +151,9 @@ In the order it mattered in the reference system:
   Partial-order reduction was studied and not built: no state-reducing POR is sound for kvasir's checks, and sleep
   sets break "comes to rest" (`docs/por.md`, with the measurements).
 - Profile before optimising; keep `MaxStates`/`MaxHeap` on every exploration and a variable to pick the worlds; big
-  explorations run by hand (or on a cluster), small ones in CI; respect the machine's RAM.
+  explorations run by hand (or on a cluster), small ones in CI; respect the machine's RAM. macchina's own suite does
+  the same: the large randomized comparisons run reduced by default and at full size with `MACCHINA_LONG=1`
+  (README, "Tests").
 
 ## Is the explorer right? The second checker, collisions, the stages
 
