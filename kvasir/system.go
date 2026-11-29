@@ -363,6 +363,7 @@ func (sys *System[W]) eventsIn(s SysState[W], env []EnvEvent[W]) []SysEvent {
 		evs = append(evs, SysEvent{Kind: "env", Index: i, Name: e.Msg.Type})
 	}
 	var keys [2][]byte // a queue's events' bytes
+	var qb queueBytes
 	for _, mb := range sys.Members {
 		r := s.Running[mb.name]
 		if r == nil {
@@ -370,14 +371,13 @@ func (sys *System[W]) eventsIn(s SysState[W], env []EnvEvent[W]) []SysEvent {
 			// lead to the same state
 			q := s.Queues[mb.qname()]
 			for i := range q {
-				if len(q) > 1 { // keys[i%2] the event's bytes, keys[1-i%2] the one's before it
-					keys[i%2] = appendOf(keys[i%2][:0], &q[i])
-					if planted == plantedQueueFails {
-						keys[i%2] = appendOf(keys[i%2][:0], &q[i].Msg)
-					}
+				if planted == plantedQueueFails && len(q) > 1 { // keys[i%2] the event's bytes, keys[1-i%2] the one's before it
+					keys[i%2] = appendOf(keys[i%2][:0], &q[i].Msg)
 					if i > 0 && bytes.Equal(keys[i%2], keys[1-i%2]) {
 						continue
 					}
+				} else if i > 0 && qb.compare(q, i) == 0 {
+					continue
 				}
 				evs = append(evs, SysEvent{Kind: "deliver", Member: mb.name, Index: i, Name: q[i].Msg.Type})
 			}
@@ -516,10 +516,18 @@ func (sys *System[W]) moveIn(s SysState[W], e SysEvent, env []EnvEvent[W]) SysSt
 // canonical is a queue in the order of its events' bytes: any queued event may come next, so two queues with the same
 // events in another order are one state (the exploration would otherwise count every order of the same events).
 func canonical(q []queued) []queued {
+	var qb queueBytes
+	sorted := true
+	for i := 1; i < len(q) && sorted; i++ {
+		sorted = qb.compare(q, i) >= 0
+	}
+	if sorted {
+		return q
+	}
 	var b []byte
 	ends := make([]int, len(q)+1)
 	for i := range q {
-		b = appendOf(b, &q[i])
+		b = appendQueued(b, &q[i])
 		ends[i+1] = len(b)
 	}
 	all := string(b)

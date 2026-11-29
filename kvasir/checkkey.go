@@ -21,15 +21,14 @@ func checkKey[W any](s SysState[W]) string {
 	k := keyForm[W]{World: s.World, Running: s.Running, Crashes: s.Crashes, Faults: s.Faults}
 	if s.Queues != nil {
 		k.Queues = make(map[string][]keyRun, len(s.Queues))
-		var keys [2][]byte // an event's bytes, and the one's before it
+		var qb queueBytes
 		for name, q := range s.Queues {
 			var runs []keyRun
 			if q != nil { // null apart from [], as the JSON writes them
 				runs = []keyRun{}
 			}
 			for i := range q {
-				keys[i%2] = appendOf(keys[i%2][:0], &q[i])
-				if i > 0 && bytes.Equal(keys[i%2], keys[1-i%2]) {
+				if i > 0 && qb.compare(q, i) == 0 {
 					runs[len(runs)-1].N++
 					continue
 				}
