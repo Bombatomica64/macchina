@@ -23,13 +23,13 @@ func (a *GameArena[W]) Export() (*game.Exported, error) {
 	if a.stops {
 		return nil, errStageArena
 	}
-	g := game.Graph{States: len(a.States)}
+	g := game.Graph{States: len(a.states)}
 	var classes []game.Class
 	add := func(from, to int, e SysEvent, c game.Class) {
 		g.Transitions = append(g.Transitions, game.Transition{From: from, To: to, Event: e.EventName()})
 		classes = append(classes, c)
 	}
-	for st := range a.States {
+	for st := range a.states {
 		v := a.vertex[st]
 		for _, e := range a.Out[v] {
 			switch e.Event {

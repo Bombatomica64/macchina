@@ -154,7 +154,7 @@ func TestExportIsTheKvasirArena(t *testing.T) {
 			t.Fatalf("seed %d: %v", seed, err)
 		}
 		var target []int
-		for st := range a.States {
+		for st := range a.Arena.States {
 			if a.V[a.vertex[st]].Settled {
 				target = append(target, x.StateVertex[st])
 			}
@@ -164,7 +164,7 @@ func TestExportIsTheKvasirArena(t *testing.T) {
 			t.Fatalf("seed %d: %v", seed, err)
 		}
 		sol, _ := SolveSettlement(&a.Arena, Adversarial, false)
-		for st := range a.States {
+		for st := range a.Arena.States {
 			if gs.Wins(x.StateVertex[st]) != sol.Win[a.vertex[st]] {
 				t.Fatalf("seed %d state %d: package game %v, ours %v", seed, st, gs.Wins(x.StateVertex[st]), sol.Win[a.vertex[st]])
 			}

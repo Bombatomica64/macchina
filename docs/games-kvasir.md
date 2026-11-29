@@ -73,8 +73,9 @@ answered by a delivery from q, by any pod that takes from it; per queue, not per
 others of its queue are redelivered) and `run:<m>` (m's run takes its next step: open while m runs, answered by
 m's next answer or a crash).
 
-The arena is **explicit**: every state of the System is a vertex, kept whole, keyed by its exact bytes (no
-fingerprints). See section 8.
+The arena is **explicit**: every state of the System is a vertex, identified by its exact bytes (a hash picks the
+candidates, each compared byte for byte: no fingerprints) and kept with its queues packed, each run of the same event
+once (`GameArena.State` unpacks it). See section 8.
 
 ## 3. Three questions about "comes to rest"
 
@@ -289,7 +290,7 @@ What the numbers say:
 Every complexity bound above, and package `game`'s (strongly) polynomial bounds, are in the size of the **explicit**
 arena, which is the explored state graph: exponential in the Go model (its worlds, queues, runs). The game is EXPTIME-
 complete in the succinct model, as model checking is PSPACE-hard; nothing here changes that. The layer is for worlds
-of a game's size (it keeps every state whole: `Game.MaxStates`, default 200,000), not for `CheckWhole`'s hundreds of
+of a game's size (it keeps every state, packed: `Game.MaxStates`, default 200,000), not for `CheckWhole`'s hundreds of
 millions of fingerprints. A pipeline too large for one arena is solved stage by stage (section 10).
 
 What a won game proves: in the model, with the stated fairness and the stated probabilities, the returned policy keyed

@@ -684,7 +684,7 @@ func (a *GameArena[W]) counterOf(r *Arena, start int, prefix, cycle []hop, why s
 			continue
 		}
 		c.Steps = append(c.Steps, a.Events[r.V[h.from].State][e.Event])
-		c.States = append(c.States, a.States[r.V[e.To].State])
+		c.States = append(c.States, a.State(r.V[e.To].State))
 	}
 	if c.LoopFrom == len(c.Steps) && len(cycle) == 0 {
 		c.LoopFrom = -1

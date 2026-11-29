@@ -75,8 +75,8 @@ func SettleStage[W any](g Game[W], q SettleQuestion) (*StageAnswer[W], error) {
 
 // inputSteps says, by state and by step, which steps are the stage before's (Env's events with Input).
 func (a *GameArena[W]) inputSteps() [][]bool {
-	in := make([][]bool, len(a.States))
-	for i, s := range a.States {
+	in := make([][]bool, len(a.states))
+	for i := range a.states {
 		in[i] = make([]bool, len(a.Events[i]))
 		var env []EnvEvent[W]
 		for k, e := range a.Events[i] {
@@ -84,7 +84,7 @@ func (a *GameArena[W]) inputSteps() [][]bool {
 				continue
 			}
 			if env == nil {
-				env = a.sys.envOf(s)
+				env = a.sys.envOf(a.State(i))
 			}
 			in[i][k] = env[e.Index].Input
 		}

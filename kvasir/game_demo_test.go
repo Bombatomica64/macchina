@@ -417,7 +417,7 @@ func TestDemoExport(t *testing.T) {
 	chance, choice := 0, 0
 	for _, v := range a.V {
 		switch {
-		case v.Kind == kvasir.StateVertex && v.Settled && len(a.Events[v.State]) == 0 && pushed(a.States[v.State].World):
+		case v.Kind == kvasir.StateVertex && v.Settled && len(a.Events[v.State]) == 0 && pushed(a.State(v.State).World):
 			target = append(target, x.StateVertex[v.State])
 		case v.Kind == kvasir.ChanceVertex:
 			chance++

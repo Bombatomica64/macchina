@@ -19,6 +19,7 @@ import (
 	"testing"
 
 	"github.com/Bombatomica64/macchina"
+	"github.com/Bombatomica64/macchina/internal/longtest"
 )
 
 type amember struct {
@@ -289,7 +290,7 @@ func TestAuditStagesAgreeWithTheWholeOnHarderPipelines(t *testing.T) {
 	seed0, _ := strconv.ParseUint(os.Getenv("AUDIT_SEED0"), 10, 64)
 	n, _ := strconv.ParseUint(os.Getenv("AUDIT_SEEDS"), 10, 64)
 	if n == 0 {
-		n = 150
+		n = longtest.Size[uint64](40, 150) // AUDIT_SEEDS, or 150 under MACCHINA_LONG=1 (-race: 120 s)
 	}
 	var won, wrong, unknownWon, unknownLost, skipped, forks, backward, sharedIDs int
 	var bad []string
