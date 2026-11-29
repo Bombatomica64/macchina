@@ -2,6 +2,8 @@ package kvasir
 
 import (
 	"testing"
+
+	"github.com/Bombatomica64/macchina/internal/longtest"
 )
 
 // Audit (PR #46): an arena is exactly the reachable states (when it fits MaxStates), whatever the hash: its states'
@@ -14,7 +16,7 @@ func TestAudit3ArenaIsTheReachableSet(t *testing.T) {
 	checked := 0
 	for _, mask := range []uint64{^uint64(0), 1, 0} {
 		arenaHashMask = mask
-		for seed := uint64(300); seed < 340; seed++ {
+		for seed := uint64(300); seed < 300+longtest.Size[uint64](10, 40); seed++ { // all 40 under MACCHINA_LONG=1
 			for _, live := range []bool{false, true} {
 				a, err := BuildArena(Game[rworld]{Sys: rsystem(seed), MaxStates: 400}, live)
 				if err != nil {
@@ -52,7 +54,7 @@ func TestAudit3ArenaIsTheReachableSet(t *testing.T) {
 			}
 		}
 	}
-	if checked < 60 {
+	if checked < longtest.Size(30, 60) {
 		t.Fatalf("only %d arenas checked", checked)
 	}
 }

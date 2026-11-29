@@ -7,6 +7,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/Bombatomica64/macchina/internal/longtest"
 )
 
 // The arena tells its states apart by their bytes, not by their hash: with every hash cut to 4 bits (states collide
@@ -14,7 +16,7 @@ import (
 func TestArenaStatesAreToldApartByTheirBytes(t *testing.T) {
 	defer func() { arenaHashMask = ^uint64(0) }()
 	compared := 0
-	for seed := range uint64(60) {
+	for seed := range longtest.Size[uint64](15, 60) { // the full 60 under MACCHINA_LONG=1 (-race: 92 s)
 		for _, live := range []bool{false, true} {
 			arenaHashMask = ^uint64(0)
 			want, werr := BuildArena(Game[rworld]{Sys: rsystem(seed), MaxStates: 3000}, live)
@@ -39,7 +41,7 @@ func TestArenaStatesAreToldApartByTheirBytes(t *testing.T) {
 			compared++
 		}
 	}
-	if compared < 60 {
+	if compared < longtest.Size(20, 60) {
 		t.Fatalf("only %d arenas compared", compared)
 	}
 }
