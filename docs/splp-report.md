@@ -57,6 +57,7 @@ in `symbolic`, for an empty parameter space, certified by Farkas multipliers).
 | `macchina.Explore` / `System.Check` memory | #42 (into `main`) | **production-ready** (after review and audit) | [R] 71.7 → 1.2 KB/state; seed 276 at 200k states: OOM at 12 GB → 449 MB; byte-identical JSON reports on 3009 machines + 600 systems vs `main`; exact keys, no hashing added |
 | `CheckWhole` and arena-builder memory | M2, `perf/checkwhole-memory`, `splp/arena-memory` | **promising but incomplete** (in progress) | [O] `CheckWhole`'s DFS stack is quadratic (20k states 418 MB, 60k 3.4 GB); the arena stores whole states |
 | `symbolic/`: proofs for every parameter value | #40 | **correct experimental**; the largest measured benefit | [R] retry model: every A, L proven in 266 ms vs 3.15 s for one instance (A=32, L=4096, 394k states); pipeline: every N, Cap, R in 1.75 s vs 30.4 s for N=32 (998k states); 1277 Proven claims vs exhaustive exploration, 0 contradictions; 80 random models; checker mutants 36/37 killed |
+| Case study: the reference system's ads API writer (`internal/tyr`) as two DSL models | #45 (into #40) | **correct experimental** (the models); the current Go code is **not** covered | [R] 21 claims Proven for every MaxAttempts, MaybeSentMax, rows, cap and batch (at most M sends on errors, at most U unanswered, a maybe-sent row never discarded, never past the day's cap, termination within 2·max(M,U) and 3·min(N,C)+2 events, one event less Disproven); 4 planted bugs Disproven with replayed counterexamples; 153 small instances agree with exhaustive search; row proof 7.5 s vs 1 ms for the production instance M=U=12 (coverage, not speed), run proof 0.89 s vs 1.25 s at N=C=1024 |
 | kvasir game layer: `Settle`, policies, certificates, counter-plays | #40 | **correct experimental** | [R] equal to `CheckWhole` on 373 random systems and to `System.Check` on 125; 3000 arenas vs brute force; 2000 certificate flips rejected; 746 counter-plays replayed; demo: retry-once-then-compensate 391/400 vs compensate-at-once 17/20 |
 | Quantitative questions (`SuccessProbability`, `RetryOverhead`) | #40 | **correct experimental**, illustrative inputs | [R] values cross-checked by three solvers and exact checkers; [H] the probabilities in the demo are assumed, not measured from production |
 | Compositional stage games (`SettleStage`, `SettlePipeline`) | #41 (into #40) | **correct experimental** (independent audit in progress) | [R] 587 random chains: every Won agrees with the whole and its composed policy wins the whole; 9 stages × 2 ticks: whole 377k vertices 5.5 s vs stages 9.7k vertices 0.2 s; 10 stages × 3 ticks: whole doesn't fit, stages 0.7 s; [M→ours] a written proof sketch, StrongFair always, Adversarial/BusFair only without outside cycles (else Unknown) |
@@ -127,10 +128,10 @@ every row of section 4.
    reviewer minute.
 2. **Review and land #42**, then M2's `CheckWhole` memory fix stacked on it: memory is what stops larger worlds today,
    and these changes are exact (no hashing added), with byte-identical evidence.
-3. **One production pilot of `symbolic`**: a the reference system consumer with a counter core (retry with budget, or a batcher
-   with a room) written in the DSL, its derived reducer used in production, its properties Proven for every
-   parameter. This is the only route to all-parameter guarantees on real code; it needs a team decision to accept a
-   DSL-written reducer.
+3. **One production pilot of `symbolic`**: #45 models the reference system's ads API writer and proves its limits for every
+   value; the pilot is to make that derived reducer the one `internal/tyr` runs (steps in
+   `docs/case-study.md`), so the proofs cover production code. This is the only route to all-parameter
+   guarantees on real code; it needs a team decision to accept a DSL-written reducer.
 4. **The game layer on a real retry/compensation decision**: declare the choice point in the real consumer's model,
    ship the returned `Policy` as configuration. Prerequisite: make the delivery count observable to `Load`.
 5. **Stage games (#41)** after its audit, for pipelines too large for one arena.
@@ -145,4 +146,5 @@ every row of section 4.
   `CONVENTIONS.md` and the 87 vectors (vendored in `testdata/splp/`).
 - Code and per-component documentation: `docs/games.md` (`lp`, `game`), `docs/symbolic.md`, `docs/games-kvasir.md`
   (game layer; section 10 on #41's branch for stages); `audit/` and `kvasir/audit_*_test.go` for the independent audits.
-- Pull requests: #39 (checker fixes), #40 (this research, integration), #41 (stage games), #42 (memory); none merged.
+- Pull requests: #39 (checker fixes), #40 (this research, integration), #41 (stage games), #42 (memory), #44
+  (`CheckWhole` memory, on #42), #45 (the reference system case study); none merged.
