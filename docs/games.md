@@ -153,9 +153,10 @@ Measured on kvasir's 2-tick demo arena (2678 vertices, 5446 edges; shared server
   If no cell is found within the budget the solver returns `ErrUnsupported`, never an approximation.
 - **Halving near λ = 1, measured**: on the audit's 5-vertex deterministic game at λ = 99999/100000 the halving
   solver gives up after 48 s (`ErrUnsupported`, cell not located; strategy iteration: milliseconds), and on
-  kvasir's 1-tick demo arena it reports `ErrUnsupported` (Proposition 11); on the 2-tick arena it did not finish in
-  12 minutes, in the dense MDP-guarantee LPs. The mean-payoff reduction runs it at such discounts. Use it to
-  exercise the paper's algorithm on small arenas, not for answers on large ones.
+  kvasir's 1-tick demo arena it reports `ErrUnsupported` (Proposition 11); on the 2-tick arena (2678 vertices) it
+  was killed by a 12 GB memory cap after 10 min 46 s, where strategy iteration takes 147 ms and 5.4 s. The
+  mean-payoff reduction runs it at such discounts. Use it to exercise the paper's algorithm on small arenas, not for
+  answers on large ones.
 - **Mean payoff**: the paper's Blackwell route (the symbolic LP over `Q(t)`, §6.2–6.3, and the Gimbert–Zielonka
   transfer) is not implemented. Reference route: strategy iteration (or halving) at discounts `1 − 1/(n 2^k)` (and
   the Zwick–Paterson discount `1 − 1/(4n³W)` on deterministic arenas, which is known to suffice), a candidate
