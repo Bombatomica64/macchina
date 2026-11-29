@@ -349,6 +349,7 @@ func (nv *naive[W]) take(s nstate[W], m nmove) (st nstep[W]) {
 		r := n.Running[m.member]
 		cmd := mb.queue(r.Run)[0]
 		var fact In
+		forced := false // every outcome a failure: the code's own, not the outside's, so not counted
 		if t, ok := PublishType(cmd); ok {
 			if m.index == 0 {
 				arg, _ := cmd.Payload.(PublishArg)
@@ -358,11 +359,18 @@ func (nv *naive[W]) take(s nstate[W], m nmove) (st nstep[W]) {
 				fact = Fact(Error, "publish failed")
 			}
 		} else {
-			o := mb.effect(n.World, r.Run, cmd)[m.index]
+			outs := mb.effect(n.World, r.Run, cmd)
+			o := outs[m.index]
 			n.World, fact = o.World, o.Fact
+			forced = true
+			for _, o := range outs {
+				if !nv.fault(o.Fact) {
+					forced = false
+				}
+			}
 		}
 		interrupted := fact.Name == Error && fact.Data == Interrupted
-		if nv.fault(fact) && nv.sys.BoundFaults && !interrupted {
+		if nv.fault(fact) && nv.sys.BoundFaults && !interrupted && !forced {
 			n.Faults++
 		}
 		run, _ := mb.step(r.Run, fact)

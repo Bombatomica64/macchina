@@ -97,10 +97,8 @@ func TestAuditSystemCheckMissesSharedQueueLivelock(t *testing.T) {
 	if err == nil {
 		t.Fatal("System.Check passed a system with a bus-fair livelock")
 	}
-	if strings.Contains(err.Error(), macchina.CheckLivelock) {
-		t.Fatalf("System.Check now reports the livelock (fixed? update this test): %v", err)
-	}
-	if !strings.Contains(err.Error(), "not all explored") {
+	// fixed by #39 (a shared queue's request answered by every pod that takes from it): the livelock is reported
+	if !strings.Contains(err.Error(), macchina.CheckLivelock) {
 		t.Fatalf("System.Check: %v", err)
 	}
 	t.Logf("System.Check: %v", err)
@@ -184,14 +182,10 @@ func TestAuditSystemCheckSharedQueueWaitLoopNeverCompletes(t *testing.T) {
 	if _, err := sharedWaiter(false).Check(); err != nil {
 		t.Fatalf("one pod: %v", err)
 	}
-	_, err := sharedWaiter(true).Check()
-	if err == nil {
-		t.Fatal("two pods: System.Check passes now (fixed? update this test)")
-	}
-	if !strings.Contains(err.Error(), "not all explored") {
+	// fixed by #39: with two pods the wait loop completes and passes, as with one
+	if _, err := sharedWaiter(true).Check(); err != nil {
 		t.Fatalf("two pods: %v", err)
 	}
-	t.Logf("two pods: %v", err)
 	for _, shared := range []bool{false, true} {
 		ans, err := Settle(Game[aw]{Sys: sharedWaiter(shared)}, SettleQuestion{Fair: BusFair})
 		if err != nil {
