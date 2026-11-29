@@ -18,8 +18,10 @@ import (
 
 // Machine is a pure, deterministic reducer. Step must not read the clock,
 // perform I/O, or depend on anything but its arguments; time enters as event
-// data. Step must not mutate its input state in place: the explorer keeps
-// every state it has seen.
+// data. Step must not mutate its input state in place: the explorer steps from
+// a state once for each of its events. Being deterministic matters to it too:
+// it keeps a state's key, not the state, once it has expanded it, and a trace
+// steps again from the initial state to rebuild the states it shows.
 type Machine[S, E, O any] interface {
 	Step(state S, event E) (S, []O)
 }

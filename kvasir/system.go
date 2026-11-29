@@ -3,7 +3,6 @@ package kvasir
 import (
 	"bytes"
 	"cmp"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -30,8 +29,10 @@ import (
 // exploration is exhaustive and must end. Checked: the world's invariants in every state; Settled in every state
 // where nothing is queued nor running (the bus has delivered everything it will): what must be true once the cycle
 // is at rest, e.g. no file waiting for an event that nobody will publish. And, in a second exploration with failures
-// finitely many (Faults) and the bus fair (a queued event is delivered, a run takes its next step), that the cycle
-// always comes to rest: no loop (a republish, a retry) that goes round for ever ("livelock", in Bugs if known).
+// finitely many (Faults) and the bus fair (a non-empty queue is served, by any pod that takes from it; a run takes its
+// next step), that the cycle always comes to rest: no loop (a republish, a retry) that goes round for ever
+// ("livelock", in Bugs if known). The fairness is per queue, not per event: a loop that keeps redelivering one event
+// while another waits in the same queue is fair, so it is reported (conservative: JetStream would deliver the other).
 type System[W any] struct {
 	Name    string
 	Members []Member[W]
@@ -54,7 +55,9 @@ type System[W any] struct {
 	IdleCrash bool
 	// Faults is how many failed commands and publishes the liveness exploration may put anywhere (default 1): the
 	// outside fails finitely often (Postgres, NATS and Google come back), so a loop of failures for ever is not a
-	// livelock. The safety exploration puts them anywhere, without a limit, unless BoundFaults.
+	// livelock. The safety exploration puts them anywhere, without a limit, unless BoundFaults. A failure the command
+	// can't avoid (every outcome its Effect gives is a failure) is the code's, not the outside's: it is not counted,
+	// so a loop of such failures (a poison job republished from dead letter) is a livelock.
 	Faults int
 	// BoundFaults bounds the safety exploration's failures by Faults too: for a system whose members run many
 	// commands each, too large to explore with a failure at every one (in the reference system, Hermod's).
@@ -364,6 +367,7 @@ func (sys *System[W]) eventsIn(s SysState[W], env []EnvEvent[W]) []SysEvent {
 		evs = append(evs, SysEvent{Kind: "env", Index: i, Name: e.Msg.Type})
 	}
 	var keys [2][]byte // a queue's events' bytes
+	var qb queueBytes
 	for _, mb := range sys.Members {
 		r := s.Running[mb.name]
 		if r == nil {
@@ -371,14 +375,13 @@ func (sys *System[W]) eventsIn(s SysState[W], env []EnvEvent[W]) []SysEvent {
 			// lead to the same state
 			q := s.Queues[mb.qname()]
 			for i := range q {
-				if len(q) > 1 { // keys[i%2] the event's bytes, keys[1-i%2] the one's before it
-					keys[i%2] = appendOf(keys[i%2][:0], &q[i])
-					if planted == plantedQueueFails {
-						keys[i%2] = appendOf(keys[i%2][:0], &q[i].Msg)
-					}
+				if planted == plantedQueueFails && len(q) > 1 { // keys[i%2] the event's bytes, keys[1-i%2] the one's before it
+					keys[i%2] = appendOf(keys[i%2][:0], &q[i].Msg)
 					if i > 0 && bytes.Equal(keys[i%2], keys[1-i%2]) {
 						continue
 					}
+				} else if i > 0 && qb.compare(q, i) == 0 {
+					continue
 				}
 				evs = append(evs, SysEvent{Kind: "deliver", Member: mb.name, Index: i, Name: q[i].Msg.Type})
 			}
@@ -413,9 +416,9 @@ func (sys *System[W]) eventsIn(s SysState[W], env []EnvEvent[W]) []SysEvent {
 }
 
 // step takes e. In the liveness exploration it also asks for the bus's fairness (Answers): each event put in a
-// member's queue is a request "queue:<member>" that its delivery answers, each step of a run that goes on a request
-// "run:<member>" that its next answer (or a crash) answers; so a loop that leaves an event queued, or a run waiting,
-// for ever is not one the bus could take.
+// queue is a request "queue:<owner>" (the member whose queue it is) that a delivery from that queue answers, by the
+// owner or a pod that Shares it, each step of a run that goes on a request "run:<member>" that its next answer (or a
+// crash) answers; so a loop that leaves a queue unserved, or a run waiting, for ever is not one the bus could take.
 func (sys *System[W]) step(s SysState[W], e SysEvent) (SysState[W], []Out) {
 	before := s
 	s = sys.move(s, e)
@@ -477,6 +480,7 @@ func (sys *System[W]) moveIn(s SysState[W], e SysEvent, env []EnvEvent[W]) SysSt
 		r := s.Running[e.Member]
 		cmd := mb.queue(r.Run)[0]
 		var fact In
+		forced := false // a failure the command can't avoid: the code's, not the outside's
 		if t, ok := PublishType(cmd); ok {
 			if e.Index == 0 {
 				arg, _ := cmd.Payload.(PublishArg)
@@ -486,11 +490,13 @@ func (sys *System[W]) moveIn(s SysState[W], e SysEvent, env []EnvEvent[W]) SysSt
 				fact = Fact(Error, "publish failed")
 			}
 		} else {
-			o := mb.effect(s.World, r.Run, cmd)[e.Index]
+			outs := mb.effect(s.World, r.Run, cmd)
+			o := outs[e.Index]
 			s.World, fact = o.World, o.Fact
+			forced = !slices.ContainsFunc(outs, func(o Outcome[W]) bool { return !sys.fault(o.Fact) })
 		}
 		interrupted := fact.Name == Error && fact.Data == Interrupted
-		if sys.fault(fact) && sys.counts() && !interrupted {
+		if sys.fault(fact) && sys.counts() && !interrupted && !forced {
 			s.Faults++
 		}
 		s.Running[e.Member].interrupted = interrupted
@@ -517,10 +523,18 @@ func (sys *System[W]) moveIn(s SysState[W], e SysEvent, env []EnvEvent[W]) SysSt
 // canonical is a queue in the order of its events' bytes: any queued event may come next, so two queues with the same
 // events in another order are one state (the exploration would otherwise count every order of the same events).
 func canonical(q []queued) []queued {
+	var qb queueBytes
+	sorted := true
+	for i := 1; i < len(q) && sorted; i++ {
+		sorted = qb.compare(q, i) >= 0
+	}
+	if sorted {
+		return q
+	}
 	var b []byte
 	ends := make([]int, len(q)+1)
 	for i := range q {
-		b = appendOf(b, &q[i])
+		b = appendQueued(b, &q[i])
 		ends[i+1] = len(b)
 	}
 	all := string(b)
@@ -597,10 +611,7 @@ func (sys *System[W]) Check() (SysReport, error) {
 	for i, w := range sys.Initial {
 		initial[i] = SysState[W]{World: w}
 	}
-	key := func(s SysState[W]) string {
-		b, _ := json.Marshal(s)
-		return string(b)
-	}
+	key := checkKey[W]
 	maxStates := cmp.Or(sys.MaxStates, 200_000)
 	rep := macchina.Explore(macchina.Spec[SysState[W], SysEvent, Out]{
 		Machine:    macchina.StepFunc[SysState[W], SysEvent, Out](sys.step),
@@ -615,7 +626,8 @@ func (sys *System[W]) Check() (SysReport, error) {
 	live.live = true
 	answers := map[string][]string{}
 	for _, mb := range sys.Members {
-		answers["queue:"+mb.name] = []string{"deliver:" + mb.name}
+		// a queue's requests are answered by a delivery from it, whichever pod takes it (Shares)
+		answers["queue:"+mb.qname()] = append(answers["queue:"+mb.qname()], "deliver:"+mb.name)
 		answers["run:"+mb.name] = []string{"answer:" + mb.name, "crash:"}
 	}
 	lrep := macchina.Explore(macchina.Spec[SysState[W], SysEvent, Out]{

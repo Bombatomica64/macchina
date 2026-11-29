@@ -5,6 +5,7 @@ import (
 	"encoding/binary"
 	"fmt"
 	"hash/maphash"
+	"maps"
 	"slices"
 	"sort"
 	"strings"
@@ -28,8 +29,9 @@ import (
 //
 // This is the whole system's exploration, without its product, when:
 //   - the stages are acyclic: an event a stage publishes reaches a member of an earlier stage, or its Carried, only to
-//     do nothing (each stage checks every event another stage published, and it never itself, in every one of its
-//     states: Stage.Ignores);
+//     do nothing (each stage checks every event another stage published that it never hears from the stage before, in
+//     every one of its states: Stage.Ignores; that it publishes the same event itself exempts nothing, as the other
+//     stage's copy still reaches it);
 //   - a later stage's part of the world changes only by its own members, its own outside, and the events and clock the
 //     labels carry;
 //   - the crash is one for all: the first stage's crash may come while it is idle (IdleCrash), and a later stage
@@ -52,7 +54,8 @@ type Stage[W any] struct {
 	Signals func(before, after W) []Msg
 	// Obs is the stage's part of a world at rest, what the last stage reads of it. nil: the last stage.
 	Obs func(W) W
-	// Ignores are the events other stages published and this one never does: each must change nothing here, in every
+	// Ignores are the events other stages published that this one never hears from the stage before (whether it
+	// publishes the same event itself or not): each must change nothing here, in every
 	// state (Carried leaves the world as it is, a member that takes it ends its run at once, doing nothing).
 	Ignores []Msg
 	// Harmless says whether an ignored event's change to the world (before → after) is one the conditions can't tell
@@ -96,8 +99,12 @@ type Interface[W any] struct {
 	End    []int    // by state, the index in Obs of a sink's world at rest, else -1
 	Labels []Label  // by index, the first unused (the internal step)
 	Obs    []W
-	// Published are the events the stage published, each once.
+	// Published are the events the stage published, each once: Produced and Inputs together.
 	Published []Msg
+	// Produced are the events the stage's own steps published (its members', their dead events, its own outside's), each
+	// once; Inputs those its input steps carried (the stages before's events, published again here). An event may be in
+	// both.
+	Produced, Inputs []Msg
 	// Raw is the automaton's states before it was made minimal.
 	Raw int
 	// Weight is, by state, the states of the stages so far (each with its Weight) that may stand at it: for every
@@ -134,7 +141,7 @@ func CheckStageKept[W any](o Whole, s Stage[W]) (WholeReport, []*Interface[W], *
 
 func checkStage[W any](o Whole, s Stage[W], keep bool) (WholeReport, []*Interface[W], *Explored[W], error) {
 	st := &stage[W]{Stage: s, labels: map[string]int{"": 0}, labelList: []Label{{}}, obs: map[string]int{},
-		published: map[string]Msg{}, keep: keep, seeds: [2]maphash.Seed{maphash.MakeSeed(), maphash.MakeSeed()}}
+		published: map[string]Msg{}, produced: map[string]Msg{}, inputs: map[string]Msg{}, keep: keep, seeds: [2]maphash.Seed{maphash.MakeSeed(), maphash.MakeSeed()}}
 	rep, ifaces, err := explore(o, s.Sys, st)
 	return rep, ifaces, st.kept, err
 }
@@ -157,8 +164,10 @@ type stage[W any] struct {
 	obs       map[string]int
 	obsList   []W
 	published map[string]Msg
-	keep      bool         // keep what CheckStageKept returns
-	kept      *Explored[W] // and it, once explored
+	produced  map[string]Msg // the events the stage's own steps published
+	inputs    map[string]Msg // the events its input steps carried
+	keep      bool           // keep what CheckStageKept returns
+	kept      *Explored[W]   // and it, once explored
 	checked   checkedWorlds
 	scratch   sync.Pool       // of *scratch[W], for the ignored events' checks
 	seeds     [2]maphash.Seed // of the worlds' fingerprints in checked
@@ -234,6 +243,13 @@ func (st *stage[W]) edge(e SysEvent, env []EnvEvent[W], out []sent[W], before, a
 		if _, ok := st.published[string(key)]; !ok {
 			st.published[string(key)] = out[k].msg
 		}
+		by := st.produced
+		if input {
+			by = st.inputs
+		}
+		if _, ok := by[string(key)]; !ok {
+			by[string(key)] = out[k].msg
+		}
 		st.mu.Unlock()
 	}
 	ids = ids[:0]
@@ -280,15 +296,20 @@ func (st *stage[W]) build(n int, nodes *wnodes, eachEdge func(func(from, to uint
 	return out
 }
 
+// sortedMsgs are the events of a set, in the order of their encodings.
+func sortedMsgs(set map[string]Msg) []Msg {
+	keys := slices.Sorted(maps.Keys(set))
+	out := make([]Msg, len(keys))
+	for i, k := range keys {
+		out[i] = set[k]
+	}
+	return out
+}
+
 // buildFor makes the Interface the stage shows its a-th audience.
 func (st *stage[W]) buildFor(a, n int, nodes *wnodes, eachEdge func(func(from, to uint32, input bool, labs []uint64)), ends [][]byte) *Interface[W] {
 	iface := &Interface[W]{Labels: st.labelList, Obs: st.obsList, Whole: st.whole}
-	for _, m := range st.published {
-		iface.Published = append(iface.Published, m)
-	}
-	slices.SortFunc(iface.Published, func(a, b Msg) int {
-		return bytes.Compare(appendState(nil, a), appendState(nil, b))
-	})
+	iface.Published, iface.Produced, iface.Inputs = sortedMsgs(st.published), sortedMsgs(st.produced), sortedMsgs(st.inputs)
 	if st.Obs == nil {
 		return iface
 	}
@@ -318,6 +339,51 @@ func (st *stage[W]) buildFor(a, n int, nodes *wnodes, eachEdge func(func(from, t
 			o, k := binary.Uvarint(e)
 			e = e[k:]
 			end[id] = int32(o)
+		}
+	}
+
+	// Canonical numbering: workers discover labels and observations in any order, so their indices (and a subset
+	// construction that took them in map order) would number the automaton differently run to run. The labels (the
+	// internal step stays 0) and the observations are put in the order of their encodings, and the construction
+	// below takes each state's labels and ends in that order, so the same exploration gives the same Interface.
+	labRank := make([]uint32, len(st.labelList))
+	{
+		order := make([]int, 0, len(st.labelList))
+		keys := make([][]byte, len(st.labelList))
+		for i := 1; i < len(st.labelList); i++ {
+			order = append(order, i)
+			keys[i] = appendState(nil, st.labelList[i])
+		}
+		slices.SortFunc(order, func(a, b int) int { return bytes.Compare(keys[a], keys[b]) })
+		iface.Labels = append(make([]Label, 0, len(st.labelList)), st.labelList[0])
+		for r, i := range order {
+			labRank[i] = uint32(r + 1)
+			iface.Labels = append(iface.Labels, st.labelList[i])
+		}
+	}
+	obsRank := make([]int32, len(st.obsList))
+	{
+		keys := make([]string, len(st.obsList))
+		for k, i := range st.obs {
+			keys[i] = k
+		}
+		order := make([]int, len(st.obsList))
+		for i := range order {
+			order[i] = i
+		}
+		slices.SortFunc(order, func(a, b int) int { return strings.Compare(keys[a], keys[b]) })
+		iface.Obs = make([]W, 0, len(st.obsList))
+		for r, i := range order {
+			obsRank[i] = int32(r)
+			iface.Obs = append(iface.Obs, st.obsList[i])
+		}
+	}
+	for k := range lab {
+		lab[k] = labRank[lab[k]]
+	}
+	for i := range end {
+		if end[i] >= 0 {
+			end[i] = obsRank[end[i]]
 		}
 	}
 
@@ -421,10 +487,10 @@ func (st *stage[W]) buildFor(a, n int, nodes *wnodes, eachEdge func(func(from, t
 			}
 		}
 		var es []Edge
-		for l, ts := range moves {
-			es = append(es, Edge{Label: int(l), To: intern(closure(ts))})
+		for _, l := range slices.Sorted(maps.Keys(moves)) {
+			es = append(es, Edge{Label: int(l), To: intern(closure(moves[l]))})
 		}
-		for o := range obs {
+		for _, o := range slices.Sorted(maps.Keys(obs)) {
 			es = append(es, Edge{Label: -1, To: sink(o)})
 		}
 		next[d] = es
