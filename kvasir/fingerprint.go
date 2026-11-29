@@ -154,9 +154,16 @@ var (
 
 // marshals says t's values (or pointers to them) write their own JSON or text, so its fields don't say its JSON. A
 // pointer and an interface say nothing of their own: the encoder of what they hold decides. time.Time is written exactly
-// already.
+// already. A scalar (a bool, a number, a string: macchina.Kind, an enum with MarshalText) is written whole by its own
+// encoder, and a marshaler is a function of its value, so equal bytes are equal JSON without asking it: json.Marshal
+// there only cost (29 ns -> 220 ns and 4 allocations for a state with two outputs, on every the reference system model).
 func marshals(t reflect.Type) bool {
 	if t == timeType || t.Kind() == reflect.Pointer || t.Kind() == reflect.Interface {
+		return false
+	}
+	switch t.Kind() {
+	case reflect.Bool, reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64, reflect.Uint, reflect.Uint8,
+		reflect.Uint16, reflect.Uint32, reflect.Uint64, reflect.Uintptr, reflect.Float32, reflect.Float64, reflect.String:
 		return false
 	}
 	pt := reflect.PointerTo(t)
