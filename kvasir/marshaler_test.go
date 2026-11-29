@@ -107,3 +107,26 @@ var errSeen = seenErr("seen 1 then 2")
 type seenErr string
 
 func (e seenErr) Error() string { return string(e) }
+
+// level is a scalar with its own text: its value is its bytes already.
+type level uint8
+
+func (l level) MarshalText() ([]byte, error) { return []byte([]string{"low", "high"}[l%2]), nil }
+
+// A scalar's marshaler is a function of a value its bytes already hold whole, so it is not asked: distinct values still
+// encode apart, and encoding allocates nothing (macchina.Kind on every the reference system output cost 4 allocations and 7x the
+// time when it was).
+func TestAScalarWithAMarshalerIsEncodedAsItsValue(t *testing.T) {
+	type out struct {
+		Kind  level
+		Kinds [2]level
+	}
+	a, b := out{Kind: 0}, out{Kind: 1}
+	if string(appendOf(nil, &a)) == string(appendOf(nil, &b)) {
+		t.Fatal("two values, one encoding")
+	}
+	buf := make([]byte, 0, 64)
+	if n := testing.AllocsPerRun(100, func() { buf = appendOf(buf[:0], &a) }); n != 0 {
+		t.Fatalf("%v allocations per encoding", n)
+	}
+}
