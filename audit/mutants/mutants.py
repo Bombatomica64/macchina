@@ -100,7 +100,7 @@ MUTANTS = [
     ("g50", GM, "a.Owner(v) == Random && some || a.Owner(v) != Random && every", "some", 0, "almost-sure Büchi: Min vertices join the attractor by one edge"),
     ("g51", GM, "return trap(v, u) || !won[u] && c.Level[u] < c.Level[v]", "return !won[u]", 0, "almost-sure Büchi: Max may leave a trap sideways"),
     # ------------------------------------------------------------------ symbolic/certificate.go
-    ("s01", SY, "if !okY || y.Sign() < 0 {", "if !okY || y.Sign() < -1 {", 0, "negative multipliers accepted"),
+    ("s01", SY, "if err != nil || y.Sign() < 0 {", "if err != nil || y.Sign() < -1 {", 0, "negative multipliers accepted"),
     ("s02", SY, "if len(m.Y) != len(premise) {", "if len(m.Y) > len(premise) {", 0, "fewer multipliers than premises accepted"),
     ("s03", SY, "if s.Sign() != 0 {", "if s.Sign() > 0 {", 0, "vacuous: negative combination accepted"),
     ("s04", SY, "if bound.Sign() >= 0 {", "if bound.Sign() > 0 {", 0, "vacuous: bound 0 accepted (0 <= 0 is no contradiction)"),

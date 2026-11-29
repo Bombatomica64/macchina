@@ -213,7 +213,9 @@ func withEnv(a, b *Model, contract []Constraint) *Model {
 }
 
 // Compose is the whole: the product of A and B, each label's queue a counter (and its emissions counted, so the
-// contract can be checked on it). A location is "la|lb".
+// contract can be checked on it). A location is "la|lb". Its terminal and quiescent locations (DefaultTarget) are
+// the pairs of goal locations, whatever is queued: the whole's target is a set of locations, not kvasir's rest
+// (nothing queued nor running), and Terminates' ClaimTargetReachable on it says nothing about the queues draining.
 func Compose(a, b *Model) (*Model, error) {
 	if err := checkStages(a, b); err != nil {
 		return nil, err
@@ -409,7 +411,9 @@ func AssumeGuarantee(a, b *Model, contract []Constraint, joint []Property, opt A
 	p := &prover{lp: cmpSolver(opt.A.Solver)}
 	for _, jp := range joint {
 		v := Verdict{Claim: "joint: " + jp.Name}
-		if ra.Certificate == nil || rb.Certificate == nil || !contractOK {
+		if rb.Assumptions != nil && rb.Assumptions.Farkas != nil { // the whole's Assume is B's side's
+			v.Status, v.Reason = Vacuous, vacuousWhy
+		} else if ra.Certificate == nil || rb.Certificate == nil || !contractOK {
 			v.Reason = "a side has no certificate"
 		} else {
 			obs, err := jointObligations(whole, as, bs, ra.Certificate.Invariant, rb.Certificate.Invariant, jp)
@@ -424,6 +428,9 @@ func AssumeGuarantee(a, b *Model, contract []Constraint, joint []Property, opt A
 				v.Reason = fmt.Sprintf("the two invariants don't imply it: obligation %s fails at %s", bad.key, why)
 			} else {
 				v.Status = Proven
+				if rb.Assumptions != nil && rb.Assumptions.Conditional {
+					v.Conditional, v.Reason = true, conditionalWhy(rb.Assumptions.Searched)
+				}
 				cert.Joint = append(cert.Joint, jp.Name)
 			}
 		}

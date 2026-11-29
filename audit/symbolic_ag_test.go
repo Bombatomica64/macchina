@@ -196,7 +196,7 @@ func TestAGWholeRestIgnoresQueue(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	settle := ssVerdict(t, rep, symbolic.ClaimCanSettle)
+	settle := ssVerdict(t, rep, symbolic.ClaimTargetReachable)
 	g := ssExplore(t, whole, map[string]int64{"N": 2}, 10000)
 	qi := slices.Index(append(append([]string{}, whole.Params...), whole.Vars...), symbolic.Queue("item"))
 	stuckQueued := false
@@ -207,9 +207,10 @@ func TestAGWholeRestIgnoresQueue(t *testing.T) {
 	}
 	t.Logf("whole target %v; AG EF: %s (%s); a reachable end state with %s > 0 and no move: %v",
 		whole.DefaultTarget(), settle.Status, settle.Reason, symbolic.Queue("item"), stuckQueued)
-	if settle.Status == symbolic.Proven && stuckQueued {
-		jFinding(t, "AUDIT FINDING (medium, docs/semantics): on a Compose whole, ClaimCanSettle (documented as kvasir "+
-			"CheckWhole's 'every state can still come to rest') is Proven while labels stay queued for ever; kvasir's "+
+	// fixed by restriction: the claim is about target locations only and says so; it never presents itself as rest
+	if settle.Status == symbolic.Proven && stuckQueued && (strings.Contains(settle.Claim, "rest") || !strings.Contains(settle.Claim, "location")) {
+		t.Errorf("REGRESSION (fixed finding) (medium, docs/semantics): on a Compose whole, ClaimTargetReachable (documented as kvasir " +
+			"CheckWhole's 'every state can still come to rest') is Proven while labels stay queued for ever; kvasir's " +
 			"Settled requires empty queues. The target should require q.<label> = 0, or the docs should not equate them")
 	}
 }

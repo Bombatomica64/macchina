@@ -385,7 +385,7 @@ func TestSymUnsatisfiableAssumeProvesFalse(t *testing.T) {
 	tv := ssVerdict(t, trep, symbolic.ClaimTerminates)
 	t.Logf("unsatisfiable Assume: property False is %s (%q); x++ for ever 'terminates': %s (%q)", v.Status, v.Reason, tv.Status, tv.Reason)
 	if v.Status == symbolic.Proven || tv.Status == symbolic.Proven {
-		jFinding(t, "AUDIT FINDING (low): with an unsatisfiable Assume every claim is Proven (False, non-termination) and the "+
+		t.Errorf("REGRESSION (fixed finding) (low): with an unsatisfiable Assume every claim is Proven (False, non-termination) and the " +
 			"report does not say the parameter space is empty; Validate does not check Assume is satisfiable")
 	}
 }
@@ -583,7 +583,7 @@ func TestSymStuckStateBlocksTerminationAndWithin(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, claim := range []string{symbolic.ClaimTerminates, symbolic.ClaimFairTerminates, symbolic.ClaimCanSettle} {
+	for _, claim := range []string{symbolic.ClaimTerminates, symbolic.ClaimFairTerminates, symbolic.ClaimTargetReachable} {
 		v := ssVerdict(t, trep, claim)
 		if v.Status == symbolic.Proven {
 			t.Errorf("AUDIT: %s Proven with a stuck state at odd N", claim)
@@ -670,7 +670,7 @@ func ssExhaustiveProven(t *testing.T, m *symbolic.Model, rep *symbolic.Report, m
 						return
 					}
 				}
-			case v.Claim == symbolic.ClaimTerminates || v.Claim == symbolic.ClaimFairTerminates || v.Claim == symbolic.ClaimCanSettle:
+			case v.Claim == symbolic.ClaimTerminates || v.Claim == symbolic.ClaimFairTerminates || v.Claim == symbolic.ClaimTargetReachable:
 				if !g.complete {
 					continue
 				}
@@ -876,7 +876,7 @@ func TestSymOverflowDuringRefutationDoesNotCrash(t *testing.T) {
 		}
 	}
 	if len(found) > 0 {
-		jFinding(t, "AUDIT FINDING (low, robustness): %v on a model whose reducer overflows in a guard on a searched "+
+		t.Errorf("REGRESSION (fixed finding) (low, robustness): %v on a model whose reducer overflows in a guard on a searched "+
 			"instance (verify.go refuteSettle calls the compiled machine's events() outside a recover)", found)
 	}
 }
@@ -940,7 +940,7 @@ func TestSymFairTerminationOnlyByFairLassos(t *testing.T) {
 		}
 		all := ssVerdict(t, rep, symbolic.ClaimTerminates)
 		fair := ssVerdict(t, rep, symbolic.ClaimFairTerminates)
-		settle := ssVerdict(t, rep, symbolic.ClaimCanSettle)
+		settle := ssVerdict(t, rep, symbolic.ClaimTargetReachable)
 		t.Logf("fair loop %v: all=%s fair=%s settle=%s", fairLoop, all.Status, fair.Status, settle.Status)
 		if all.Status != symbolic.Disproven {
 			t.Errorf("the tick storm should disprove termination")
@@ -1064,7 +1064,7 @@ func TestSymRandomTerminationSoundness(t *testing.T) {
 			longest := g.longestOutside(target, len(spec.Initial))
 			b := evalParams(bound, map[string]int64{"N": nn}).Int64()
 			for _, v := range trep.Verdicts {
-				truth := map[string]bool{symbolic.ClaimTerminates: !cyc && !stuck, symbolic.ClaimFairTerminates: !stuck || !cyc && !stuck, symbolic.ClaimCanSettle: settles}[v.Claim]
+				truth := map[string]bool{symbolic.ClaimTerminates: !cyc && !stuck, symbolic.ClaimFairTerminates: !stuck || !cyc && !stuck, symbolic.ClaimTargetReachable: settles}[v.Claim]
 				if v.Claim == symbolic.ClaimFairTerminates {
 					truth = !stuck && !cyc // no Answers in these models: every lasso is fair
 				}
@@ -1111,7 +1111,7 @@ func TestSymCertificateDecodingNeverPanics(t *testing.T) {
 		}
 	}
 	if len(found) > 0 {
-		jFinding(t, "AUDIT FINDING (low, robustness): decoding/checking an untrusted certificate panics: %v "+
+		t.Errorf("REGRESSION (fixed finding) (low, robustness): decoding/checking an untrusted certificate panics: %v "+
 			"(Expr.UnmarshalJSON calls Sign on a nil *big.Int coefficient)", found)
 	}
 }

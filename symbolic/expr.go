@@ -7,8 +7,8 @@
 // the checker reasons about the same transitions. There is no second copy of the business logic.
 //
 // Every check returns exactly one of Proven (with a Certificate that CheckCertificate, a small checker written apart
-// from the prover, validates), Disproven (with a counterexample replayed through Model.Machine by macchina.Replay) or
-// Unknown (with the reason).
+// from the prover, validates), Disproven (with a counterexample replayed through Model.Machine by macchina.Replay),
+// Unknown (with the reason) or Vacuous (no parameter value satisfies Assume: CheckVacuity checks why).
 package symbolic
 
 import (
@@ -144,6 +144,11 @@ func (e *Expr) UnmarshalJSON(b []byte) error {
 	var j exprJSON
 	if err := json.Unmarshal(b, &j); err != nil {
 		return err
+	}
+	for v, x := range j.C {
+		if x == nil { // {"x": null}: no coefficient at all, not 0 (an untrusted certificate must not panic)
+			return fmt.Errorf("symbolic: expression: coefficient of %q is null", v)
+		}
 	}
 	*e = Expr{c: j.C, k: j.K}.norm()
 	for v, x := range e.c {

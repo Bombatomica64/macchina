@@ -137,7 +137,7 @@ func TestRetryWithFreeTimersSeparatesTheThreeClaims(t *testing.T) {
 	if fair.Status == Proven {
 		t.Fatal("fair termination is not proven symbolically here; Proven would be unsound reporting")
 	}
-	settle, _ := rep.Verdict(ClaimCanSettle)
+	settle, _ := rep.Verdict(ClaimTargetReachable)
 	if settle.Status == Disproven {
 		t.Fatalf("the end stays reachable: %+v", settle.Counterexample)
 	}

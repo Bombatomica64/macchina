@@ -233,7 +233,8 @@ that grows is integers moved by affine steps (counters, budgets, retry counts, r
 `symbolic` package proves it for **every** value at once. The model is written in a small typed DSL and is the
 reducer (`Model.Machine()`, `Model.Spec(params)` for macchina); `symbolic.Check`, `Terminates`, `Within` and
 `AssumeGuarantee` return Proven (with a certificate a separate checker validates), Disproven (a counterexample on
-concrete parameters, replayed through the reducer) or Unknown. Opaque reducers keep exhaustive checking, unchanged.
+concrete parameters, replayed through the reducer), Unknown, or Vacuous (no parameter value satisfies the model's
+assumptions, certified). Opaque reducers keep exhaustive checking, unchanged.
 What it proves, how, and what it doesn't: [docs/symbolic.md](docs/symbolic.md).
 
 ## game and lp: strategies and exact LP on explicit state graphs
