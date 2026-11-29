@@ -260,6 +260,8 @@ a retry loop with a budget, a batcher with a room), written in the DSL so that t
 runs; the data-rich rest stays exhaustive. `pipeline_test.go` is that shape (harvester ; batcher with room, cap and
 retry budget), proven for every N, Cap and R, where `TestIdunnBatchesAtRest` explores worlds of 1 to 4 products. The
 package does not, and cannot soundly, lift the reference system's existing Go reducers: see "Open problems".
+`docs/case-study.md` carries this through on one consumer, the ads API writer (`internal/tyr`): its row
+lifecycle and its day's cap and batches, proven for every limit, cross-checked and measured.
 
 ## Measured against exhaustive exploration
 
@@ -336,6 +338,9 @@ space.
   claims Unknown with the reason, never a panic or an error; decoding untrusted certificates never panics;
   `FuzzCertificate` (`go test ./symbolic -run '^$' -fuzz FuzzCertificate -fuzztime 2m`).
 - `measure_test.go`: the table above (`SYMBOLIC_MEASURE=1`).
+- `casestudy_tyr_test.go`: the the reference system case study (`docs/case-study.md`): two models of the ads API
+  writer proven for every limit, four planted mistakes disproven with replayed counterexamples, macchina agreeing on
+  153 instances with the exact bound attained, and its measurements (`SYMBOLIC_MEASURE=1`).
 
 ## Open problems
 
