@@ -3,7 +3,7 @@
 An optional layer on top of kvasir (`kvasir/game_*.go`). Nothing in `Check`, `CheckWhole`, `CheckStage`,
 `System.Check` or the second checker changes: a model that never declares a choice point is checked exactly as before,
 and the layer is only reached through its own functions (`Settle`, `BuildArena`, `SolveSettlement`,
-`SuccessProbability`, `RetryOverhead`).
+`SuccessProbability`, `RetryOverhead`, and for stages `SettleStage`, `SettlePipeline`).
 
 The existing checks answer "does every configuration work?". The game layer answers "can the production system be
 configured so that it works, against everything the environment may do?", returns that configuration (a policy a host
@@ -290,7 +290,7 @@ Every complexity bound above, and package `game`'s (strongly) polynomial bounds,
 arena, which is the explored state graph: exponential in the Go model (its worlds, queues, runs). The game is EXPTIME-
 complete in the succinct model, as model checking is PSPACE-hard; nothing here changes that. The layer is for worlds
 of a game's size (it keeps every state whole: `Game.MaxStates`, default 200,000), not for `CheckWhole`'s hundreds of
-millions of fingerprints; stages (`compose.go`) are not supported by the game layer.
+millions of fingerprints. A pipeline too large for one arena is solved stage by stage (section 10).
 
 What a won game proves: in the model, with the stated fairness and the stated probabilities, the returned policy keyed
 on the stated observation achieves the guarantee. As for the rest of kvasir, the loads, effects and seams are copies of
@@ -312,7 +312,8 @@ observation.
   construction) are not searched.
 - **Imperfect information** is handled by enumeration (bounded by `MaxPolicies`); a knowledge-based (subset)
   construction or a SAT encoding would scale further.
-- **Stages.** The game layer works on a whole System; games over `CheckStage`'s interfaces are not designed.
+- **Stages.** Solved stage by stage for the settlement question (section 10); a stage's loss is Unknown, not a loss,
+  only policies compose (not perfect-information strategies), and the quantitative questions are not compositional.
 - **Expected cost.** An expected-cost-optimal recovery (a stochastic shortest path / discounted objective with chance
   kept) and a per-request ratio (retries per processed listing, not per step) are not built; the mean payoff here is
   worst case per step.
@@ -338,3 +339,171 @@ observation.
   arenas too (`TestStrongFairIsAlmostSureBuchi`). Still missing there: generalized Büchi obligations (or strong
   transition fairness) as objectives, so `BusFair` and `StrongFair` could be solved and certified in package `game`
   rather than only cross-checked.
+
+## 10. Stages: solving a pipeline stage by stage
+
+`kvasir/game_stages.go`. A System too large for one arena is cut into stages exactly as for `CheckStage` (GUIDE.md,
+"Stages"; `compose.go`): each later stage's `Env` offers the steps of the interface of the stage before it (the
+minimal deterministic automaton over its labels, `Input: true`), the first stage has the outside, the clock and the
+crash. Nothing of that changes: the stage game is played on the very System `CheckStage` explores, against the very
+interface it computes.
+
+- `SettleStage(Game, SettleQuestion)`: a stage's settlement game against its interface, solved, certified, with a
+  policy (Settle's search: the strategy read as a policy, then the enumeration, randomized supports under
+  `StrongFair`) or the environment's play.
+- `SettlePipeline(Pipeline, SettleQuestion)`: the stages in order, each built from the interfaces before it
+  (`PipelineStage.Build`), its game solved, its interface explored (`CheckStageKept`), then the ignoring pass (below);
+  the answer is `Won` with the composed policy, or `Unknown` with the reasons. Never a loss.
+- `Pipeline.UnderPolicy`: a later stage plays against the interface of the stage before **under that stage's
+  policy** (`CheckStage` of it with its choice points answered by the policy) instead of under every policy. It is
+  the same construction, on fewer runs; exact for the composed policy, so the theorem holds unchanged.
+
+### The stage's game: the stage before may stop
+
+A stage's arena is its System's (`BuildArena`), with one more freedom for the environment: **the stage before may
+stop sending, at any moment, for ever.** Every state with an input step gets a step into its copy in a second part of
+the arena where no input step is left (a copy with no other step loops on itself, at rest or not). This is the
+assumption `CheckStage`'s "comes to rest" already makes ("without the stage before's events"), and it is needed: an
+interface state stands for every state of the stage before with that history of labels, so a label it still offers
+may never come (the stage before is at rest for ever, or loops on its own outside). A stage that waits for it is won
+against the bare interface and lost in the whole (`TestStagesTheStageBeforeMayStop`; planting "the stage before never
+stops" makes the pipeline answer `Won` where the whole is lost, and the test fails). Under `StrongFair`, with no
+choice point, the stage game is exactly `CheckStage`'s "comes to rest" (and with `Safe`, all its conditions but the
+ignored events'): `TestStageGameIsCheckStagesComesToRest`, 376 random stages with random input automata.
+
+The copy at most doubles the arena (only copies reachable are built, only from states with an input step). A policy is
+keyed by `PolicyKey`, the same in both copies, so the host never needs to know whether the stage before has stopped.
+
+### The theorem
+
+Let the stages S₁…Sₙ be ordered so that a stage's inputs come only from stages before it (`Build` sees only those;
+a tree, or a diamond, which over-approximates the joining stage's inputs and stays sound), and let them meet
+`CheckStage`'s conditions:
+
+- (C1) each stage ignores every event another stage produces (its members', their dead events, its own outside's:
+  `Interface.Produced`, not the inputs it publishes again) unless the event is one of the stage's inputs and its only
+  producer, the stage aside, is a stage before it (checked: the ignoring pass, `Explored.CheckIgnores`). That the
+  stage produces the same event itself exempts nothing: the other stage's copy lands in its queues in the whole and
+  in no stage's model (`TestStagesCheckAnEventBothStagesProduce`; the audit found the rule "every event it publishes
+  itself is exempt" answering `Won` where the whole is lost);
+- (C2) a stage's part of the world changes only by its own members, its own outside and its labels, and its steps
+  read only that part (assumed, as for `CheckStage`);
+- (C3) one crash for all (the first stage's, `IdleCrash`; a later one crashes on the label, `Crashes: -1`);
+- (S) for `Safe`: a whole condition broken in a state the whole reaches is broken by some stage in a state it
+  reaches (with the interfaces' end steps: the last stage checks the merged world at the sinks). This is the
+  contract a cut must meet for `CheckStage` too, validated once by planting mistakes (GUIDE.md).
+
+Let πₖ be a memoryless observation-based policy (pure or randomized) for Sₖ's members, the stages' consumers and
+queues disjoint (checked), that wins Sₖ's game (the stage before allowed to stop) under fairness F. Then **π = ∪πₖ wins
+the whole System's settlement game under F**, if F = `StrongFair`, or if F ∈ {`Adversarial`, `BusFair`} and
+
+- (H) no stage's arena has a cycle through a step of its own outside (an `Env` event without `Input`) or a crash
+  (checked: `StageAnswer.OutsideCycle`).
+
+*Proof sketch.* Under (C1–C3) a whole state is a tuple of stage states, every whole step is a step of one stage (a
+step that publishes a label is also the input step of the stages it reaches), every whole run projects to a run of
+each stage's System whose inputs follow a path of the interface (the labels the stage before really produced), and a
+stage's own step from its part of a whole state is a whole step. A run consistent with π projects to runs consistent
+with each πₖ; when the inputs of stage k end, its projection continues in the stopped copy.
+
+*StrongFair.* With π fixed the whole is a finite Markov chain (randomized supports included), and a.s. GF Settled
+holds iff rest is reachable from every reachable state. From a reachable whole state: S₁ (no inputs) has a
+π₁-path to its rest (π₁ wins a.s.); take it, its labels taken by the stages after as their input steps. Then S₂,
+whose part is a state its game reaches, is at rest in its stopped copy within a π₂-path of its own steps (π₂ wins
+there a.s.); take it; S₁ stays at rest (C1). And so on: every stage at rest, so the whole is (nothing queued, nothing
+running is a conjunction over the stages' queues and runs). No finiteness of the outside is needed.
+
+*Adversarial and BusFair.* By (H) a run has finitely many outside steps (an infinite path in a finite graph taking
+outside steps infinitely often takes one on a cycle). Past the last one: S₁'s projection, if infinite, is a play its
+policy wins, so it reaches rest, and a stage at rest with no outside step and no input never steps again; so it is
+finite. (BusFair: a finite projection of a fair run leaves no obligation open, so it ends at rest; a fair infinite one is
+fair for the stage, and its fault count is at most the whole's.) Then S₂ has finitely many inputs and the same
+argument holds in its stopped copy, and so on: every projection is finite, so the run ends in the whole's self-loop,
+which only a state with no step has; there each stage's state has no step left in its stopped copy, so it is at rest
+(a non-settled self-loop loses its game). Safety: a bad whole state reached under π gives, by (S), a bad stage state
+reached under πₖ, which πₖ's win excludes.
+
+*Where it fails, and what is answered then (Unknown, never a loss).*
+
+- **The outside cycles** (H fails) under `Adversarial` or `BusFair`: each stage comes to rest again and again, never at
+  once. Two independent stages, each with an outside that comes back whenever it is at rest, each win, and the whole
+  is lost: the environment starts one while the other works (`TestStagesNeedAFiniteOutsideUnlessStrongFair`;
+  `StrongFair` composes there; planting "the outside's cycles allowed" makes the test fail).
+- **Feedback**, including through an event the earlier stage also produces (its outside's tick published again by a
+  later stage): Unknown, the ignoring pass naming it (`TestAuditStagesFeedbackThroughAnEventBothPublish`).
+- **An incomplete exploration** (`MaxStates`): the pipeline stops at that stage, Unknown; the stages after it have no
+  interface to be built from (`TestStagesAnIncompleteExplorationIsUnknown`).
+- **Feedback**: a stage hears a later stage's event (C1 fails in the ignoring pass). Each stage alone settles, the
+  whole loops for ever (`TestStagesRefuseFeedback`; planting "without the ignoring pass" makes the test fail). Keep
+  the components that read each other both ways in one stage (GUIDE.md).
+- **Shared queues**: a consumer or a queue (a `Shares` pod) in two stages is refused: its deliveries serve both.
+- **A stage loses, or wins only with perfect information.** Its interface stands for the stage before under every
+  policy (`UnderPolicy` narrows it to one), and the stage before may stop anywhere: the loss can be one the whole
+  never sees. Neither is a loss of the whole. A perfect-information strategy of a stage reads its place in the
+  interface and could differ between the two copies, which no host can implement; only policies are composed.
+- **A condition decided upstream but checked downstream.** The demo's condition ("a planned listing is pushed or
+  compensated") checked only by the compensator, whose environment includes every writer policy, is lost by the
+  compensator (it can't stop a writer that retries into dead letter): Unknown. Split it as an assume-guarantee pair,
+  each part where it is decided: the writer guarantees "planned ⇒ pushed or a compensate sent" (its own part,
+  `Carried` recording the compensate, the planner's from its interface's end), the compensator "a compensate sent ⇒
+  compensated". Their conjunction implies the whole condition; then the pipeline is won.
+- **Quantitative questions** (`SuccessProbability`, `RetryOverhead`) are not compositional here: a stage's arena with
+  its stop copy refuses them, as it refuses `Export`.
+
+### Validation
+
+| what | against | result |
+|---|---|---|
+| `SettlePipeline` = Won (both interfaces, 3 fairness modes × `Safe`) | the whole System's `Settle`, and the composed policy checked on the whole arena (`CheckPolicy` / `CheckRandomized`): random chains of 2–3 stages with choice points (go / stop / retry), retries, waits, crashes, faults (`TestStagesAgreeWithTheWholeOnRandomChains`) | 587 chains (314 with choice points; 13 too large for the whole left out): every Won agrees and its composed policy wins the whole; Unknown where the whole wins: 3–4 per question (`Safe`: 4 of 180) |
+| `SettlePipeline` = Won, harder pipelines (independent audit's generator) | the whole's `Settle`: forks, publishes backward and to shared topics, members sharing ids, 2–4 stages (`TestAuditStagesAgreeWithTheWholeOnHarderPipelines`; the 587 chains above meet C1 by construction, so they never exercise the ignoring pass) | hostile bias, 800 seeds (720 compared): 4707 Won, all agree; 0 Won where the whole is lost (6 before the C1 fix, seed 93: `TestAuditReplaySeed93`); default bias: 754 compared, 0 wrong |
+| stage game, `StrongFair`, no choice points | `CheckStage`'s "comes to rest" and all its conditions (376 random stages, random input automata, crashes on inputs) | equal |
+| the demo in three stages (4 worlds, 6 under `MACCHINA_LONG=1`) × 3 fairness modes × both interfaces, `Safe` | the whole demo's `Settle` and `CheckPolicy` of the composed policy | at 1 tick won by both, the composed policy wins the whole; at 2 and 3 ticks neither finds a policy (Unknown; the whole wins with perfect information only) |
+| the synthetic chain, 2–4 stages (2–10 long) | the whole where it fits | won by both, the composed policy wins the whole |
+| the stop copy, (H), the ignoring pass | one planted mistake each | each caught |
+
+### Measurements
+
+Times on the shared server, one goroutine (`TestDemoInStages`, `TestChainInStages`; `MACCHINA_LONG=1` for the larger
+rows). "Stages" sums the stages' game arenas (with the stop copies) and their times: `CheckStage` (the interface and
+the conditions), the games (build, solve, certificate, policy) and the ignoring pass.
+
+The demo (3 stages; whole = `Settle` on the whole System: build, solve, certificate, policy):
+
+| world | fairness | whole: vertices, time | stages: vertices (before the stop copies), largest stage | stages' time (CheckStage + games + ignoring pass) | answer |
+|---|---|---|---|---|---|
+| 1 tick, a rejecting world | adversarial / bus-fair / strong-fair | 164, 0.8–7 ms | 335 (211), 293 | 11–18 ms | Won, 6 keys (the whole's policy too) |
+| 1 tick, any push may be rejected | the three | 101, 0.6–4.6 ms | 238 (152), 196 | 10–16 ms | Won, 6 keys |
+| the same, the writer blind | the three | 101, 0.6–1 ms | 238 (152), 196 | 5–8 ms | Won, 2 keys |
+| 2 ticks, any push rejected | the three | 2204, 23–25 ms | 1919 (1183), 1787 | 30–32 ms | Unknown: no policy within `MaxPolicies` (nor for the whole: it wins with perfect information only) |
+| 2 ticks, a rejecting world | the three | 3260, 31–40 ms | 2432 (1489), 2300 | 36–40 ms | the same |
+| 3 ticks, any push rejected | the three | 29983, 0.39–0.48 s | 8381 (5037), 8050 | 0.11–0.15 s | the same |
+
+The synthetic chain (planner + n−1 writers, `StrongFair` and `Adversarial` alike, `Safe`; the whole capped at 400,000
+states):
+
+| n | ticks | whole: vertices, time | stages: vertices (before the stop copies), largest stage | stages' time |
+|---|---|---|---|---|
+| 2 | 1 | 51, 0.3 ms | 132 (86), 119 | 4 ms |
+| 5 | 1 | 381, 3 ms | 744 (473), 204 | 12 ms |
+| 10 | 1 | 1331, 9–11 ms | 1764 (1118), 204 | 26–44 ms |
+| 2 | 2 | 479, 4.5–5.6 ms | 656 (403), 621 | 11 ms |
+| 4 | 2 | 15072, 0.22–0.24 s | 3224 (2019), 1297 | 51–56 ms |
+| 6 | 2 | 77974, 1.0–1.1 s | 5818 (3661), 1297 | 67–94 ms |
+| 8 | 2 | 239141, 3.2–3.5 s | 8412 (5303), 1297 | 0.12–0.14 s |
+| 9 | 2 | 377317, 5.3–5.8 s | 9709 (6124), 1297 | 0.15–0.24 s |
+| 10 | 2 | past 400,000 states | 11006 (6945), 1297 | 0.17–0.27 s |
+| 2 | 3 | 2405, 39 ms | 2300 (1362), 2232 | 42–52 ms |
+| 3 | 3 | 51075, 1.0 s | 6823 (4134), 4380 | 0.12–0.13 s |
+| 4 | 3 | 395176, 6.9–7.1 s | 11548 (7108), 4725 | 0.17–0.26 s |
+| 5–10 | 3 | past 400,000 states | 16273–39898, 4725 | 0.18–0.7 s |
+
+What the numbers say: the stages pay a constant factor (each interface explored by `CheckStage`, the stop copies at
+most doubling a stage's arena, the ignoring pass) and win on growth. With one item in flight the whole is about linear
+in the stages too, and stage by stage costs 2–4 times more. With two or three items in flight the whole multiplies by
+about 2–4 per stage (the items' positions combine), while the stages grow by one stage each (a stage's size depends
+on the items in flight, not on the number of stages): at 9 stages and 2 ticks, 377,317 vertices in 5.5 s against
+9,709 in 0.2 s; at 4 stages and 3 ticks, 395,176 in 7 s against 11,548 in 0.2 s, and past that the whole doesn't fit
+in an explicit arena. The demo is too small and too lopsided to gain (the writer's stage, with every crash input of
+the planner's interface and its stop copy, is about the whole's size), and it shows the price of soundness: at 2 and
+3 ticks no memoryless policy is found within `MaxPolicies`, by the stages or by the whole, so the stages answer
+Unknown where the whole wins only with perfect information.
