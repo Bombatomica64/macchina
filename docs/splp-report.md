@@ -10,7 +10,7 @@ run at any size, and the bounds are in the size of the explicit state graph, whi
 The work it prompted did pay: exact solvers with independently checked certificates, **proofs for every parameter
 value** of counter models (one 266 ms proof instead of a 3.15 s exploration per instance), a **game layer** on kvasir
 that answers "can production be configured so that it works?" with a policy a host can load, **compositional games**
-that solve pipelines a single arena can't hold, and two pre-existing checker bugs and a 60× memory reduction found on
+that solve pipelines a single arena can't hold, and five pre-existing checker bugs and a 60× memory reduction found on
 the way. None of those wins depends on the paper.
 
 ## 1. How to read the claims
@@ -54,13 +54,14 @@ in `symbolic`, for an empty parameter space, certified by Farkas multipliers).
 | application | where | classification | evidence |
 |---|---|---|---|
 | Pre-existing `System.Check` fixes: shared-queue deliveries, forced failures | #39 (into `main`) | **production-ready** (after review) | [R] 3 reproducers fail on `main`, pass after; 26/600 random systems change, all from "not all explored" to a definite verdict; no definite verdict changes; second checker agrees |
-| `macchina.Explore` / `System.Check` memory | #42 (into `main`) | **production-ready** (after review and audit) | [R] 71.7 → 1.2 KB/state; seed 276 at 200k states: OOM at 12 GB → 449 MB; byte-identical JSON reports on 3009 machines + 600 systems vs `main`; exact keys, no hashing added |
-| `CheckWhole` and arena-builder memory | M2, `perf/checkwhole-memory`, `splp/arena-memory` | **promising but incomplete** (in progress) | [O] `CheckWhole`'s DFS stack is quadratic (20k states 418 MB, 60k 3.4 GB); the arena stores whole states |
+| `macchina.Explore` / `System.Check` memory | #42 (into `main`) | **production-ready** (after review; audit finding fixed) | [R] the independent audit found a wrong answer (`checkKey` merged states whose data has its own JSON marshaler: a reachable violation missed), fixed at the shared encoder (#48) and re-checked; 71.7 → 1.2 KB/state; seed 276 at 200k states: OOM at 12 GB → 449 MB; byte-identical JSON reports on 3009 machines + 600 systems vs `main`; exact keys, no hashing added |
+| `CheckWhole` and arena-builder memory | #44 (on #42), #46 (on #40) | **correct experimental** (independent audit in progress) | [R] seed 276 `CheckWhole`: 20k states 424 MiB → 18.5 MiB, 60k 3.4 GiB → 49 MiB, 200k OOM → 154 MiB in 4 min; `System.Check` 200k 34 → 13 min; arena at 60k states OOM → 96 MiB; byte-identical reports (600 + 3009, arena 1200) |
+| Pre-existing kvasir bugs found on the way | #47, #48 (into `main`) | **production-ready** (after review) | [R] #48: the state encoder ignored custom JSON/text marshalers, so `CheckWhole` took states differing only in such data (`big.Int`, `netip.Addr`, decimals) for one and missed a reachable violation; #47: `CheckWhole`'s depth wrapped at 65,536 and a stage's `Interface` was numbered nondeterministically; each fix has a test failing on `main` |
 | `symbolic/`: proofs for every parameter value | #40 | **correct experimental**; the largest measured benefit | [R] retry model: every A, L proven in 266 ms vs 3.15 s for one instance (A=32, L=4096, 394k states); pipeline: every N, Cap, R in 1.75 s vs 30.4 s for N=32 (998k states); 1277 Proven claims vs exhaustive exploration, 0 contradictions; 80 random models; checker mutants 36/37 killed |
 | Case study: the reference system's ads API writer (`internal/tyr`) as two DSL models | #45 (into #40) | **correct experimental** (the models); the current Go code is **not** covered | [R] 21 claims Proven for every MaxAttempts, MaybeSentMax, rows, cap and batch (at most M sends on errors, at most U unanswered, a maybe-sent row never discarded, never past the day's cap, termination within 2·max(M,U) and 3·min(N,C)+2 events, one event less Disproven); 4 planted bugs Disproven with replayed counterexamples; 153 small instances agree with exhaustive search; row proof 7.5 s vs 1 ms for the production instance M=U=12 (coverage, not speed), run proof 0.89 s vs 1.25 s at N=C=1024 |
 | kvasir game layer: `Settle`, policies, certificates, counter-plays | #40 | **correct experimental** | [R] equal to `CheckWhole` on 373 random systems and to `System.Check` on 125; 3000 arenas vs brute force; 2000 certificate flips rejected; 746 counter-plays replayed; demo: retry-once-then-compensate 391/400 vs compensate-at-once 17/20 |
 | Quantitative questions (`SuccessProbability`, `RetryOverhead`) | #40 | **correct experimental**, illustrative inputs | [R] values cross-checked by three solvers and exact checkers; [H] the probabilities in the demo are assumed, not measured from production |
-| Compositional stage games (`SettleStage`, `SettlePipeline`) | #41 (into #40) | **correct experimental** (independent audit in progress) | [R] 587 random chains: every Won agrees with the whole and its composed policy wins the whole; 9 stages × 2 ticks: whole 377k vertices 5.5 s vs stages 9.7k vertices 0.2 s; 10 stages × 3 ticks: whole doesn't fit, stages 0.7 s; [M→ours] a written proof sketch, StrongFair always, Adversarial/BusFair only without outside cycles (else Unknown) |
+| Compositional stage games (`SettleStage`, `SettlePipeline`) | #41 (into #40) | **correct experimental** (after the audit's fix) | [R] the independent audit disproved the theorem as first stated (a later stage feeding back an event the earlier stage also produces was answered `Won`, the whole lost; replayed); C1 restated and enforced on produced events and inputs; the audit's harder generator (forks, backward and shared publishes): 0 wrong `Won` of 4707 (6 before); 587 random chains: every Won agrees with the whole and its composed policy wins the whole; 9 stages × 2 ticks: whole 377k vertices 5.5 s vs stages 9.7k vertices 0.2 s; 10 stages × 3 ticks: whole doesn't fit, stages 0.7 s; [H] a written proof sketch (ours, not machine-checked), StrongFair always, Adversarial/BusFair only without outside cycles (else Unknown) |
 | `lp.Simplex` + `lp.Check`: exact LP with certificates | #40 | **correct experimental** | [R] 87/87 shared vectors; thousands of random LPs; Farkas support reduced to `rank A + 1`; mutants 81/86 killed (no unsound survivor) |
 | Classical game solvers: attractors, Zielonka, strategy iteration (sparse exact), almost-sure Büchi, acyclic fast path | #40 | **correct experimental** | [R] brute force on 1500/300 arenas; 2678-vertex stochastic reach 8 min 56 s → 0.66 s after the sparse rewrite |
 | `lp.Certificates`: the paper's certificate pipeline (Thm 1 reductions) | #40 | **no measurable practical benefit** | [R] same verdicts as simplex; 0.3 s an LP vs ~0.25 ms (symbolic's 251 LPs: 77 s vs 62 ms); n = 4: 3.9 s vs ms; pivots flat in bit length but big-number work is not |
@@ -117,24 +118,28 @@ every row of section 4.
   separate reducer (`docs/symbolic.md`, "Open problems").
 - The delivery count (`NumDelivered`) is not observable to a kvasir member, so a policy keyed on it can't be modelled
   faithfully; per-event fairness; policies with memory; imperfect information by enumeration only.
-- Stage games: quantitative questions do not compose; a stage's loss is Unknown, not a loss.
+- Stage games: quantitative questions do not compose; a stage's loss is Unknown, not a loss; `UnderPolicy` (a stage
+  explored under the policy of the one before) has no test that fails when the wrong policy is used (audit mutants
+  S17, S20 survive; no wrong answer found); C2 and the safety contract are assumed, not checked.
 - `game`: halving's cell location is heuristic; mean payoff on stochastic arenas relies on Blackwell optimality being
   reached among 48 discounts (else `ErrUnsupported`).
 - The paper: removing probability bit lengths for stochastic games is open (its §10).
 
 ## 6. Roadmap, in priority order
 
-1. **Review and land #39** (two real `System.Check` bugs, small, independent of the research). Highest value per
-   reviewer minute.
-2. **Review and land #42**, then M2's `CheckWhole` memory fix stacked on it: memory is what stops larger worlds today,
-   and these changes are exact (no hashing added), with byte-identical evidence.
+1. **Review and land #48, #39 and #47** (pre-existing checker bugs: missed states with marshaled data, shared-queue
+   deliveries and forced failures, depth wrap and interface numbering; small, independent of the research). #48
+   first: #42, #44 and the game arena (#40, #46) share its encoder.
+2. **Review and land #42**, then #44 stacked on it: memory is what stops larger worlds today, and these changes are
+   exact (no hashing added), with byte-identical evidence.
 3. **One production pilot of `symbolic`**: #45 models the reference system's ads API writer and proves its limits for every
    value; the pilot is to make that derived reducer the one `internal/tyr` runs (steps in
    `docs/case-study.md`), so the proofs cover production code. This is the only route to all-parameter
    guarantees on real code; it needs a team decision to accept a DSL-written reducer.
 4. **The game layer on a real retry/compensation decision**: declare the choice point in the real consumer's model,
    ship the returned `Policy` as configuration. Prerequisite: make the delivery count observable to `Load`.
-5. **Stage games (#41)** after its audit, for pipelines too large for one arena.
+5. **Stage games (#41)**, audited and fixed, for pipelines too large for one arena; first add a test that pins
+   `UnderPolicy`.
 6. **Keep `lp`/`game` as libraries with certificates**; invest only where a consumer appears (fraction-free tableau,
    exact halving cell, unconditional stochastic mean payoff).
 7. **Do not invest** in the paper's side oracle, calibration or compression, nor in labelling anything "strongly
@@ -146,5 +151,6 @@ every row of section 4.
   `CONVENTIONS.md` and the 87 vectors (vendored in `testdata/splp/`).
 - Code and per-component documentation: `docs/games.md` (`lp`, `game`), `docs/symbolic.md`, `docs/games-kvasir.md`
   (game layer; section 10 on #41's branch for stages); `audit/` and `kvasir/audit_*_test.go` for the independent audits.
-- Pull requests: #39 (checker fixes), #40 (this research, integration), #41 (stage games), #42 (memory), #44
-  (`CheckWhole` memory, on #42), #45 (the reference system case study); none merged.
+- Pull requests: #39, #47, #48 (pre-existing checker fixes), #40 (this research, integration), #41 (stage games),
+  #42 (memory), #44 (`CheckWhole` memory, on #42), #45 (the reference system case study), #46 (arena memory, on #40); none
+  merged. Independent audits: `audit/*` branches.
