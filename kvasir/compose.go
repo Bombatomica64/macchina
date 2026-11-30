@@ -291,10 +291,10 @@ func (st *stage[W]) edge(e SysEvent, env []EnvEvent[W], out []sent[W], before, a
 }
 
 // build makes the stage's Interface from its n nodes, their labelled edges and its states at rest.
-func (st *stage[W]) build(sp *spill, n int, nodes *wnodes, recs *records, ends [][]byte) ([]*Interface[W], error) {
+func (st *stage[W]) build(sp *spill, n int, nodes *wnodes, recs *records, ends [][]byte, memory int) ([]*Interface[W], error) {
 	var out []*Interface[W]
 	for a := range st.audiences() {
-		iface, err := st.buildFor(sp, a, n, nodes, recs, ends)
+		iface, err := st.buildFor(sp, a, n, nodes, recs, ends, memory)
 		if err != nil {
 			return nil, err
 		}
@@ -313,8 +313,9 @@ func sortedMsgs(set map[string]Msg) []Msg {
 	return out
 }
 
-// buildFor makes the Interface the stage shows its a-th audience; its arrays by node and by edge spilled with sp.
-func (st *stage[W]) buildFor(sp *spill, a, n int, nodes *wnodes, recs *records, ends [][]byte) (*Interface[W], error) {
+// buildFor makes the Interface the stage shows its a-th audience; its arrays by node and by edge spilled with sp;
+// memory is what its closures may mark their nodes in (0: subsetMemory).
+func (st *stage[W]) buildFor(sp *spill, a, n int, nodes *wnodes, recs *records, ends [][]byte, memory int) (*Interface[W], error) {
 	iface := &Interface[W]{Labels: st.labelList, Obs: st.obsList, Whole: st.whole}
 	iface.Published, iface.Produced, iface.Inputs = sortedMsgs(st.published), sortedMsgs(st.produced), sortedMsgs(st.inputs)
 	if st.Obs == nil {
@@ -444,12 +445,18 @@ func (st *stage[W]) buildFor(sp *spill, a, n int, nodes *wnodes, recs *records, 
 	// moves, their closures, keys and weights at once, then the batch's targets numbered in the batch's order, each
 	// state's in its labels' order, as expanding one state after the other numbers them, so the automaton is the same.
 	// A closure marks the nodes it reached in an array of its own (stamp, four bytes a node): as many closures at once
-	// as such arrays fit in subsetMemory, one on a stage of hundreds of millions of states
-	sw := max(1, min(workers, subsetMemory/(4*max(n, 1))))
-	stamps = make([][]uint32, sw)
-	for k := range stamps {
-		if stamps[k], err = spillArray[uint32](sp, n); err != nil {
-			return nil, err
+	// as such arrays fit in memory (subsetMemory), each on one worker; when one fits (a stage of hundreds of millions
+	// of states), one closure at a time on every worker (wideClosure), and a set's moves read by chunks at once
+	sw := max(1, min(workers, cmp.Or(memory, subsetMemory)/(4*max(n, 1))))
+	var wide *wideClosure
+	if sw == 1 && workers > 1 {
+		wide = newWideClosure(n, workers, ioff, ito)
+	} else {
+		stamps = make([][]uint32, sw)
+		for k := range stamps {
+			if stamps[k], err = spillArray[uint32](sp, n); err != nil {
+				return nil, err
+			}
 		}
 	}
 	type closer struct {
@@ -458,6 +465,9 @@ func (st *stage[W]) buildFor(sp *spill, a, n int, nodes *wnodes, recs *records, 
 		set, stack []uint32
 	}
 	closure := func(c *closer, seeds []uint32) []uint32 {
+		if wide != nil {
+			return wide.closure(seeds, planted != plantedNoClosure)
+		}
 		c.gen++
 		gen, stamp := c.gen, c.stamp
 		set, stack := c.set[:0], c.stack[:0]
@@ -507,14 +517,34 @@ func (st *stage[W]) buildFor(sp *spill, a, n int, nodes *wnodes, recs *records, 
 		obs   []int
 	}
 	expand := func(c *closer, set []uint32) expansion {
-		moves := map[uint32][]uint32{}
-		obs := map[int]bool{}
-		for _, v := range set {
-			if end[v] >= 0 {
-				obs[int(end[v])] = true
+		// a set's moves and ends, by chunks of it (at once when the closures are wide), put together in the chunks'
+		// order: each label's targets in the set's order, as one pass over it lists them
+		w := 1
+		if wide != nil {
+			w = workers
+		}
+		_, chunks := chunking(len(set), w)
+		cmoves, cobs := make([]map[uint32][]uint32, chunks), make([]map[int]bool, chunks)
+		parallelChunks(len(set), w, func(c, lo, hi int) {
+			moves := map[uint32][]uint32{}
+			obs := map[int]bool{}
+			for _, v := range set[lo:hi] {
+				if end[v] >= 0 {
+					obs[int(end[v])] = true
+				}
+				for k := loff[v]; k < loff[v+1]; k++ {
+					moves[llab[k]] = append(moves[llab[k]], lto[k])
+				}
 			}
-			for k := loff[v]; k < loff[v+1]; k++ {
-				moves[llab[k]] = append(moves[llab[k]], lto[k])
+			cmoves[c], cobs[c] = moves, obs
+		})
+		moves, obs := cmoves[0], cobs[0]
+		for k := 1; k < chunks; k++ {
+			for l, ts := range cmoves[k] {
+				moves[l] = append(moves[l], ts...)
+			}
+			for o := range cobs[k] {
+				obs[o] = true
 			}
 		}
 		var x expansion
@@ -562,7 +592,7 @@ func (st *stage[W]) buildFor(sp *spill, a, n int, nodes *wnodes, recs *records, 
 		return id
 	}
 	closers := make([]closer, sw)
-	for k := range closers {
+	for k := range stamps {
 		closers[k].stamp = stamps[k]
 	}
 	intern(subsetOf(closure(&closers[0], roots)))

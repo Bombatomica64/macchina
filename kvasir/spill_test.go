@@ -82,7 +82,8 @@ func TestSpilledIsTheExplorationInMemory(t *testing.T) {
 }
 
 // The passes after the exploration (tail.go) give, on eight workers, what they give on one: each worker's log read at
-// once, the subsets expanded by batches, the arrays by node by chunks. On the random stages, spilled and in memory: the
+// once, the subsets expanded by batches (or, as on a stage too large for more than one closure at a time, each closure
+// on every worker: wideClosure), the arrays by node by chunks. On the random stages, spilled and in memory: the
 // same states, edges, states at rest, conditions broken, the same interfaces to the last field (an exploration's
 // numbering of its states differs with its workers; an interface is numbered by its labels, the same whatever it), and
 // the ignoring pass the same conditions broken.
@@ -94,10 +95,13 @@ func TestTheTailOnEightWorkersIsTheTailOnOne(t *testing.T) {
 		if !small(st.Sys) {
 			continue
 		}
-		for _, dir := range []string{"", t.TempDir()} {
+		for k, dir := range []string{"", t.TempDir(), "", t.TempDir()} {
 			one := Whole{Workers: 1, MaxStates: rmax, Dir: dir}
 			eight := one
 			eight.Workers = 8
+			if k >= 2 {
+				eight.subsetMemory = 1
+			}
 			rep1, ins1, kept1, _ := CheckStageKept(one, st)
 			rep8, ins8, kept8, _ := CheckStageKept(eight, st)
 			if rep1.States != rep8.States || rep1.Edges != rep8.Edges || rep1.Settled != rep8.Settled ||

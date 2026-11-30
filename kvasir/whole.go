@@ -44,6 +44,10 @@ type Whole struct {
 	// and more): a world several times larger fits the same memory, the disk taking about 70 bytes a state. On unix
 	// only (mmap); elsewhere it is ignored. The files are removed as soon as they are open.
 	Dir string
+
+	// subsetMemory is what a stage's subset construction may mark its closures' nodes in (0: subsetMemory): the tests
+	// make it small, so that a small stage takes the path of a large one (one closure at a time, on every worker).
+	subsetMemory int
 }
 
 // WholeReport is what CheckWhole found.
@@ -563,7 +567,7 @@ func explore[W any](o Whole, sys *System[W], st *stage[W]) (WholeReport, []*Inte
 	var iface []*Interface[W]
 	if st != nil && rep.Complete {
 		var err error
-		if iface, err = st.build(sp, n, nodes, recs, ends); err != nil {
+		if iface, err = st.build(sp, n, nodes, recs, ends, o.subsetMemory); err != nil {
 			sp.releaseAll()
 			return rep, nil, err
 		}
