@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unsafe"
 )
@@ -92,6 +93,31 @@ func encoderOf(t reflect.Type) *encoder {
 }
 
 var buildMu sync.Mutex
+
+// typeCache is an interface encoder's last few dynamic types' encoders, by the interface's type word (the dynamic
+// type's, or the itab's: one per dynamic type for an interface type), so the encoders' table (a sync.Map, 5% of an
+// exploration's time when looked up for every interface of every state) is read only on a miss. Its entries are set
+// whole (an atomic pointer each): a reader sees one, or none.
+type typeCache [4]atomic.Pointer[typeEntry]
+
+type typeEntry struct {
+	word unsafe.Pointer
+	e    *encoder
+}
+
+func (c *typeCache) get(word unsafe.Pointer) *encoder {
+	for i := range c {
+		if t := c[i].Load(); t != nil && t.word == word {
+			return t.e
+		}
+	}
+	return nil
+}
+
+// put keeps word's encoder, in place of the entry its word's bits choose.
+func (c *typeCache) put(word unsafe.Pointer, e *encoder) {
+	c[uintptr(word)>>4%uintptr(len(c))].Store(&typeEntry{word, e})
+}
 
 func encoderBuilding(t reflect.Type, building map[reflect.Type]*encodeFunc) encodeFunc {
 	if e, ok := encoders.Load(t); ok {
@@ -263,18 +289,23 @@ func fieldEncoder(t reflect.Type, sub func(reflect.Type) encodeFunc) encodeFunc 
 		}
 	case reflect.Interface:
 		empty := t.NumMethod() == 0
+		var seen typeCache // this interface's dynamic types' encoders, by their type word
 		return func(b []byte, p unsafe.Pointer) []byte {
 			words := (*[2]unsafe.Pointer)(p) // its type (or itab) and its data
 			if words[0] == nil {
 				return append(b, 0)
 			}
-			var dt reflect.Type
-			if empty {
-				dt = reflect.TypeOf(*(*any)(p))
-			} else {
-				dt = reflect.NewAt(t, p).Elem().Elem().Type()
+			e := seen.get(words[0])
+			if e == nil {
+				var dt reflect.Type
+				if empty {
+					dt = reflect.TypeOf(*(*any)(p))
+				} else {
+					dt = reflect.NewAt(t, p).Elem().Elem().Type()
+				}
+				e = encoderOf(dt)
+				seen.put(words[0], e)
 			}
-			e := encoderOf(dt)
 			b = binary.AppendUvarint(b, uint64(e.id))
 			if e.direct {
 				return e.enc(b, unsafe.Pointer(&words[1]))

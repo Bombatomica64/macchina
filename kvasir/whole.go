@@ -140,7 +140,26 @@ type seenShard struct {
 	fps  []fingerprint
 	ids  []uint32
 	used int
-	_    [16]byte // apart from the next shard's lock
+	view atomic.Pointer[[]fingerprint] // fps as it is now, for touch: set at each growth
+	_    [8]byte                       // apart from the next shard's lock
+}
+
+// touch reads, without the lock, the slot where f's search starts, so the table's memory a lookup reads is in the
+// cache when it does: a worker touches each of a state's successors' slots first, then looks them up, and the reads,
+// independent, overlap (a lookup alone waits for its read: the table is gigabytes, read at random). The word read is
+// only returned, never used: a growth (view is the table before it, kept until no touch holds it) or a write under the
+// lock at the same time only reads something stale. Not under the race detector, where it is a read the detector
+// would report (raceOn).
+func (sh *seenShard) touch(f fingerprint) uint64 {
+	if raceOn {
+		return 0
+	}
+	v := sh.view.Load()
+	if v == nil {
+		return 0
+	}
+	fps := *v
+	return fps[slot(f, uint64(len(fps)))][0]
 }
 
 // lookup finds f, or adds it with the id next gives, under the shard's lock.
@@ -168,6 +187,7 @@ func (sh *seenShard) grow() {
 	fps, ids := sh.fps, sh.ids
 	n := max(len(fps)+len(fps)/4, 1024)
 	sh.fps, sh.ids = make([]fingerprint, n), make([]uint32, n)
+	defer func() { v := sh.fps; sh.view.Store(&v) }()
 	for k, f := range fps {
 		if f == (fingerprint{}) {
 			continue
@@ -196,6 +216,16 @@ func after(i, n uint64) uint64 {
 
 // wframe is a state on the stack, packed (packed.go: its queues' runs once each, or the stack's memory is quadratic
 // in the states where queues grow with the depth).
+// successor is a state a worker reached, its fingerprint and the event that reached it (its index among the state's).
+type successor[W any] struct {
+	s   SysState[W]
+	f   fingerprint
+	idx int
+}
+
+// touchedSink takes the words seenShard.touch read, so the compiler keeps the reads.
+var touchedSink atomic.Uint64
+
 type wframe[W any] struct {
 	s  packedState[W]
 	id uint32
@@ -318,14 +348,20 @@ func explore[W any](o Whole, sys *System[W], st *stage[W]) (WholeReport, []*Inte
 	}
 	// add records s, reached from node from by its idx-th step, unless it was seen; buf and box are the worker's (box
 	// a state's place on the heap, to read its bytes without boxing it: appendOf)
-	add := func(buf *[]byte, box *SysState[W], s SysState[W], from uint32, idx, d, r, w int) (uint32, bool) {
+	stateEnc := newSysEncoder[W]() // appendOf's bytes
+	// fingerprintOf is s's fingerprint, buf and box the worker's
+	fingerprintOf := func(buf *[]byte, box *SysState[W], keys *[]string, s SysState[W]) fingerprint {
 		*box = s
-		*buf = appendOf((*buf)[:0], box)
+		*buf = stateEnc.append((*buf)[:0], box, keys)
 		*box = SysState[W]{}
 		f := fingerprint{maphash.Bytes(s1, *buf), maphash.Bytes(s2, *buf) | 1}
 		if planted == plantedCollisions {
 			f = fingerprint{f[0] & 0xfff, 1}
 		}
+		return f
+	}
+	// insert records s, of fingerprint f, reached from node from by its idx-th step, unless it was seen
+	insert := func(f fingerprint, s SysState[W], from uint32, idx, d, r, w int) (uint32, bool) {
 		id, isNew := seen[f[0]%seenShards].lookup(f, func() uint32 { return count.Add(1) - 1 })
 		if !isNew {
 			return id, false
@@ -359,6 +395,10 @@ func explore[W any](o Whole, sys *System[W], st *stage[W]) (WholeReport, []*Inte
 		}
 		return id, true
 	}
+	add := func(buf *[]byte, box *SysState[W], s SysState[W], from uint32, idx, d, r, w int) (uint32, bool) {
+		var keys []string
+		return insert(fingerprintOf(buf, box, &keys, s), s, from, idx, d, r, w)
+	}
 
 	// the stack: frames to expand; a worker waits on it while others still may push
 	var (
@@ -391,6 +431,10 @@ func explore[W any](o Whole, sys *System[W], st *stage[W]) (WholeReport, []*Inte
 			var inputs []bool
 			var ids []uint64
 			var rec []byte // a node's record in the edges
+			var next []successor[W]
+			var keys []string  // a state's maps' keys, encoding it
+			var touched uint64 // the words touch read: kept, so the reads are made
+			defer func() { touchedSink.Add(touched) }()
 			for {
 				smu.Lock()
 				for len(stack) == 0 && active > 0 && !stop.Load() {
@@ -418,6 +462,9 @@ func explore[W any](o Whole, sys *System[W], st *stage[W]) (WholeReport, []*Inte
 				d := nodes.at(f.id).depth() + 1
 				r := int(nodes.at(f.id).root)
 				succ, labs, inputs = succ[:0], labs[:0], inputs[:0]
+				// first every successor and its fingerprint, each one's slot touched (seenShard.touch), then their lookups:
+				// the table's reads overlap
+				next = next[:0]
 				for i, e := range evs {
 					from := fs
 					if st != nil {
@@ -430,16 +477,23 @@ func explore[W any](o Whole, sys *System[W], st *stage[W]) (WholeReport, []*Inte
 						continue
 					}
 					s2.sent = nil
-					id, isNew := add(&buf, box, s2, f.id, i, d, r, w)
-					succ = append(succ, id)
+					fp := fingerprintOf(&buf, box, &keys, s2)
+					touched ^= seen[fp[0]%seenShards].touch(fp)
+					next = append(next, successor[W]{s: s2, f: fp, idx: i})
 					if st != nil {
 						var in bool
 						ids, in = st.edge(e, env, out, fs.World, s2.World, ids)
 						labs, inputs = append(labs, slices.Clone(ids)), append(inputs, in)
 					}
+				}
+				for k := range next {
+					x := &next[k]
+					id, isNew := insert(x.f, x.s, f.id, x.idx, d, r, w)
+					succ = append(succ, id)
 					if isNew {
-						fresh = append(fresh, wframe[W]{s: pack(s2, &qb), id: id})
+						fresh = append(fresh, wframe[W]{s: pack(x.s, &qb), id: id})
 					}
+					*x = successor[W]{}
 				}
 				rec = binary.AppendUvarint(rec[:0], uint64(f.id))
 				rec = binary.AppendUvarint(rec, uint64(len(succ)))
@@ -532,6 +586,7 @@ func explore[W any](o Whole, sys *System[W], st *stage[W]) (WholeReport, []*Inte
 	// the fingerprints are done with: the backward pass's arrays take their place, not their place and theirs
 	for i := range seen {
 		seen[i].fps, seen[i].ids = nil, nil
+		seen[i].view.Store(nil)
 	}
 	runtime.GC()
 	if sp.on() {

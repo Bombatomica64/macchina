@@ -3,6 +3,7 @@ package kvasir
 import (
 	"bytes"
 	"reflect"
+	"strings"
 	"sync"
 	"unsafe"
 )
@@ -15,8 +16,21 @@ import (
 // encodeQueued is queued's encoder, looked up once (appendOf looks it up on each call).
 var encodeQueued = sync.OnceValue(func() encodeFunc { return encoderOf(reflect.TypeFor[queued]()).enc })
 
-// appendQueued is appendOf(b, e): the same bytes.
-func appendQueued(b []byte, e *queued) []byte { return encodeQueued()(b, unsafe.Pointer(e)) }
+// appendQueued is appendOf(b, e): the same bytes, the ones kept in e.enc if it has them.
+func appendQueued(b []byte, e *queued) []byte {
+	if e.enc != "" {
+		return append(b, e.enc...)
+	}
+	return encodeQueued()(b, unsafe.Pointer(e))
+}
+
+// queuedKey is e's bytes as a string: e.enc, or encoded.
+func queuedKey(e *queued) string {
+	if e.enc != "" {
+		return e.enc
+	}
+	return string(encodeQueued()(nil, unsafe.Pointer(e)))
+}
 
 // sameQueued reports that a and b hold the same memory: the same strings, the same failures, the same Data (its type
 // and data words: the same value, or a pointer to the same one). Their bytes are then the same, the encoder being a
@@ -42,6 +56,10 @@ func (r *queueBytes) compare(q []queued, i int) int {
 	}
 	if sameQueued(&q[i], &q[i-1]) {
 		return 0
+	}
+	if q[i].enc != "" && q[i-1].enc != "" { // both kept: no encoding
+		r.known = false
+		return strings.Compare(q[i].enc, q[i-1].enc)
 	}
 	if !r.known {
 		r.last = appendQueued(r.last[:0], &q[i-1])
