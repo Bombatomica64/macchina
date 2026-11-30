@@ -7,7 +7,9 @@ import (
 	"errors"
 	"fmt"
 	"hash/maphash"
+	"math/bits"
 	"runtime"
+	"runtime/debug"
 	"runtime/metrics"
 	"slices"
 	"strings"
@@ -36,6 +38,12 @@ type Whole struct {
 	Workers int
 	// Progress, if set, is called every million states.
 	Progress func(WholeReport)
+	// Dir, if set, is a directory where the exploration keeps on disk, in files mapped into memory (spill.go), what it
+	// reads only after it or to rebuild a path: the edges, the nodes, a stage's weights, and the arrays of the passes
+	// after it. The Go heap then holds little more than the fingerprints (about 27 bytes a state, instead of a hundred
+	// and more): a world several times larger fits the same memory, the disk taking about 70 bytes a state. On unix
+	// only (mmap); elsewhere it is ignored. The files are removed as soon as they are open.
+	Dir string
 }
 
 // WholeReport is what CheckWhole found.
@@ -101,9 +109,13 @@ const chunkBits = 16
 type wnodes struct {
 	chunks []atomic.Pointer[[1 << chunkBits]wnode]
 	mu     sync.Mutex
+	flat   []wnode // spilled: every node in one mapping (Whole.Dir), in place of the chunks
 }
 
 func (n *wnodes) at(id uint32) *wnode {
+	if n.flat != nil {
+		return &n.flat[id]
+	}
 	c := n.chunks[id>>chunkBits].Load()
 	if c == nil {
 		n.mu.Lock()
@@ -117,8 +129,10 @@ func (n *wnodes) at(id uint32) *wnode {
 }
 
 // seenShards are the fingerprints seen, by shard, each with its own lock: an open-addressing table of 20 bytes a
-// slot (a Go map takes about three times that), grown at three quarters full. A fingerprint is never zero (its last
-// bit is set), so a zero slot is empty.
+// slot (a Go map takes about three times that), grown by a quarter at four fifths full, so a state takes 25 to 31
+// bytes (doubling at three quarters, 27 to 53: past half a billion states, a doubling took 20 GB at once). A slot is
+// found by multiplying, not masking (fastrange: the table's size needn't be a power of two). A fingerprint is never
+// zero (its last bit is set), so a zero slot is empty.
 const seenShards = 256
 
 type seenShard struct {
@@ -133,11 +147,11 @@ type seenShard struct {
 func (sh *seenShard) lookup(f fingerprint, next func() uint32) (uint32, bool) {
 	sh.mu.Lock()
 	defer sh.mu.Unlock()
-	if 4*(sh.used+1) > 3*len(sh.fps) {
+	if 5*(sh.used+1) > 4*len(sh.fps) {
 		sh.grow()
 	}
-	mask := uint64(len(sh.fps) - 1)
-	for i := (f[0] >> 8) & mask; ; i = (i + 1) & mask {
+	n := uint64(len(sh.fps))
+	for i := slot(f, n); ; i = after(i, n) {
 		switch sh.fps[i] {
 		case f:
 			return sh.ids[i], false
@@ -152,19 +166,32 @@ func (sh *seenShard) lookup(f fingerprint, next func() uint32) (uint32, bool) {
 
 func (sh *seenShard) grow() {
 	fps, ids := sh.fps, sh.ids
-	n := max(2*len(fps), 1024)
+	n := max(len(fps)+len(fps)/4, 1024)
 	sh.fps, sh.ids = make([]fingerprint, n), make([]uint32, n)
-	mask := uint64(n - 1)
 	for k, f := range fps {
 		if f == (fingerprint{}) {
 			continue
 		}
-		i := (f[0] >> 8) & mask
+		i := slot(f, uint64(n))
 		for sh.fps[i] != (fingerprint{}) {
-			i = (i + 1) & mask
+			i = after(i, uint64(n))
 		}
 		sh.fps[i], sh.ids[i] = f, ids[k]
 	}
+}
+
+// slot is f's first slot in a table of n: the high bits of f's first word (the low ones chose the shard) times n.
+func slot(f fingerprint, n uint64) uint64 {
+	hi, _ := bits.Mul64(f[0]&^0xff, n)
+	return hi
+}
+
+// after is the slot after i in a table of n, round to the first.
+func after(i, n uint64) uint64 {
+	if i++; i == n {
+		return 0
+	}
+	return i
 }
 
 // wframe is a state on the stack, packed (packed.go: its queues' runs once each, or the stack's memory is quadratic
@@ -191,9 +218,12 @@ func explore[W any](o Whole, sys *System[W], st *stage[W]) (WholeReport, []*Inte
 	workers := cmp.Or(o.Workers, runtime.GOMAXPROCS(0))
 	s1, s2 := maphash.MakeSeed(), maphash.MakeSeed()
 
+	// the most nodes there can be: maxStates, and the few the other workers add before they see the stop
+	capacity := (maxStates>>chunkBits + 2) << chunkBits
+	sp := newSpill(o.Dir)
 	var (
 		rep      WholeReport
-		nodes    = &wnodes{chunks: make([]atomic.Pointer[[1 << chunkBits]wnode], maxStates>>chunkBits+2)}
+		nodes    = &wnodes{}
 		count    atomic.Uint32 // the nodes so far: the next one's id
 		seen     [seenShards]seenShard
 		maxDepth atomic.Int32
@@ -202,12 +232,35 @@ func explore[W any](o Whole, sys *System[W], st *stage[W]) (WholeReport, []*Inte
 		stopped  string
 		peak     atomic.Uint64
 		// per worker, each node it expanded as varints: its id, its successors' count, then each successor's id less
-		// its own (zigzag: a new state's id is close to its parent's, so about two bytes an edge)
+		// its own (zigzag: a new state's id is close to its parent's, so about two bytes an edge); logs while it runs,
+		// edges after (spilling, a file each, mapped back)
+		logs   = make([]*edgeLog, workers)
 		edges  = make([][]byte, workers)
 		nedges atomic.Int64
 		// a stage's: per worker, its nodes at rest as varints (the node, what it leaves)
 		ends = make([][]byte, workers)
 	)
+	if sp.on() {
+		var err error
+		if nodes.flat, err = spillArray[wnode](sp, capacity); err != nil {
+			return rep, nil, err
+		}
+		if st != nil && st.Obs != nil {
+			if st.weights, err = spillArray[float64](sp, capacity); err != nil {
+				sp.releaseAll()
+				return rep, nil, err
+			}
+		}
+	} else {
+		nodes.chunks = make([]atomic.Pointer[[1 << chunkBits]wnode], capacity>>chunkBits)
+	}
+	for w := range logs {
+		var err error
+		if logs[w], err = newEdgeLog(sp); err != nil {
+			sp.releaseAll()
+			return rep, nil, err
+		}
+	}
 	// the first violation of each condition, with its path
 	var (
 		vmu        sync.Mutex
@@ -337,6 +390,7 @@ func explore[W any](o Whole, sys *System[W], st *stage[W]) (WholeReport, []*Inte
 			var labs [][]uint64
 			var inputs []bool
 			var ids []uint64
+			var rec []byte // a node's record in the edges
 			for {
 				smu.Lock()
 				for len(stack) == 0 && active > 0 && !stop.Load() {
@@ -387,20 +441,25 @@ func explore[W any](o Whole, sys *System[W], st *stage[W]) (WholeReport, []*Inte
 						fresh = append(fresh, wframe[W]{s: pack(s2, &qb), id: id})
 					}
 				}
-				edges[w] = binary.AppendUvarint(edges[w], uint64(f.id))
-				edges[w] = binary.AppendUvarint(edges[w], uint64(len(succ)))
+				rec = binary.AppendUvarint(rec[:0], uint64(f.id))
+				rec = binary.AppendUvarint(rec, uint64(len(succ)))
 				for k, to := range succ {
-					edges[w] = binary.AppendVarint(edges[w], int64(to)-int64(f.id))
+					rec = binary.AppendVarint(rec, int64(to)-int64(f.id))
 					if st != nil { // whether it is an input, then its label for each audience
 						in := uint64(0)
 						if inputs[k] {
 							in = 1
 						}
-						edges[w] = binary.AppendUvarint(edges[w], in)
+						rec = binary.AppendUvarint(rec, in)
 						for _, id := range labs[k] {
-							edges[w] = binary.AppendUvarint(edges[w], id)
+							rec = binary.AppendUvarint(rec, id)
 						}
 					}
+				}
+				// its length last, so the passes may read the records backwards too (eachRecordBack)
+				rec = binary.LittleEndian.AppendUint32(rec, uint32(len(rec)))
+				if err := logs[w].write(rec); err != nil {
+					halt(fmt.Sprintf("spilling the edges: %v", err))
 				}
 				nedges.Add(int64(len(succ)))
 
@@ -414,6 +473,13 @@ func explore[W any](o Whole, sys *System[W], st *stage[W]) (WholeReport, []*Inte
 	}
 	wg.Wait()
 
+	for w, l := range logs {
+		var err error
+		if edges[w], err = l.bytes(sp); err != nil {
+			halt(err.Error())
+		}
+	}
+	logs = nil
 	n := int(count.Load())
 	rep.States, rep.MaxDepth, rep.Complete, rep.Stopped = n, int(maxDepth.Load()), !stop.Load(), stopped
 	if !rep.Complete {
@@ -425,29 +491,39 @@ func explore[W any](o Whole, sys *System[W], st *stage[W]) (WholeReport, []*Inte
 	if st != nil {
 		audiences = len(st.audiences())
 	}
+	// decode calls f for each edge of the node's record at the start of e (f nil: none), and returns its node and its
+	// length (without the length that follows it)
+	decode := func(e []byte, labs []uint64, f func(from, to uint32, input bool, labs []uint64)) (uint32, int) {
+		size := len(e)
+		from, k := binary.Uvarint(e)
+		e = e[k:]
+		n, k := binary.Uvarint(e)
+		e = e[k:]
+		for range n {
+			d, k := binary.Varint(e)
+			e = e[k:]
+			var input bool
+			if st != nil {
+				in, k := binary.Uvarint(e)
+				e = e[k:]
+				input = in == 1
+				for a := range labs {
+					labs[a], k = binary.Uvarint(e)
+					e = e[k:]
+				}
+			}
+			if f != nil {
+				f(uint32(from), uint32(int64(from)+d), input, labs)
+			}
+		}
+		return uint32(from), size - len(e)
+	}
 	eachEdge := func(f func(from, to uint32, input bool, labs []uint64)) {
 		labs := make([]uint64, audiences)
 		for _, e := range edges {
 			for len(e) > 0 {
-				from, k := binary.Uvarint(e)
-				e = e[k:]
-				n, k := binary.Uvarint(e)
-				e = e[k:]
-				for range n {
-					d, k := binary.Varint(e)
-					e = e[k:]
-					var input bool
-					if st != nil {
-						in, k := binary.Uvarint(e)
-						e = e[k:]
-						input = in == 1
-						for a := range labs {
-							labs[a], k = binary.Uvarint(e)
-							e = e[k:]
-						}
-					}
-					f(uint32(from), uint32(int64(from)+d), input, labs)
-				}
+				_, size := decode(e, labs, f)
+				e = e[size+4:]
 			}
 		}
 	}
@@ -458,19 +534,55 @@ func explore[W any](o Whole, sys *System[W], st *stage[W]) (WholeReport, []*Inte
 		seen[i].fps, seen[i].ids = nil, nil
 	}
 	runtime.GC()
+	if sp.on() {
+		// and their memory back to the system now, not when the runtime's limit asks: the passes after the exploration
+		// read their spilled arrays at random, from the kernel's cache, in the memory the fingerprints held
+		debug.FreeOSMemory()
+	}
 
 	// a stage's interface, from its labelled edges, before the backward pass takes the memory
 	var iface []*Interface[W]
 	if st != nil && rep.Complete {
-		iface = st.build(n, nodes, eachEdge, ends)
+		var err error
+		if iface, err = st.build(sp, n, nodes, eachEdge, ends); err != nil {
+			sp.releaseAll()
+			return rep, nil, err
+		}
 	}
 	ends = nil
 
 	// comes to rest: backwards from every settled state, over the expanded nodes' edges (in a stage, without the
-	// stage before's events: it comes to rest on its own once they stop, compose.go)
-	if rep.Complete {
+	// stage before's events: it comes to rest on its own once they stop, compose.go). Spilled, by passes over the
+	// records instead (restByPasses): the predecessors, four bytes an edge read at random, are past the page cache of
+	// a world of billions of edges
+	if rep.Complete && sp.on() {
+		rest := restByPasses(n, nodes, edges, decode, audiences, workers)
+		for i := range n {
+			if nodes.at(uint32(i)).settled() {
+				rep.Settled++
+			}
+		}
+		stuck, stuckN := -1, 0
+		for i := range n {
+			if rest[i/64]&(1<<(i%64)) == 0 {
+				stuckN++
+				if stuck < 0 || nodes.at(uint32(i)).depth() < nodes.at(uint32(stuck)).depth() {
+					stuck = i
+				}
+			}
+		}
+		if stuck >= 0 {
+			report("comes to rest", fmt.Sprintf("from this state nothing queued nor running can be reached (%d such states)",
+				stuckN), uint32(stuck))
+		}
+	}
+	if rep.Complete && !sp.on() {
 		// 64 bits: past four billion edges (two billion states, at five to nine edges each) a 32-bit offset wraps
-		cnt := make([]uint64, n+1)
+		cnt, err := spillArray[uint64](sp, n+1)
+		if err != nil {
+			sp.releaseAll()
+			return rep, nil, err
+		}
 		eachEdge(func(_, to uint32, input bool, _ []uint64) {
 			if !input {
 				cnt[to+1]++
@@ -479,16 +591,33 @@ func explore[W any](o Whole, sys *System[W], st *stage[W]) (WholeReport, []*Inte
 		for i := 1; i <= n; i++ {
 			cnt[i] += cnt[i-1]
 		}
-		preds := make([]uint32, cnt[n])
-		fill := slices.Clone(cnt[:n])
+		preds, err := spillArray[uint32](sp, int(cnt[n]))
+		if err != nil {
+			sp.releaseAll()
+			return rep, nil, err
+		}
+		fill, err := spillArray[uint64](sp, n)
+		if err != nil {
+			sp.releaseAll()
+			return rep, nil, err
+		}
+		copy(fill, cnt[:n])
 		eachEdge(func(from, to uint32, input bool, _ []uint64) {
 			if !input {
 				preds[fill[to]] = from
 				fill[to]++
 			}
 		})
+		release(sp, fill)
+		for _, e := range edges {
+			release(sp, e)
+		}
 		edges = nil
-		rest := make([]bool, n)
+		rest, err := spillArray[bool](sp, n)
+		if err != nil {
+			sp.releaseAll()
+			return rep, nil, err
+		}
 		var queue []uint32
 		for i := range n {
 			if nodes.at(uint32(i)).settled() {
@@ -520,21 +649,92 @@ func explore[W any](o Whole, sys *System[W], st *stage[W]) (WholeReport, []*Inte
 			report("comes to rest", fmt.Sprintf("from this state nothing queued nor running can be reached (%d such states)",
 				stuckN), uint32(stuck))
 		}
+		release(sp, cnt)
+		release(sp, preds)
+		release(sp, rest)
 	}
 	heap()
 	rep.PeakHeap, rep.Elapsed = peak.Load(), time.Since(start)
 
+	// spilled, what is left mapped is the nodes and a stage's weights, and the edges of an exploration that stopped
+	// short: the nodes stay while an Explored keeps them (the ignoring pass replays their paths), the rest goes
+	if st != nil {
+		release(sp, st.weights)
+		if sp.on() {
+			st.weights = nil
+		}
+	}
+	for _, e := range edges {
+		release(sp, e)
+	}
 	if st != nil && st.keep {
-		kept := &Explored[W]{stage: st.Stage, nodes: nodes, rep: rep}
+		kept := &Explored[W]{stage: st.Stage, nodes: nodes, sp: sp, rep: rep}
 		for _, v := range violations {
 			if !v.ignores {
 				kept.violations = append(kept.violations, v)
 			}
 		}
 		st.kept = kept
+		if sp.on() {
+			runtime.SetFinalizer(kept, func(*Explored[W]) { sp.releaseAll() })
+		}
+	} else {
+		sp.releaseAll()
 	}
 	rep, err := verdict(sys, rep, violations)
 	return rep, iface, err
+}
+
+// restByPasses is, as a bitset by node, the nodes from which a settled one can be reached over the edges that are not
+// inputs: the settled ones, then, pass after pass over every worker's records until one adds nothing, each node with an
+// edge into one already in. A pass reads the records backwards (each ends with its length): a node is expanded after
+// the one that first reached it, so the later records hold the deeper nodes, and one pass carries the set up most of
+// the tree; the workers' logs go at once, the set's words set atomically (it only grows, so the order doesn't matter).
+// Each pass reads the records in order, from the disk's cache or from the disk; the set is in memory, a bit a node.
+func restByPasses(n int, nodes *wnodes, edges [][]byte, decode func([]byte, []uint64, func(from, to uint32, input bool, labs []uint64)) (uint32, int), audiences, workers int) []uint64 {
+	rest := make([]uint64, (n+63)/64)
+	for i := range n {
+		if nodes.at(uint32(i)).settled() {
+			rest[i/64] |= 1 << (i % 64)
+		}
+	}
+	in := func(v uint32) bool { return atomic.LoadUint64(&rest[v/64])&(1<<(v%64)) != 0 }
+	for {
+		var added atomic.Bool
+		var wg sync.WaitGroup
+		sem := make(chan struct{}, workers)
+		for _, e := range edges {
+			wg.Add(1)
+			sem <- struct{}{}
+			go func() {
+				defer func() { <-sem; wg.Done() }()
+				ls := make([]uint64, audiences)
+				for end := len(e); end > 0; {
+					size := int(binary.LittleEndian.Uint32(e[end-4:]))
+					rec := e[end-4-size : end-4]
+					end -= 4 + size
+					reached := false
+					from, _ := decode(rec, ls, nil)
+					if in(from) {
+						continue
+					}
+					decode(rec, ls, func(_, to uint32, input bool, _ []uint64) {
+						if !input && !reached && in(to) {
+							reached = true
+						}
+					})
+					if reached {
+						atomic.OrUint64(&rest[from/64], 1<<(from%64))
+						added.Store(true)
+					}
+				}
+			}()
+		}
+		wg.Wait()
+		if !added.Load() {
+			return rest
+		}
+	}
 }
 
 // violation is the first violation of a condition, with its path; ignores: of a stage's Ignores.
