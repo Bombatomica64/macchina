@@ -8,7 +8,8 @@ import (
 )
 
 // What the exploration's shortcuts keep: a step never writes the state it starts from (clone shares its queues and
-// runs: the state before must keep its bytes), and an event's bytes kept where it is made (queued.enc) are its bytes.
+// runs: the state before must keep its bytes), an event's bytes kept where it is made (queued.enc) are its bytes, and
+// the state's own encoder (sysEncoder) writes the reflected encoder's bytes.
 // On the random systems, every state reached (breadth first, a few thousand at most) is stepped by each of its events,
 // its bytes compared before and after, and every queued event's kept bytes compared with its encoding.
 func TestAStepLeavesTheStateBeforeAndKeepsTheEventsBytes(t *testing.T) {
@@ -33,6 +34,7 @@ func TestAStepLeavesTheStateBeforeAndKeepsTheEventsBytes(t *testing.T) {
 			}
 		}
 	}
+	sysEnc := newSysEncoder[rworld]()
 	stepped, withBytes := 0, 0
 	for seed := range seeds {
 		sys := rsystem(seed)
@@ -50,6 +52,12 @@ func TestAStepLeavesTheStateBeforeAndKeepsTheEventsBytes(t *testing.T) {
 			}
 			seen[string(before)] = true
 			kept(seed, s)
+			var keys []string
+			box := new(SysState[rworld])
+			*box = s
+			if got := sysEnc.append(nil, box, &keys); !bytes.Equal(got, before) {
+				t.Fatalf("seed %d: the state's encoder writes other bytes than the reflected one:\n%x\n%x", seed, got, before)
+			}
 			evs, env, err := safeEvents(sys, s)
 			if err != nil {
 				continue

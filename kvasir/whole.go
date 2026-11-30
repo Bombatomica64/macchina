@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"hash/maphash"
 	"math/bits"
-	"reflect"
 	"runtime"
 	"runtime/debug"
 	"runtime/metrics"
@@ -17,7 +16,6 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
-	"unsafe"
 )
 
 // Whole explores a System too large for Check (a whole system of components at once, GUIDE.md): it keeps a fingerprint of
@@ -350,11 +348,11 @@ func explore[W any](o Whole, sys *System[W], st *stage[W]) (WholeReport, []*Inte
 	}
 	// add records s, reached from node from by its idx-th step, unless it was seen; buf and box are the worker's (box
 	// a state's place on the heap, to read its bytes without boxing it: appendOf)
-	stateEnc := encoderOf(reflect.TypeFor[SysState[W]]()).enc // appendOf's, looked up once
+	stateEnc := newSysEncoder[W]() // appendOf's bytes
 	// fingerprintOf is s's fingerprint, buf and box the worker's
-	fingerprintOf := func(buf *[]byte, box *SysState[W], s SysState[W]) fingerprint {
+	fingerprintOf := func(buf *[]byte, box *SysState[W], keys *[]string, s SysState[W]) fingerprint {
 		*box = s
-		*buf = stateEnc((*buf)[:0], unsafe.Pointer(box))
+		*buf = stateEnc.append((*buf)[:0], box, keys)
 		*box = SysState[W]{}
 		f := fingerprint{maphash.Bytes(s1, *buf), maphash.Bytes(s2, *buf) | 1}
 		if planted == plantedCollisions {
@@ -398,7 +396,8 @@ func explore[W any](o Whole, sys *System[W], st *stage[W]) (WholeReport, []*Inte
 		return id, true
 	}
 	add := func(buf *[]byte, box *SysState[W], s SysState[W], from uint32, idx, d, r, w int) (uint32, bool) {
-		return insert(fingerprintOf(buf, box, s), s, from, idx, d, r, w)
+		var keys []string
+		return insert(fingerprintOf(buf, box, &keys, s), s, from, idx, d, r, w)
 	}
 
 	// the stack: frames to expand; a worker waits on it while others still may push
@@ -433,6 +432,7 @@ func explore[W any](o Whole, sys *System[W], st *stage[W]) (WholeReport, []*Inte
 			var ids []uint64
 			var rec []byte // a node's record in the edges
 			var next []successor[W]
+			var keys []string  // a state's maps' keys, encoding it
 			var touched uint64 // the words touch read: kept, so the reads are made
 			defer func() { touchedSink.Add(touched) }()
 			for {
@@ -477,7 +477,7 @@ func explore[W any](o Whole, sys *System[W], st *stage[W]) (WholeReport, []*Inte
 						continue
 					}
 					s2.sent = nil
-					fp := fingerprintOf(&buf, box, s2)
+					fp := fingerprintOf(&buf, box, &keys, s2)
 					touched ^= seen[fp[0]%seenShards].touch(fp)
 					next = append(next, successor[W]{s: s2, f: fp, idx: i})
 					if st != nil {
