@@ -286,18 +286,28 @@ func (sys *System[W]) member(name string) *Member[W] {
 	return nil
 }
 
+// clone is s with maps of its own, sharing its queues and runs until a step writes them: each queue clipped to its
+// length (an append to it makes a new one: publish, finish), a delivery's removal made on a copy (moveIn), a run
+// copied before it is written (ownRun). A step changes a queue or two and a run, and the state it leaves is expanded
+// for each of its events: copying every queue and run each time was 8% of an exploration's CPU.
 func (s SysState[W]) clone() SysState[W] {
 	q := make(map[string][]queued, len(s.Queues))
 	for k, v := range s.Queues {
-		q[k] = append(make([]queued, 0, len(v)+1), v...) // room for a publish
+		q[k] = v[:len(v):len(v)]
 	}
 	r := make(map[string]*running, len(s.Running))
 	for k, v := range s.Running {
-		c := *v
-		r[k] = &c
+		r[k] = v
 	}
 	s.Queues, s.Running = q, r
 	return s
+}
+
+// ownRun is s's run of name, copied first: the run s.clone shares with the state it came from is never written.
+func (s *SysState[W]) ownRun(name string) *running {
+	c := *s.Running[name]
+	s.Running[name] = &c
+	return &c
 }
 
 // publish puts m in the queue of every member that takes it (Taken).
@@ -355,9 +365,10 @@ func (sys *System[W]) finish(s *SysState[W], name string, e Ended) {
 // advance records a run's new state and finishes it when it has ended.
 func (sys *System[W]) advance(s *SysState[W], name string, run any) {
 	mb := sys.member(name)
-	s.Running[name].Run = run
+	r := s.ownRun(name)
+	r.Run = run
 	if ended, failed, waited := mb.ended(run); ended {
-		sys.finish(s, name, Ended{Failed: failed, Waited: waited || failed && s.Running[name].interrupted})
+		sys.finish(s, name, Ended{Failed: failed, Waited: waited || failed && r.interrupted})
 	}
 }
 
@@ -480,7 +491,8 @@ func (sys *System[W]) moveIn(s SysState[W], e SysEvent, env []EnvEvent[W]) SysSt
 		mb := sys.member(e.Member)
 		qn := mb.qname()
 		q := s.Queues[qn][e.Index]
-		s.Queues[qn] = slices.Delete(s.Queues[qn], e.Index, e.Index+1)
+		old := s.Queues[qn] // shared with the state before: removed from on a copy
+		s.Queues[qn] = append(old[:e.Index:e.Index], old[e.Index+1:]...)
 		if len(s.Queues[qn]) == 0 {
 			delete(s.Queues, qn)
 		}
@@ -511,7 +523,7 @@ func (sys *System[W]) moveIn(s SysState[W], e SysEvent, env []EnvEvent[W]) SysSt
 		if sys.fault(fact) && sys.counts() && !interrupted && !forced {
 			s.Faults++
 		}
-		s.Running[e.Member].interrupted = interrupted
+		s.ownRun(e.Member).interrupted = interrupted
 		run, _ := mb.step(r.Run, fact)
 		sys.advance(&s, e.Member, run)
 	case "crash":
