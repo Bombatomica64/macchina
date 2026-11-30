@@ -170,7 +170,7 @@ func (e *Explored[W]) CheckIgnores(o Whole, ignores []Msg) (WholeReport, error) 
 					fs := f.s.unpack()
 					sc.wb = sc.worldBytes(sc.wb, fs.World)
 					fp := fingerprint{maphash.Bytes(s1, sc.wb), maphash.Bytes(s2, sc.wb) | 1}
-					if _, isNew := worlds[fp[0]%seenShards].lookup(fp, func() uint32 { return 0 }); isNew {
+					if _, isNew, _ := worlds[fp[0]%seenShards].lookup(fp, func() uint32 { return 0 }); isNew {
 						for _, m := range ignores {
 							if err := sys.ignores(fs.World, sc, m, e.stage.Harmless); err != nil {
 								report("ignores "+m.Type+" "+m.ID, err.Error(), f.id)
