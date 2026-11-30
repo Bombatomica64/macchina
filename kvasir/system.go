@@ -217,6 +217,17 @@ func JoinEnd[S, W any](c *Consumer[S], load func(W, Msg) (S, In), effect func(W,
 type queued struct {
 	Msg   Msg `json:"msg"`
 	Fails int `json:"fails,omitempty"`
+	// enc is its bytes (appendQueued), set where it is made (publish, a failure counted: withBytes), so a queue's
+	// events are compared without encoding them again on every step (canonical, eventsIn: 8% of an exploration's CPU);
+	// "" where it was made elsewhere, encoded when asked. Not encoded itself (unexported), nor in the JSON.
+	enc string
+}
+
+// withBytes is e with its bytes kept (enc).
+func (e queued) withBytes() queued {
+	e.enc = ""
+	e.enc = string(appendQueued(nil, &e))
+	return e
 }
 
 // running is a member's run in progress.
@@ -299,7 +310,7 @@ func (sys *System[W]) publish(s *SysState[W], m Msg) {
 	}
 	for _, mb := range sys.Members {
 		if mb.shares == "" && Taken(mb.takes, m) != "" {
-			s.Queues[mb.name] = append(s.Queues[mb.name], queued{Msg: m})
+			s.Queues[mb.name] = append(s.Queues[mb.name], queued{Msg: m}.withBytes())
 		}
 	}
 }
@@ -330,6 +341,7 @@ func (sys *System[W]) finish(s *SysState[W], name string, e Ended) {
 		return
 	}
 	q.Fails++
+	q = q.withBytes()
 	if q.Fails < sys.maxDeliver() {
 		s.Queues[qn] = append(s.Queues[qn], q)
 		return
@@ -531,17 +543,10 @@ func canonical(q []queued) []queued {
 	if sorted {
 		return q
 	}
-	var b []byte
-	ends := make([]int, len(q)+1)
-	for i := range q {
-		b = appendQueued(b, &q[i])
-		ends[i+1] = len(b)
-	}
-	all := string(b)
 	keys := make([]string, len(q))
 	idx := make([]int, len(q))
 	for i := range q {
-		keys[i], idx[i] = all[ends[i]:ends[i+1]], i
+		keys[i], idx[i] = queuedKey(&q[i]), i
 	}
 	if slices.IsSortedFunc(idx, func(a, b int) int { return strings.Compare(keys[a], keys[b]) }) {
 		return q
