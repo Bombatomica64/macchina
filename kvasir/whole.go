@@ -51,16 +51,22 @@ type Whole struct {
 	// subsetMemory is what a stage's subset construction may mark its closures' nodes in (0: subsetMemory): the tests
 	// make it small, so that a small stage takes the path of a large one (one closure at a time, on every worker).
 	subsetMemory int
+	// Reduce expands, in a state where it is sound, only one member's answers (partial-order reduction, por.go and
+	// docs/por.md): fewer states and edges, the same conditions broken and interfaces, by the System's Footprints
+	// (without them, nothing is reduced). Default off.
+	Reduce bool
 }
 
 // WholeReport is what CheckWhole found.
 type WholeReport struct {
 	States, Edges, Settled int
-	MaxDepth               int
-	Complete               bool
-	Stopped                string // why it stopped early
-	Elapsed                time.Duration
-	PeakHeap               uint64
+	// Reduced are the states expanded with one member's answers alone (Whole.Reduce).
+	Reduced  int
+	MaxDepth int
+	Complete bool
+	Stopped  string // why it stopped early
+	Elapsed  time.Duration
+	PeakHeap uint64
 	// Violations are the invariants, settled conditions and "comes to rest" broken, each with its path; Bugs those
 	// of System.Bugs, found again.
 	Violations, Bugs []string
@@ -88,6 +94,9 @@ const (
 	plantedOutsideCycles   = "the outside's cycles allowed under every fairness"
 	plantedNoIgnoring      = "the pipeline without its ignoring pass"
 	plantedOwnEventsExempt = "the ignoring pass exempting every event a stage publishes itself"
+	// in the partial-order reduction (por.go)
+	plantedPORNoFootprints = "the reduction taking any running member's answers alone, its footprint unread"
+	plantedPORNoProviso    = "the reduction without its cycle proviso"
 )
 
 // wnode is what is kept of a state: how it was first reached (its parent, the index of the step in its parent's
@@ -257,6 +266,9 @@ type successor[W any] struct {
 	s   SysState[W]
 	f   fingerprint
 	idx int
+	// still: an answer that left every queue and run as they were but its own run's state, which it left running: the
+	// only kind of step a cycle of answers alone is made of (Whole.Reduce's cycle proviso)
+	still bool
 }
 
 // touchedSink takes the words seenShard.touch read, so the compiler keeps the reads.
@@ -287,6 +299,13 @@ func explore[W any](o Whole, sys *System[W], st *stage[W]) (WholeReport, []*Inte
 	// the most nodes there can be: maxStates, and the few the other workers add before they see the stop
 	capacity := (maxStates>>chunkBits + 2) << chunkBits
 	sp := newSpill(o.Dir)
+	var rd *reducer[W]
+	if o.Reduce {
+		var err error
+		if rd, err = newReducer(sys); err != nil {
+			return WholeReport{}, nil, err
+		}
+	}
 	var (
 		rep      WholeReport
 		nodes    = &wnodes{}
@@ -303,6 +322,8 @@ func explore[W any](o Whole, sys *System[W], st *stage[W]) (WholeReport, []*Inte
 		logs   = make([]*edgeLog, workers)
 		edges  = make([][]byte, workers)
 		nedges atomic.Int64
+		// the states expanded reduced (Whole.Reduce)
+		reduced atomic.Int64
 		// a stage's: per worker, its nodes at rest as varints (the node, what it leaves)
 		ends = make([][]byte, workers)
 	)
@@ -512,35 +533,102 @@ func explore[W any](o Whole, sys *System[W], st *stage[W]) (WholeReport, []*Inte
 				// first every successor and its fingerprint, each one's slot touched (seenShard.touch), then their lookups:
 				// the table's reads overlap
 				next = next[:0]
-				for i, e := range evs {
+				// succeed computes the i-th step's successor, its fingerprint and, in a stage, its labels; it says
+				// whether the step published anything
+				succeed := func(i int) (published bool) {
+					e := evs[i]
 					from := fs
-					if st != nil {
+					if st != nil || rd != nil {
 						out = out[:0]
 						from.sent = &out
 					}
 					s2, err := safeMove(sys, from, e, env)
 					if err != nil { // a model that can't take the step: its path, and the step
 						report("a step the model can't take", fmt.Sprintf("%s: %v", e.EventName(), err), f.id)
-						continue
+						return false
 					}
 					s2.sent = nil
 					fp := fingerprintOf(&buf, box, &keys, s2)
 					touched ^= seen[fp[0]%seenShards].touch(fp)
-					next = append(next, successor[W]{s: s2, f: fp, idx: i})
+					still := e.Kind == "answer" && s2.Running[e.Member] != nil && len(s2.Running) == len(fs.Running) &&
+						queuedCount(s2) == queuedCount(fs)
+					next = append(next, successor[W]{s: s2, f: fp, idx: i, still: still})
 					if st != nil {
 						var in bool
 						ids, in = st.edge(e, env, out, fs.World, s2.World, ids)
 						labs, inputs = append(labs, slices.Clone(ids)), append(inputs, in)
 					}
+					return len(out) > 0
 				}
-				for k := range next {
-					x := &next[k]
-					id, isNew := insert(x.f, x.s, f.id, x.idx, d, r, w)
-					succ = append(succ, id)
-					if isNew {
-						fresh = append(fresh, wframe[W]{s: pack(x.s, &qb), id: id})
+				// the reduction: one candidate member's answers alone, if none publishes where its footprint says it
+				// may not and none shows a label (an invisible step)
+				var alone []int
+				if rd != nil {
+					cands, err := rd.candidates(sys, fs, env)
+					if err != nil {
+						report("footprints", err.Error(), f.id)
 					}
-					*x = successor[W]{}
+					for _, m := range cands {
+						alone = alone[:0]
+						for i, e := range evs {
+							if e.Kind == "answer" && e.Member == m {
+								alone = append(alone, i)
+							}
+						}
+						ok := len(alone) > 0
+						for _, i := range alone {
+							if !ok {
+								break
+							}
+							if succeed(i) && !rd.loud[m] {
+								ok = false
+							}
+						}
+						for k := range next {
+							if !ok || st != nil && (inputs[k] || slices.ContainsFunc(labs[k], func(l uint64) bool { return l != 0 })) {
+								ok = false
+							}
+						}
+						if ok && len(next) == len(alone) {
+							break
+						}
+						alone, next, labs, inputs = alone[:0], next[:0], labs[:0], inputs[:0]
+					}
+				}
+				if len(alone) == 0 {
+					for i := range evs {
+						succeed(i)
+					}
+				}
+				insertAll := func(from int) (old bool) {
+					for k := from; k < len(next); k++ {
+						x := &next[k]
+						id, isNew := insert(x.f, x.s, f.id, x.idx, d, r, w)
+						succ = append(succ, id)
+						if isNew {
+							fresh = append(fresh, wframe[W]{s: pack(x.s, &qb), id: id})
+						} else if x.still {
+							old = true
+						}
+						*x = successor[W]{}
+					}
+					return old
+				}
+				if insertAll(0) && len(alone) > 0 && planted != plantedPORNoProviso {
+					// the cycle proviso: a state of the reduced set seen already may close a cycle of reduced states,
+					// along which another step would wait for ever; every step then. A cycle of reduced states is
+					// one of answers alone, which only add to the queues and end runs, never take from them or start
+					// one: each of its steps leaves the queues and the runs as they were (still), so a successor
+					// seen already by another step closes no such cycle
+					n := len(next)
+					for i := range evs {
+						if !slices.Contains(alone, i) {
+							succeed(i)
+						}
+					}
+					insertAll(n)
+				} else if len(alone) > 0 {
+					reduced.Add(1)
 				}
 				rec = binary.AppendUvarint(rec[:0], uint64(f.id))
 				rec = binary.AppendUvarint(rec, uint64(len(succ)))
@@ -592,7 +680,7 @@ func explore[W any](o Whole, sys *System[W], st *stage[W]) (WholeReport, []*Inte
 	if st != nil {
 		recs.audiences = len(st.audiences())
 	}
-	rep.Edges = int(nedges.Load())
+	rep.Edges, rep.Reduced = int(nedges.Load()), int(reduced.Load())
 
 	// the fingerprints are done with: the backward pass's arrays take their place, not their place and theirs
 	for i := range seen {
@@ -846,6 +934,15 @@ func verdict[W any](sys *System[W], rep WholeReport, violations []violation) (Wh
 		err = errors.Join(err, fmt.Errorf("kvasir: %s: not all explored: %s, %d states", sys.Name, rep.Stopped, rep.States))
 	}
 	return rep, err
+}
+
+// queuedCount is how many events s has queued.
+func queuedCount[W any](s SysState[W]) int {
+	n := 0
+	for _, q := range s.Queues {
+		n += len(q)
+	}
+	return n
 }
 
 // safeMove is sys.moveIn, a panic of a model's load or effect (an index its world doesn't have) an error.
