@@ -169,6 +169,34 @@ func (m rmember) member() Member[rworld] {
 	return JoinEnd(m.consumer(), load, effect, end)
 }
 
+// footprint is what m's load, effects and end read and write: its value, the values its commands change (an inc
+// reads the one it changes), the lock.
+func (m rmember) footprint() Footprint {
+	var f Footprint
+	f.Reads = []string{fmt.Sprintf("v%d", m.read)}
+	for _, p := range m.prog {
+		for _, op := range p {
+			switch op.kind {
+			case "inc":
+				f.Reads = append(f.Reads, fmt.Sprintf("v%d", op.j))
+				f.Writes = append(f.Writes, fmt.Sprintf("v%d", op.j))
+			case "set":
+				f.Writes = append(f.Writes, fmt.Sprintf("v%d", op.j))
+			case "lock":
+				f.Reads, f.Writes = append(f.Reads, "v3"), append(f.Writes, "v3")
+			}
+		}
+	}
+	return f
+}
+
+// typeIndexOf is the index of a random member by its name (m0b, m0's second pod, is m0).
+func typeIndexOf(name string) int {
+	var i int
+	fmt.Sscanf(name, "m%d", &i)
+	return i
+}
+
 // rsystem is a random system from seed.
 func rsystem(seed uint64) *System[rworld] {
 	r := rand.New(rand.NewPCG(seed, 1))
@@ -230,6 +258,17 @@ func rsystem(seed uint64) *System[rworld] {
 			return w
 		}
 	}
+	// the footprints, for Whole.Reduce (por_test.go): each member's, the outside's, Carried's; the checks on every
+	// state read the invariant's value
+	fps := &Footprints[rworld]{Members: map[string]Footprint{}, Env: Footprint{Reads: []string{"env"},
+		Writes: []string{"env"}}, Carried: Footprint{Writes: []string{"v2"}}}
+	for _, mb := range sys.Members {
+		fps.Members[mb.name] = ms[typeIndexOf(mb.name)].footprint()
+	}
+	if len(sys.Invariants) > 0 {
+		fps.Checks = append(fps.Checks, fmt.Sprintf("v%d", a))
+	}
+	sys.Footprints = fps
 	sys.MaxDeliver = 1 + r.IntN(3)
 	sys.Crashes = []int{0, 1, -1}[r.IntN(3)]
 	sys.IdleCrash = r.IntN(3) == 0
@@ -267,6 +306,14 @@ func rstage(seed uint64) Stage[rworld] {
 		}
 		sys.Crashes = -1
 		sys.Initial = []rworld{{}}
+		sys.Footprints.Env = Footprint{Reads: []string{"up"}, Writes: []string{"up"}}
+		crashes := make([]bool, ups) // whether an input that crashes can still come from each place
+		for i := ups - 1; i >= 0; i-- {
+			for _, e := range auto[i] {
+				crashes[i] = crashes[i] || e.crash || crashes[e.to]
+			}
+		}
+		sys.Footprints.EnvCrash = func(w rworld) bool { return crashes[w.Up] }
 		sys.Env = func(w rworld) []EnvEvent[rworld] {
 			var evs []EnvEvent[rworld]
 			for _, e := range auto[w.Up] {
@@ -320,7 +367,24 @@ func rstage(seed uint64) Stage[rworld] {
 	if r.IntN(2) == 0 {
 		st.Weight = func(s SysState[rworld]) float64 { return 1 + float64(len(s.Queues)) }
 	}
+	// the labels read v0 (Shows) and v1 (Signals); an ignored event, what its members and Carried read and write, and
+	// what Harmless reads
+	fps := sys.Footprints
+	fps.Checks = append(fps.Checks, "v0", "v1")
+	if len(st.Ignores) > 0 {
+		fps.Checks = append(fps.Checks, ignoredChecks(sys)...)
+	}
 	return st
+}
+
+// ignoredChecks are the parts an ignored event's check reads in a random system: every member's, Carried's and
+// Harmless's.
+func ignoredChecks(sys *System[rworld]) []string {
+	out := []string{"v2", "v3"}
+	for _, f := range sys.Footprints.Members {
+		out = append(append(out, f.Reads...), f.Writes...)
+	}
+	return out
 }
 
 // seeds is how many random systems each test draws (fewer with the race detector: race_test.go).

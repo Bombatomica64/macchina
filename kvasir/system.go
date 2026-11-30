@@ -78,6 +78,8 @@ type System[W any] struct {
 	// moment it is on the bus: what was announced, for the conditions, without a member to hear it (whose runs would
 	// interleave with all the others). nil: nothing recorded.
 	Carried func(W, Msg) W
+	// Footprints, if set, declares what each step reads and writes, for Whole.Reduce (por.go). nil: nothing reduced.
+	Footprints *Footprints[W]
 }
 
 // DeadType is the event a member's give-up publishes (the bus's give-up). A member that takes it takes every
