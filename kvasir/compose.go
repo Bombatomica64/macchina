@@ -288,12 +288,16 @@ func (st *stage[W]) edge(e SysEvent, env []EnvEvent[W], out []sent[W], before, a
 }
 
 // build makes the stage's Interface from its n nodes, their labelled edges and its states at rest.
-func (st *stage[W]) build(n int, nodes *wnodes, eachEdge func(func(from, to uint32, input bool, labs []uint64)), ends [][]byte) []*Interface[W] {
+func (st *stage[W]) build(sp *spill, n int, nodes *wnodes, eachEdge func(func(from, to uint32, input bool, labs []uint64)), ends [][]byte) ([]*Interface[W], error) {
 	var out []*Interface[W]
 	for a := range st.audiences() {
-		out = append(out, st.buildFor(a, n, nodes, eachEdge, ends))
+		iface, err := st.buildFor(sp, a, n, nodes, eachEdge, ends)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, iface)
 	}
-	return out
+	return out, nil
 }
 
 // sortedMsgs are the events of a set, in the order of their encodings.
@@ -306,29 +310,80 @@ func sortedMsgs(set map[string]Msg) []Msg {
 	return out
 }
 
-// buildFor makes the Interface the stage shows its a-th audience.
-func (st *stage[W]) buildFor(a, n int, nodes *wnodes, eachEdge func(func(from, to uint32, input bool, labs []uint64)), ends [][]byte) *Interface[W] {
+// buildFor makes the Interface the stage shows its a-th audience; its arrays by node and by edge spilled with sp.
+func (st *stage[W]) buildFor(sp *spill, a, n int, nodes *wnodes, eachEdge func(func(from, to uint32, input bool, labs []uint64)), ends [][]byte) (*Interface[W], error) {
 	iface := &Interface[W]{Labels: st.labelList, Obs: st.obsList, Whole: st.whole}
 	iface.Published, iface.Produced, iface.Inputs = sortedMsgs(st.published), sortedMsgs(st.produced), sortedMsgs(st.inputs)
 	if st.Obs == nil {
-		return iface
+		return iface, nil
 	}
-	st.weights = st.weights[:n]
-	// the edges by node, forward
-	off := make([]uint64, n+1)
-	eachEdge(func(from, _ uint32, _ bool, _ []uint64) { off[from+1]++ })
-	for i := 1; i <= n; i++ {
-		off[i] += off[i-1]
+	weights := st.weights[:n]
+	// the arrays below, released once the interface is built (spilled: unmapped). The steps by node, forward, in two:
+	// the internal ones (ioff, ito), which the closures walk, nearly every step; the labelled ones (loff, lto, llab),
+	// which a subset's moves read. Spilled, the closures read ito at random: kept apart from the labels, it is the one
+	// large array they touch (four bytes a step, not eight)
+	var ioff, loff, fill []uint64
+	var ito, lto, llab, stamp []uint32
+	var end []int32
+	defer func() {
+		release(sp, ioff)
+		release(sp, loff)
+		release(sp, fill)
+		release(sp, ito)
+		release(sp, lto)
+		release(sp, llab)
+		release(sp, stamp)
+		release(sp, end)
+	}()
+	var err error
+	if ioff, err = spillArray[uint64](sp, n+1); err != nil {
+		return nil, err
 	}
-	to := make([]uint32, off[n])
-	lab := make([]uint32, off[n])
-	fill := slices.Clone(off[:n])
-	eachEdge(func(from, t uint32, _ bool, labs []uint64) {
-		to[fill[from]], lab[fill[from]] = t, uint32(labs[a])
-		fill[from]++
+	if loff, err = spillArray[uint64](sp, n+1); err != nil {
+		return nil, err
+	}
+	eachEdge(func(from, _ uint32, _ bool, labs []uint64) {
+		if labs[a] == 0 {
+			ioff[from+1]++
+		} else {
+			loff[from+1]++
+		}
 	})
+	for i := 1; i <= n; i++ {
+		ioff[i] += ioff[i-1]
+		loff[i] += loff[i-1]
+	}
+	if ito, err = spillArray[uint32](sp, int(ioff[n])); err != nil {
+		return nil, err
+	}
+	if lto, err = spillArray[uint32](sp, int(loff[n])); err != nil {
+		return nil, err
+	}
+	if llab, err = spillArray[uint32](sp, int(loff[n])); err != nil {
+		return nil, err
+	}
+	if fill, err = spillArray[uint64](sp, n); err != nil {
+		return nil, err
+	}
+	copy(fill, ioff[:n])
+	eachEdge(func(from, t uint32, _ bool, labs []uint64) {
+		if labs[a] == 0 {
+			ito[fill[from]] = t
+			fill[from]++
+		}
+	})
+	copy(fill, loff[:n])
+	eachEdge(func(from, t uint32, _ bool, labs []uint64) {
+		if labs[a] != 0 {
+			lto[fill[from]], llab[fill[from]] = t, uint32(labs[a])
+			fill[from]++
+		}
+	})
+	release(sp, fill)
 	fill = nil
-	end := make([]int32, n)
+	if end, err = spillArray[int32](sp, n); err != nil {
+		return nil, err
+	}
 	for i := range end {
 		end[i] = -1
 	}
@@ -378,8 +433,8 @@ func (st *stage[W]) buildFor(a, n int, nodes *wnodes, eachEdge func(func(from, t
 			iface.Obs = append(iface.Obs, st.obsList[i])
 		}
 	}
-	for k := range lab {
-		lab[k] = labRank[lab[k]]
+	for k := range llab {
+		llab[k] = labRank[llab[k]]
 	}
 	for i := range end {
 		if end[i] >= 0 {
@@ -388,7 +443,9 @@ func (st *stage[W]) buildFor(a, n int, nodes *wnodes, eachEdge func(func(from, t
 	}
 
 	// the subset construction over the internal steps' closures
-	stamp := make([]uint32, n)
+	if stamp, err = spillArray[uint32](sp, n); err != nil {
+		return nil, err
+	}
 	var gen uint32
 	closure := func(seeds []uint32) []uint32 {
 		gen++
@@ -403,10 +460,10 @@ func (st *stage[W]) buildFor(a, n int, nodes *wnodes, eachEdge func(func(from, t
 			v := stack[len(stack)-1]
 			stack = stack[:len(stack)-1]
 			set = append(set, v)
-			for k := off[v]; k < off[v+1] && planted != plantedNoClosure; k++ {
-				if lab[k] == 0 && stamp[to[k]] != gen {
-					stamp[to[k]] = gen
-					stack = append(stack, to[k])
+			for k := ioff[v]; k < ioff[v+1] && planted != plantedNoClosure; k++ {
+				if t := ito[k]; stamp[t] != gen {
+					stamp[t] = gen
+					stack = append(stack, t)
 				}
 			}
 		}
@@ -449,7 +506,7 @@ func (st *stage[W]) buildFor(a, n int, nodes *wnodes, eachEdge func(func(from, t
 		dend = append(dend, -1)
 		var wt float64
 		for _, v := range set {
-			wt += st.weights[v]
+			wt += weights[v]
 		}
 		dweight = append(dweight, wt)
 		queue = append(queue, set)
@@ -473,6 +530,7 @@ func (st *stage[W]) buildFor(a, n int, nodes *wnodes, eachEdge func(func(from, t
 			continue
 		}
 		set := queue[0]
+		queue[0] = nil // done with: the sets already expanded are not kept to the end
 		queue = queue[1:]
 		moves := map[uint32][]uint32{}
 		obs := map[int]bool{}
@@ -480,10 +538,8 @@ func (st *stage[W]) buildFor(a, n int, nodes *wnodes, eachEdge func(func(from, t
 			if end[v] >= 0 {
 				obs[int(end[v])] = true
 			}
-			for k := off[v]; k < off[v+1]; k++ {
-				if lab[k] != 0 {
-					moves[lab[k]] = append(moves[lab[k]], to[k])
-				}
+			for k := loff[v]; k < loff[v+1]; k++ {
+				moves[llab[k]] = append(moves[llab[k]], lto[k])
 			}
 		}
 		var es []Edge
@@ -502,7 +558,7 @@ func (st *stage[W]) buildFor(a, n int, nodes *wnodes, eachEdge func(func(from, t
 	for raw, c := range class {
 		iface.Weight[c] += dweight[raw]
 	}
-	return iface
+	return iface, nil
 }
 
 // minimize is the minimal automaton of a deterministic one (Moore's refinement: states apart while their ends, or

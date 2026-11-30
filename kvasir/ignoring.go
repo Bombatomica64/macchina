@@ -25,6 +25,7 @@ import (
 type Explored[W any] struct {
 	stage      Stage[W]
 	nodes      *wnodes
+	sp         *spill      // where the nodes are, spilled (Whole.Dir), and the pass's arrays by node
 	rep        WholeReport // without its violations
 	violations []violation // its own, not its Ignores'
 }
@@ -40,7 +41,11 @@ func (e *Explored[W]) CheckIgnores(o Whole, ignores []Msg) (WholeReport, error) 
 	workers := cmp.Or(o.Workers, runtime.GOMAXPROCS(0))
 
 	// each node's children, by its parent: off[p]..off[p+1] in kids
-	off := make([]uint32, n+1)
+	off, err := spillArray[uint32](e.sp, n+1)
+	if err != nil {
+		return WholeReport{}, err
+	}
+	defer release(e.sp, off)
 	var roots []uint32
 	for i := range uint32(n) {
 		if p := nodes.at(i).parent; p != i {
@@ -52,8 +57,15 @@ func (e *Explored[W]) CheckIgnores(o Whole, ignores []Msg) (WholeReport, error) 
 	for i := 1; i <= n; i++ {
 		off[i] += off[i-1]
 	}
-	kids := make([]uint32, off[n])
-	fill := make([]uint32, n)
+	kids, err := spillArray[uint32](e.sp, int(off[n]))
+	if err != nil {
+		return WholeReport{}, err
+	}
+	defer release(e.sp, kids)
+	fill, err := spillArray[uint32](e.sp, n)
+	if err != nil {
+		return WholeReport{}, err
+	}
 	copy(fill, off[:n])
 	for i := range uint32(n) {
 		if p := nodes.at(i).parent; p != i {
@@ -61,6 +73,7 @@ func (e *Explored[W]) CheckIgnores(o Whole, ignores []Msg) (WholeReport, error) 
 			fill[p]++
 		}
 	}
+	release(e.sp, fill)
 	fill = nil
 
 	var (
