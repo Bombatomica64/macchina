@@ -28,8 +28,8 @@ import (
 // stepping again from the initial world, so it is the code's own path (with several workers, not always the same one).
 //
 // A fingerprint is 128 bits of the state's bytes (fingerprint.go; two maphash seeds), of which the table of the states
-// seen keeps 87 (seenShards): two states taken for one is a chance of at most n²/2⁸⁸, 8·10⁻¹² at fifty million states,
-// 1.3·10⁻⁸ at two billion (GUIDE.md, "Is the explorer right?").
+// seen keeps 103 (seenShards): two states taken for one is a chance of at most n²/2¹⁰⁴, 1.2·10⁻¹⁶ at fifty million
+// states, 2·10⁻¹³ at two billion (GUIDE.md, "Is the explorer right?").
 type Whole struct {
 	// MaxStates stops the exploration (the report says it is incomplete). Default 50,000,000.
 	MaxStates int
@@ -135,12 +135,13 @@ func (n *wnodes) at(id uint32) *wnode {
 	return &c[id&(1<<chunkBits-1)]
 }
 
-// seenShards are the fingerprints seen, by shard, each with its own lock: an open-addressing table of seenSlot (14)
+// seenShards are the fingerprints seen, by shard, each with its own lock: an open-addressing table of seenSlot (16)
 // bytes a slot, the slots side by side in one array of bytes (a lookup reads one cache line, the id with the key).
 //
-// A slot keeps 87 of the fingerprint's 127 bits: its second word whole (the key, 63 bits that count: it chooses the
-// slot too, so a table is rehashed from what it holds), 16 bits of the first (the tag) and, by the shard it is in, 8
-// more. Two states taken for one: at most n²/2⁸⁸, 1.3·10⁻⁸ at two billion states.
+// A slot keeps 103 of the fingerprint's 127 bits: its second word whole (the key, 63 bits that count: it chooses the
+// slot too, so a table is rehashed from what it holds), 32 bits of the first (the tag) and, by the shard it is in, 8
+// more. Two states taken for one: at most n²/2¹⁰⁴, 2·10⁻¹³ at two billion states (a 16-bit tag, 14 bytes a slot,
+// would be 1.3·10⁻⁸: not taken).
 //
 // It grows by a quarter at four fifths full, each shard from a first size of its own, so the shards don't all grow at
 // the same state count (they did: the heap rose by a quarter at once). With a limit (the slots a shard may have, from
@@ -148,7 +149,7 @@ func (n *wnodes) at(id uint32) *wnode {
 // given, not a growth short of it. A key is never zero (its last bit is set), so a zero slot is empty.
 const seenShards = 256
 
-const seenSlot = 14 // the key (8), the id (4), the tag (2)
+const seenSlot = 16 // the key (8), the id (4), the tag (4)
 
 type seenShard struct {
 	mu    sync.Mutex
@@ -181,7 +182,7 @@ func (sh *seenShard) touch(f fingerprint) uint64 {
 // lookup finds f, or adds it with the id next gives, under the shard's lock; not ok: the shard is at its limit and
 // full.
 func (sh *seenShard) lookup(f fingerprint, next func() uint32) (id uint32, isNew, ok bool) {
-	key, tag := f[1], uint16(f[0]>>8)
+	key, tag := f[1], uint32(f[0]>>8)
 	sh.mu.Lock()
 	defer sh.mu.Unlock()
 	if sh.used >= sh.room && !sh.grow() {
@@ -191,13 +192,13 @@ func (sh *seenShard) lookup(f fingerprint, next func() uint32) (id uint32, isNew
 	for i := slot(key, uint64(len(t)/seenSlot)) * seenSlot; ; {
 		s := t[i : i+seenSlot : i+seenSlot]
 		switch k := binary.LittleEndian.Uint64(s); {
-		case k == key && binary.LittleEndian.Uint16(s[12:]) == tag:
+		case k == key && binary.LittleEndian.Uint32(s[12:]) == tag:
 			return binary.LittleEndian.Uint32(s[8:]), false, true
 		case k == 0:
 			id := next()
 			binary.LittleEndian.PutUint64(s, key)
 			binary.LittleEndian.PutUint32(s[8:], id)
-			binary.LittleEndian.PutUint16(s[12:], tag)
+			binary.LittleEndian.PutUint32(s[12:], tag)
 			sh.used++
 			return id, true, true
 		}

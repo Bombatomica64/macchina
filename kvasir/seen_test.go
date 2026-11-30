@@ -66,10 +66,10 @@ func seenFingerprints(n int, seed uint64) []fingerprint {
 			}
 		case 1: // one key, under other tags and in other shards
 			for range 1 + r.IntN(16) {
-				fps = append(fps, fingerprint{f[0]&^0xffffff | r.Uint64N(1<<24), f[1]})
+				fps = append(fps, fingerprint{f[0]&^0xffffffffff | r.Uint64N(1<<40), f[1]})
 			}
 		case 2: // one bit apart: in the key, in the tag, in the shard
-			fps = append(fps, f, fingerprint{f[0], f[1] ^ 1<<(1+r.IntN(63))}, fingerprint{f[0] ^ 1<<(8+r.IntN(16)), f[1]},
+			fps = append(fps, f, fingerprint{f[0], f[1] ^ 1<<(1+r.IntN(63))}, fingerprint{f[0] ^ 1<<(8+r.IntN(32)), f[1]},
 				fingerprint{f[0] ^ 1<<r.IntN(8), f[1]})
 		case 3: // seen before
 			if len(fps) > 0 {
@@ -85,7 +85,7 @@ func seenFingerprints(n int, seed uint64) []fingerprint {
 
 // The compact table gives every fingerprint the answer the table of whole fingerprints gave: new or seen, and the id
 // it was added with. The fingerprints here differ in a part the slot keeps (its key, its tag, its shard); two that
-// differ only in the 40 bits it drops are one to it, the chance the collision bound counts (GUIDE.md).
+// differ only in the 24 bits it drops are one to it, the chance the collision bound counts (GUIDE.md).
 func TestTheCompactTableAnswersAsTheTableOfWholeFingerprints(t *testing.T) {
 	n := 2_000_000
 	if testing.Short() || raceOn { // the race detector's lookups take twenty times as long

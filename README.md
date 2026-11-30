@@ -224,7 +224,7 @@ The tests check the kit on three small machines (`examples_test.go`):
 The `kvasir` package builds on the kit for a system of event consumers: a consumer's reducer driven in production
 (`Handle`) and checked run by run (`Consumer.Check`); a lifecycle model across events (`System`: members, the bus with
 redelivery, MaxDeliver and dead, one crash, the outside); `CheckWhole` for systems of hundreds of millions of states
-(fingerprints of 87 bits, all cores, ~50–80 bytes a state); and `CheckStage`, the compositional proof that explores a
+(fingerprints of 103 bits, all cores, ~50–80 bytes a state); and `CheckStage`, the compositional proof that explores a
 system stage by stage along its events (`kvasir/example_test.go` shows all four on two consumers). A second checker
 (`CheckNaive`, `ConfirmWhole`, `ConfirmStageTo`: whole states, queues in order, written apart) confirms `CheckWhole` and
 `CheckStage` on small worlds (GUIDE.md, "Is the explorer right?").

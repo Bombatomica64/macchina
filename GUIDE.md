@@ -186,12 +186,12 @@ now the world first, then the crash; and the strict `Ignores` check looped for e
 ignored event.
 
 **Fingerprint collisions.** `CheckWhole` takes 128 bits of each state: two `maphash` sums of its bytes under two
-independent random seeds, the second with its last bit forced to 1. The table of the states seen keeps 87 of them, in
-14 bytes a state with its id (it kept all 128 in 20: a billion states stopped at 28 GB): the second sum whole (63 bits
-that count), 16 bits of the first in the slot, and 8 more of the first by the shard the slot is in. Taking the sums as
-independent random functions, two different states collide with probability 2⁻⁸⁷. Over n states there are n(n−1)/2
-pairs, so the chance of any collision is at most n²/2⁸⁸: about 8·10⁻¹² at fifty million states, 10⁻⁹ at 574 million,
-1.3·10⁻⁸ at two billion, 5·10⁻⁸ at four billion (the most there can be: a state's id is 32 bits). The seeds are new on
+independent random seeds, the second with its last bit forced to 1. The table of the states seen keeps 103 of them, in
+16 bytes a state with its id (it kept all 128 in 20: a billion states stopped at 28 GB): the second sum whole (63 bits
+that count), 32 bits of the first in the slot, and 8 more of the first by the shard the slot is in. Taking the sums as
+independent random functions, two different states collide with probability 2⁻¹⁰³. Over n states there are n(n−1)/2
+pairs, so the chance of any collision is at most n²/2¹⁰⁴: about 10⁻¹⁶ at fifty million states, 1.6·10⁻¹⁴ at 574 million,
+2·10⁻¹³ at two billion, 8·10⁻¹³ at four billion (the most there can be: a state's id is 32 bits). The seeds are new on
 every run, so the chance doesn't accumulate on one unlucky seed. Running a world again is a fresh draw. A collision can
 only lose states: a state taken for one already seen is not checked and not expanded. So it can hide a violation but
 never invent one, and every violation reported is a path stepped again from the initial world. A stage's subset
