@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"hash/maphash"
 	"math/bits"
+	"reflect"
 	"runtime"
 	"runtime/debug"
 	"runtime/metrics"
@@ -16,6 +17,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unsafe"
 )
 
 // Whole explores a System too large for Check (a whole system of components at once, GUIDE.md): it keeps a fingerprint of
@@ -318,9 +320,10 @@ func explore[W any](o Whole, sys *System[W], st *stage[W]) (WholeReport, []*Inte
 	}
 	// add records s, reached from node from by its idx-th step, unless it was seen; buf and box are the worker's (box
 	// a state's place on the heap, to read its bytes without boxing it: appendOf)
+	stateEnc := encoderOf(reflect.TypeFor[SysState[W]]()).enc // appendOf's, looked up once
 	add := func(buf *[]byte, box *SysState[W], s SysState[W], from uint32, idx, d, r, w int) (uint32, bool) {
 		*box = s
-		*buf = appendOf((*buf)[:0], box)
+		*buf = stateEnc((*buf)[:0], unsafe.Pointer(box))
 		*box = SysState[W]{}
 		f := fingerprint{maphash.Bytes(s1, *buf), maphash.Bytes(s2, *buf) | 1}
 		if planted == plantedCollisions {
