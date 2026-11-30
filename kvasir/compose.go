@@ -2,14 +2,17 @@ package kvasir
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/binary"
 	"fmt"
 	"hash/maphash"
 	"maps"
+	"runtime"
 	"slices"
-	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
+	"unsafe"
 )
 
 // A compositional proof of a System too large to explore at once (GUIDE.md, "Stages"):
@@ -288,10 +291,10 @@ func (st *stage[W]) edge(e SysEvent, env []EnvEvent[W], out []sent[W], before, a
 }
 
 // build makes the stage's Interface from its n nodes, their labelled edges and its states at rest.
-func (st *stage[W]) build(sp *spill, n int, nodes *wnodes, eachEdge func(func(from, to uint32, input bool, labs []uint64)), ends [][]byte) ([]*Interface[W], error) {
+func (st *stage[W]) build(sp *spill, n int, nodes *wnodes, recs *records, ends [][]byte) ([]*Interface[W], error) {
 	var out []*Interface[W]
 	for a := range st.audiences() {
-		iface, err := st.buildFor(sp, a, n, nodes, eachEdge, ends)
+		iface, err := st.buildFor(sp, a, n, nodes, recs, ends)
 		if err != nil {
 			return nil, err
 		}
@@ -311,92 +314,14 @@ func sortedMsgs(set map[string]Msg) []Msg {
 }
 
 // buildFor makes the Interface the stage shows its a-th audience; its arrays by node and by edge spilled with sp.
-func (st *stage[W]) buildFor(sp *spill, a, n int, nodes *wnodes, eachEdge func(func(from, to uint32, input bool, labs []uint64)), ends [][]byte) (*Interface[W], error) {
+func (st *stage[W]) buildFor(sp *spill, a, n int, nodes *wnodes, recs *records, ends [][]byte) (*Interface[W], error) {
 	iface := &Interface[W]{Labels: st.labelList, Obs: st.obsList, Whole: st.whole}
 	iface.Published, iface.Produced, iface.Inputs = sortedMsgs(st.published), sortedMsgs(st.produced), sortedMsgs(st.inputs)
 	if st.Obs == nil {
 		return iface, nil
 	}
 	weights := st.weights[:n]
-	// the arrays below, released once the interface is built (spilled: unmapped). The steps by node, forward, in two:
-	// the internal ones (ioff, ito), which the closures walk, nearly every step; the labelled ones (loff, lto, llab),
-	// which a subset's moves read. Spilled, the closures read ito at random: kept apart from the labels, it is the one
-	// large array they touch (four bytes a step, not eight)
-	var ioff, loff, fill []uint64
-	var ito, lto, llab, stamp []uint32
-	var end []int32
-	defer func() {
-		release(sp, ioff)
-		release(sp, loff)
-		release(sp, fill)
-		release(sp, ito)
-		release(sp, lto)
-		release(sp, llab)
-		release(sp, stamp)
-		release(sp, end)
-	}()
-	var err error
-	if ioff, err = spillArray[uint64](sp, n+1); err != nil {
-		return nil, err
-	}
-	if loff, err = spillArray[uint64](sp, n+1); err != nil {
-		return nil, err
-	}
-	eachEdge(func(from, _ uint32, _ bool, labs []uint64) {
-		if labs[a] == 0 {
-			ioff[from+1]++
-		} else {
-			loff[from+1]++
-		}
-	})
-	for i := 1; i <= n; i++ {
-		ioff[i] += ioff[i-1]
-		loff[i] += loff[i-1]
-	}
-	if ito, err = spillArray[uint32](sp, int(ioff[n])); err != nil {
-		return nil, err
-	}
-	if lto, err = spillArray[uint32](sp, int(loff[n])); err != nil {
-		return nil, err
-	}
-	if llab, err = spillArray[uint32](sp, int(loff[n])); err != nil {
-		return nil, err
-	}
-	if fill, err = spillArray[uint64](sp, n); err != nil {
-		return nil, err
-	}
-	copy(fill, ioff[:n])
-	eachEdge(func(from, t uint32, _ bool, labs []uint64) {
-		if labs[a] == 0 {
-			ito[fill[from]] = t
-			fill[from]++
-		}
-	})
-	copy(fill, loff[:n])
-	eachEdge(func(from, t uint32, _ bool, labs []uint64) {
-		if labs[a] != 0 {
-			lto[fill[from]], llab[fill[from]] = t, uint32(labs[a])
-			fill[from]++
-		}
-	})
-	release(sp, fill)
-	fill = nil
-	if end, err = spillArray[int32](sp, n); err != nil {
-		return nil, err
-	}
-	for i := range end {
-		end[i] = -1
-	}
-	for _, e := range ends {
-		for len(e) > 0 {
-			id, k := binary.Uvarint(e)
-			e = e[k:]
-			o, k := binary.Uvarint(e)
-			e = e[k:]
-			end[id] = int32(o)
-		}
-	}
-
+	workers := recs.workers
 	// Canonical numbering: workers discover labels and observations in any order, so their indices (and a subset
 	// construction that took them in map order) would number the automaton differently run to run. The labels (the
 	// internal step stays 0) and the observations are put in the order of their encodings, and the construction
@@ -433,23 +358,109 @@ func (st *stage[W]) buildFor(sp *spill, a, n int, nodes *wnodes, eachEdge func(f
 			iface.Obs = append(iface.Obs, st.obsList[i])
 		}
 	}
-	for k := range llab {
-		llab[k] = labRank[llab[k]]
+
+	// the arrays below, released once the interface is built (spilled: unmapped). The steps by node, forward, in two:
+	// the internal ones (ioff, ito), which the closures walk, nearly every step; the labelled ones (loff, lto, llab,
+	// the labels by rank), which a subset's moves read. Spilled, the closures read ito at random: kept apart from the
+	// labels, it is the one large array they touch (four bytes a step, not eight). Two passes over the records, each
+	// worker's log at once (tail.go): one counts each node's steps, one writes them; a node's steps are one record, so
+	// the writes to its range are one goroutine's, in the record's order, the arrays the same as one pass after the
+	// other would make
+	var ioff, loff []uint64
+	var ito, lto, llab []uint32
+	var stamps [][]uint32
+	var end []int32
+	defer func() {
+		release(sp, ioff)
+		release(sp, loff)
+		release(sp, ito)
+		release(sp, lto)
+		release(sp, llab)
+		for _, s := range stamps {
+			release(sp, s)
+		}
+		release(sp, end)
+	}()
+	var err error
+	if ioff, err = spillArray[uint64](sp, n+1); err != nil {
+		return nil, err
 	}
-	for i := range end {
-		if end[i] >= 0 {
-			end[i] = obsRank[end[i]]
+	if loff, err = spillArray[uint64](sp, n+1); err != nil {
+		return nil, err
+	}
+	recs.eachRecord(func(rec []byte, from uint32, labs []uint64) {
+		var i, l uint64
+		recs.decode(rec, labs, func(_, _ uint32, _ bool, labs []uint64) {
+			if labs[a] == 0 {
+				i++
+			} else {
+				l++
+			}
+		})
+		ioff[from+1], loff[from+1] = i, l
+	})
+	prefixSums(ioff, workers)
+	prefixSums(loff, workers)
+	if ito, err = spillArray[uint32](sp, int(ioff[n])); err != nil {
+		return nil, err
+	}
+	if lto, err = spillArray[uint32](sp, int(loff[n])); err != nil {
+		return nil, err
+	}
+	if llab, err = spillArray[uint32](sp, int(loff[n])); err != nil {
+		return nil, err
+	}
+	recs.eachRecord(func(rec []byte, from uint32, labs []uint64) {
+		i, l := ioff[from], loff[from]
+		recs.decode(rec, labs, func(_, t uint32, _ bool, labs []uint64) {
+			if labs[a] == 0 {
+				ito[i] = t
+				i++
+			} else {
+				lto[l], llab[l] = t, labRank[labs[a]]
+				l++
+			}
+		})
+	})
+	if end, err = spillArray[int32](sp, n); err != nil {
+		return nil, err
+	}
+	parallelRange(n, workers, func(lo, hi int) {
+		for i := lo; i < hi; i++ {
+			end[i] = -1
+		}
+	})
+	for _, e := range ends {
+		for len(e) > 0 {
+			id, k := binary.Uvarint(e)
+			e = e[k:]
+			o, k := binary.Uvarint(e)
+			e = e[k:]
+			end[id] = obsRank[o]
 		}
 	}
 
-	// the subset construction over the internal steps' closures
-	if stamp, err = spillArray[uint32](sp, n); err != nil {
-		return nil, err
+	// the subset construction over the internal steps' closures. The states to expand go by batches: each state's
+	// moves, their closures, keys and weights at once, then the batch's targets numbered in the batch's order, each
+	// state's in its labels' order, as expanding one state after the other numbers them, so the automaton is the same.
+	// A closure marks the nodes it reached in an array of its own (stamp, four bytes a node): as many closures at once
+	// as such arrays fit in subsetMemory, one on a stage of hundreds of millions of states
+	sw := max(1, min(workers, subsetMemory/(4*max(n, 1))))
+	stamps = make([][]uint32, sw)
+	for k := range stamps {
+		if stamps[k], err = spillArray[uint32](sp, n); err != nil {
+			return nil, err
+		}
 	}
-	var gen uint32
-	closure := func(seeds []uint32) []uint32 {
-		gen++
-		var set, stack []uint32
+	type closer struct {
+		stamp      []uint32
+		gen        uint32
+		set, stack []uint32
+	}
+	closure := func(c *closer, seeds []uint32) []uint32 {
+		c.gen++
+		gen, stamp := c.gen, c.stamp
+		set, stack := c.set[:0], c.stack[:0]
 		for _, s := range seeds {
 			if stamp[s] != gen {
 				stamp[s] = gen
@@ -467,25 +478,55 @@ func (st *stage[W]) buildFor(sp *spill, a, n int, nodes *wnodes, eachEdge func(f
 				}
 			}
 		}
+		c.stack = stack
+		c.set = set
 		slices.Sort(set)
-		return set
+		return slices.Clone(set)
 	}
-	seed := maphash.MakeSeed()
-	keyOf := func(set []uint32) [2]uint64 {
-		var h1, h2 maphash.Hash
-		h1.SetSeed(seed)
-		h2.SetSeed(seed)
-		h2.WriteByte(1)
-		var b [4]byte
+	seed0, seed1 := maphash.MakeSeed(), maphash.MakeSeed()
+	// a subset is known by 128 bits of its nodes' bytes, as a state by its fingerprint
+	type subset struct {
+		set []uint32
+		key [2]uint64
+		wt  float64
+	}
+	subsetOf := func(set []uint32) subset {
+		b := unsafe.Slice((*byte)(unsafe.Pointer(unsafe.SliceData(set))), 4*len(set))
+		x := subset{set: set, key: [2]uint64{maphash.Bytes(seed0, b), maphash.Bytes(seed1, b)}}
 		for _, v := range set {
-			binary.LittleEndian.PutUint32(b[:], v)
-			h1.Write(b[:])
-			h2.Write(b[:])
+			x.wt += weights[v]
 		}
-		return [2]uint64{h1.Sum64(), h2.Sum64()}
+		return x
 	}
+	type move struct {
+		label uint32
+		to    subset
+	}
+	type expansion struct {
+		moves []move
+		obs   []int
+	}
+	expand := func(c *closer, set []uint32) expansion {
+		moves := map[uint32][]uint32{}
+		obs := map[int]bool{}
+		for _, v := range set {
+			if end[v] >= 0 {
+				obs[int(end[v])] = true
+			}
+			for k := loff[v]; k < loff[v+1]; k++ {
+				moves[llab[k]] = append(moves[llab[k]], lto[k])
+			}
+		}
+		var x expansion
+		for _, l := range slices.Sorted(maps.Keys(moves)) {
+			x.moves = append(x.moves, move{l, subsetOf(closure(c, moves[l]))})
+		}
+		x.obs = slices.Sorted(maps.Keys(obs))
+		return x
+	}
+	// the initial worlds' nodes are the first ones, numbered before the workers start (explore)
 	var roots []uint32
-	for i := range n {
+	for i := range min(n, len(st.Sys.Initial)) {
 		if nodes.at(uint32(i)).parent == uint32(i) {
 			roots = append(roots, uint32(i))
 		}
@@ -494,22 +535,17 @@ func (st *stage[W]) buildFor(sp *spill, a, n int, nodes *wnodes, eachEdge func(f
 	var next [][]Edge
 	var dend []int
 	var dweight []float64
-	var queue [][]uint32
-	intern := func(set []uint32) int {
-		k := keyOf(set)
-		if id, ok := index[k]; ok {
+	var sets [][]uint32 // by state, until it is expanded
+	intern := func(x subset) int {
+		if id, ok := index[x.key]; ok {
 			return id
 		}
 		id := len(next)
-		index[k] = id
+		index[x.key] = id
 		next = append(next, nil)
 		dend = append(dend, -1)
-		var wt float64
-		for _, v := range set {
-			wt += weights[v]
-		}
-		dweight = append(dweight, wt)
-		queue = append(queue, set)
+		dweight = append(dweight, x.wt)
+		sets = append(sets, x.set)
 		return id
 	}
 	sinks := map[int]int{}
@@ -522,34 +558,61 @@ func (st *stage[W]) buildFor(sp *spill, a, n int, nodes *wnodes, eachEdge func(f
 		next = append(next, nil)
 		dend = append(dend, o)
 		dweight = append(dweight, 0)
+		sets = append(sets, nil)
 		return id
 	}
-	intern(closure(roots))
-	for d := 0; d < len(next); d++ {
-		if dend[d] >= 0 {
-			continue
-		}
-		set := queue[0]
-		queue[0] = nil // done with: the sets already expanded are not kept to the end
-		queue = queue[1:]
-		moves := map[uint32][]uint32{}
-		obs := map[int]bool{}
-		for _, v := range set {
-			if end[v] >= 0 {
-				obs[int(end[v])] = true
+	closers := make([]closer, sw)
+	for k := range closers {
+		closers[k].stamp = stamps[k]
+	}
+	intern(subsetOf(closure(&closers[0], roots)))
+	batch := 1
+	if sw > 1 {
+		batch = 4 * sw
+	}
+	for d := 0; d < len(next); {
+		hi := min(len(next), d+batch)
+		xs := make([]expansion, hi-d)
+		var taken atomic.Int64
+		work := func(c *closer) {
+			for {
+				k := d + int(taken.Add(1)-1)
+				if k >= hi {
+					return
+				}
+				if dend[k] < 0 {
+					xs[k-d] = expand(c, sets[k])
+					sets[k] = nil // done with: the sets already expanded are not kept to the end
+				}
 			}
-			for k := loff[v]; k < loff[v+1]; k++ {
-				moves[llab[k]] = append(moves[llab[k]], lto[k])
+		}
+		if g := min(sw, hi-d); g == 1 {
+			work(&closers[0])
+		} else {
+			var wg sync.WaitGroup
+			for k := range g {
+				wg.Add(1)
+				go func() {
+					defer wg.Done()
+					work(&closers[k])
+				}()
 			}
+			wg.Wait()
 		}
-		var es []Edge
-		for _, l := range slices.Sorted(maps.Keys(moves)) {
-			es = append(es, Edge{Label: int(l), To: intern(closure(moves[l]))})
+		for k := d; k < hi; k++ {
+			if dend[k] >= 0 {
+				continue
+			}
+			var es []Edge
+			for _, m := range xs[k-d].moves {
+				es = append(es, Edge{Label: int(m.label), To: intern(m.to)})
+			}
+			for _, o := range xs[k-d].obs {
+				es = append(es, Edge{Label: -1, To: sink(o)})
+			}
+			next[k] = es
 		}
-		for _, o := range slices.Sorted(maps.Keys(obs)) {
-			es = append(es, Edge{Label: -1, To: sink(o)})
-		}
-		next[d] = es
+		d = hi
 	}
 	iface.Raw = len(next)
 	var class []int
@@ -561,6 +624,10 @@ func (st *stage[W]) buildFor(sp *spill, a, n int, nodes *wnodes, eachEdge func(f
 	return iface, nil
 }
 
+// subsetMemory is the memory the subset construction's closures mark their nodes in, at once: an array of four bytes a
+// node each (buildFor).
+const subsetMemory = 1 << 30
+
 // minimize is the minimal automaton of a deterministic one (Moore's refinement: states apart while their ends, or
 // their steps' labels and targets' classes, differ).
 func minimize(start int, next [][]Edge, end []int) (int, [][]Edge, []int, []int) {
@@ -568,27 +635,39 @@ func minimize(start int, next [][]Edge, end []int) (int, [][]Edge, []int, []int)
 	for i := range class {
 		class[i] = end[i] + 1
 	}
+	// a state's signature: its class, then its steps' labels and their targets' classes, sorted, as varints; computed by
+	// chunks of states at once, then numbered in the states' order (the classes the same as one state after the other)
+	keys := make([][]byte, len(next))
+	workers := runtime.GOMAXPROCS(0)
 	for count := -1; ; {
+		parallelRange(len(next), workers, func(lo, hi int) {
+			var pairs [][2]int
+			for i := lo; i < hi; i++ {
+				pairs = pairs[:0]
+				for _, e := range next[i] {
+					pairs = append(pairs, [2]int{e.Label, class[e.To]})
+				}
+				slices.SortFunc(pairs, func(a, c [2]int) int {
+					if a[0] != c[0] {
+						return cmp.Compare(a[0], c[0])
+					}
+					return cmp.Compare(a[1], c[1])
+				})
+				b := binary.AppendVarint(keys[i][:0], int64(class[i]))
+				for _, p := range pairs {
+					b = binary.AppendVarint(b, int64(p[0]))
+					b = binary.AppendVarint(b, int64(p[1]))
+				}
+				keys[i] = b
+			}
+		})
 		sigs := map[string]int{}
 		nc := make([]int, len(next))
-		for i, es := range next {
-			var b strings.Builder
-			fmt.Fprintf(&b, "%d", class[i])
-			sorted := slices.Clone(es)
-			sort.Slice(sorted, func(a, c int) bool {
-				if sorted[a].Label != sorted[c].Label {
-					return sorted[a].Label < sorted[c].Label
-				}
-				return class[sorted[a].To] < class[sorted[c].To]
-			})
-			for _, e := range sorted {
-				fmt.Fprintf(&b, ",%d:%d", e.Label, class[e.To])
-			}
-			k := b.String()
-			c, ok := sigs[k]
+		for i, k := range keys {
+			c, ok := sigs[string(k)]
 			if !ok {
 				c = len(sigs)
-				sigs[k] = c
+				sigs[string(k)] = c
 			}
 			nc[i] = c
 		}

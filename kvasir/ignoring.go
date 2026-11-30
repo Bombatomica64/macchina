@@ -6,7 +6,9 @@ import (
 	"hash/maphash"
 	"runtime"
 	"runtime/metrics"
+	"slices"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -46,17 +48,16 @@ func (e *Explored[W]) CheckIgnores(o Whole, ignores []Msg) (WholeReport, error) 
 		return WholeReport{}, err
 	}
 	defer release(e.sp, off)
-	var roots []uint32
-	for i := range uint32(n) {
-		if p := nodes.at(i).parent; p != i {
-			off[p+1]++
-		} else {
-			roots = append(roots, i)
+	// by chunks of nodes at once: a parent's count and its next place taken atomically (its children may be in
+	// several chunks), then each parent's children sorted, so they are in the order of their ids as one pass makes them
+	parallelRange(n, workers, func(lo, hi int) {
+		for i := uint32(lo); i < uint32(hi); i++ {
+			if p := nodes.at(i).parent; p != i {
+				atomic.AddUint32(&off[p+1], 1)
+			}
 		}
-	}
-	for i := 1; i <= n; i++ {
-		off[i] += off[i-1]
-	}
+	})
+	prefixSums(off, workers)
 	kids, err := spillArray[uint32](e.sp, int(off[n]))
 	if err != nil {
 		return WholeReport{}, err
@@ -67,14 +68,29 @@ func (e *Explored[W]) CheckIgnores(o Whole, ignores []Msg) (WholeReport, error) 
 		return WholeReport{}, err
 	}
 	copy(fill, off[:n])
-	for i := range uint32(n) {
-		if p := nodes.at(i).parent; p != i {
-			kids[fill[p]] = i
-			fill[p]++
+	parallelRange(n, workers, func(lo, hi int) {
+		for i := uint32(lo); i < uint32(hi); i++ {
+			if p := nodes.at(i).parent; p != i {
+				kids[atomic.AddUint32(&fill[p], 1)-1] = i
+			}
 		}
-	}
+	})
 	release(e.sp, fill)
 	fill = nil
+	parallelRange(n, workers, func(lo, hi int) {
+		for p := lo; p < hi; p++ {
+			if ks := kids[off[p]:off[p+1]]; len(ks) > 1 {
+				slices.Sort(ks)
+			}
+		}
+	})
+	// the initial worlds' nodes are the first ones, numbered before the workers start (explore)
+	var roots []uint32
+	for i := range uint32(min(n, len(sys.Initial))) {
+		if nodes.at(i).parent == i {
+			roots = append(roots, i)
+		}
+	}
 
 	var (
 		vmu        sync.Mutex
@@ -95,18 +111,25 @@ func (e *Explored[W]) CheckIgnores(o Whole, ignores []Msg) (WholeReport, error) 
 			wholePath(sys, nodes, id)), true})
 	}
 	live := []metrics.Sample{{Name: "/gc/heap/live:bytes"}}
-	var peak uint64
-	heap := func() { // under smu
+	var (
+		pmu  sync.Mutex // peak, and the progress
+		peak uint64
+	)
+	heap := func() { // under pmu
 		metrics.Read(live)
 		peak = max(peak, live[0].Value.Uint64())
 	}
 
+	// Each worker walks a subtree depth-first on a stack of its own, and gives the shallowest half of it to the shared
+	// stack when another worker waits for one: a step a state is little work, and a state taken from and its children
+	// put on a stack under one lock had the workers waiting on it (9 of 16 cores busy on a stage of 450 million states).
 	var (
-		smu    sync.Mutex
-		cond   = sync.NewCond(&smu)
-		stack  []wframe[W]
-		active int
-		done   int
+		smu     sync.Mutex
+		cond    = sync.NewCond(&smu)
+		stack   []wframe[W] // shared
+		active  int         // the workers walking a subtree
+		waiting atomic.Int32
+		done    atomic.Int64
 	)
 	for _, r := range roots {
 		stack = append(stack, wframe[W]{s: packedState[W]{s: SysState[W]{World: sys.Initial[nodes.at(r).root]}}, id: r})
@@ -119,67 +142,88 @@ func (e *Explored[W]) CheckIgnores(o Whole, ignores []Msg) (WholeReport, error) 
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			var fresh []wframe[W]
+			var local []wframe[W]
 			var qb queueBytes
 			sc := new(scratch[W])
 			for {
 				smu.Lock()
 				for len(stack) == 0 && active > 0 {
+					waiting.Add(1)
 					cond.Wait()
+					waiting.Add(-1)
 				}
 				if len(stack) == 0 {
 					smu.Unlock()
 					cond.Broadcast()
 					return
 				}
-				f := stack[len(stack)-1]
+				local = append(local[:0], stack[len(stack)-1])
+				stack[len(stack)-1] = wframe[W]{}
 				stack = stack[:len(stack)-1]
 				active++
 				smu.Unlock()
 
-				fs := f.s.unpack()
-				sc.wb = sc.worldBytes(sc.wb, fs.World)
-				fp := fingerprint{maphash.Bytes(s1, sc.wb), maphash.Bytes(s2, sc.wb) | 1}
-				if _, isNew := worlds[fp[0]%seenShards].lookup(fp, func() uint32 { return 0 }); isNew {
-					for _, m := range ignores {
-						if err := sys.ignores(fs.World, sc, m, e.stage.Harmless); err != nil {
-							report("ignores "+m.Type+" "+m.ID, err.Error(), f.id)
+				for len(local) > 0 {
+					f := local[len(local)-1]
+					local[len(local)-1] = wframe[W]{}
+					local = local[:len(local)-1]
+					fs := f.s.unpack()
+					sc.wb = sc.worldBytes(sc.wb, fs.World)
+					fp := fingerprint{maphash.Bytes(s1, sc.wb), maphash.Bytes(s2, sc.wb) | 1}
+					if _, isNew := worlds[fp[0]%seenShards].lookup(fp, func() uint32 { return 0 }); isNew {
+						for _, m := range ignores {
+							if err := sys.ignores(fs.World, sc, m, e.stage.Harmless); err != nil {
+								report("ignores "+m.Type+" "+m.ID, err.Error(), f.id)
+							}
 						}
 					}
-				}
-				fresh = fresh[:0]
-				if ks := kids[off[f.id]:off[f.id+1]]; len(ks) > 0 {
-					env := sys.envOf(fs)
-					evs := sys.eventsIn(fs, env)
-					for _, k := range ks {
-						if planted == plantedReplayLeaves && off[k] == off[k+1] {
-							continue
+					if ks := kids[off[f.id]:off[f.id+1]]; len(ks) > 0 {
+						env := sys.envOf(fs)
+						evs := sys.eventsIn(fs, env)
+						for _, k := range ks {
+							if planted == plantedReplayLeaves && off[k] == off[k+1] {
+								continue
+							}
+							local = append(local, wframe[W]{s: pack(sys.moveIn(fs, evs[nodes.at(k).via], env), &qb), id: k})
 						}
-						fresh = append(fresh, wframe[W]{s: pack(sys.moveIn(fs, evs[nodes.at(k).via], env), &qb), id: k})
+					}
+					if d := done.Add(1); d%1_000_000 == 0 {
+						pmu.Lock()
+						heap()
+						if o.Progress != nil {
+							o.Progress(WholeReport{States: int(d), Elapsed: time.Since(start), PeakHeap: peak})
+						}
+						pmu.Unlock()
+					}
+					if len(local) > 1 && waiting.Load() > 0 {
+						h := len(local) / 2
+						smu.Lock()
+						stack = append(stack, local[:h]...)
+						smu.Unlock()
+						cond.Broadcast()
+						rest := copy(local, local[h:])
+						clear(local[rest:])
+						local = local[:rest]
 					}
 				}
 
 				smu.Lock()
-				stack = append(stack, fresh...)
 				active--
-				if done++; done%1_000_000 == 0 {
-					heap()
-					if o.Progress != nil {
-						o.Progress(WholeReport{States: done, Elapsed: time.Since(start), PeakHeap: peak})
-					}
-				}
+				last := active == 0
 				smu.Unlock()
-				cond.Broadcast()
+				if last {
+					cond.Broadcast()
+				}
 			}
 		}()
 	}
 	wg.Wait()
 
 	rep := e.rep
-	smu.Lock()
+	pmu.Lock()
 	heap()
 	rep.PeakHeap = peak
-	smu.Unlock()
+	pmu.Unlock()
 	rep.Elapsed = time.Since(start)
 	return verdict(sys, rep, violations)
 }
