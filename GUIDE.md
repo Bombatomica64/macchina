@@ -185,18 +185,20 @@ world (computed before the crash) after the crash, losing what the crash left (a
 now the world first, then the crash; and the strict `Ignores` check looped for ever on a member that waits on the
 ignored event.
 
-**Fingerprint collisions.** `CheckWhole` keeps 128 bits of each state: two `maphash` sums of its bytes under two
-independent random seeds, the second with its last bit forced to 1 (so 64 + 63 = 127 bits that count). Taking the sums
-as independent random functions, two different states collide with probability 2⁻¹²⁷. Over n states there are
-n(n−1)/2 pairs, so the chance of any collision is at most n²/2¹²⁸: about 7·10⁻²⁴ at fifty million states,
-3·10⁻²² at five hundred million (the largest run so far, 574 million: 10⁻²¹). The seeds are new on every run, so the
-chance doesn't accumulate on one unlucky seed. Running a world again is a fresh draw. A collision can only lose
-states: a state taken for one already seen is not checked and not expanded. So it can hide a violation but never
-invent one, and every violation reported is a path stepped again from the initial world. A stage's subset
-construction keys its subsets the same way (two seeded sums of the members' ids), under the same bound. What the bound
-assumes is the independence of `maphash` under different seeds. `maphash` is not cryptographic, but the states are not
-chosen by an adversary who knows the seeds. On every world small enough for the second checker there is no collision
-at all: the counts agree.
+**Fingerprint collisions.** `CheckWhole` takes 128 bits of each state: two `maphash` sums of its bytes under two
+independent random seeds, the second with its last bit forced to 1. The table of the states seen keeps 87 of them, in
+14 bytes a state with its id (it kept all 128 in 20: a billion states stopped at 28 GB): the second sum whole (63 bits
+that count), 16 bits of the first in the slot, and 8 more of the first by the shard the slot is in. Taking the sums as
+independent random functions, two different states collide with probability 2⁻⁸⁷. Over n states there are n(n−1)/2
+pairs, so the chance of any collision is at most n²/2⁸⁸: about 8·10⁻¹² at fifty million states, 10⁻⁹ at 574 million,
+1.3·10⁻⁸ at two billion, 5·10⁻⁸ at four billion (the most there can be: a state's id is 32 bits). The seeds are new on
+every run, so the chance doesn't accumulate on one unlucky seed. Running a world again is a fresh draw. A collision can
+only lose states: a state taken for one already seen is not checked and not expanded. So it can hide a violation but
+never invent one, and every violation reported is a path stepped again from the initial world. A stage's subset
+construction keys its subsets by two seeded sums of the members' ids, kept whole (at most n²/2¹²⁸). What the bounds
+assume is the independence of `maphash` under different seeds. `maphash` is not cryptographic, but the states are not
+chosen by an adversary who knows the seeds. On every world small enough for the second checker there is no collision at
+all: the counts agree.
 
 **The stages are exact** (the argument behind `compose.go`). Take two stages, A before B. A whole state is A's part
 (its world part, its queues, its runs) with B's part. The conditions are those in `compose.go`:
