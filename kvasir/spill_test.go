@@ -3,6 +3,7 @@ package kvasir
 import (
 	"errors"
 	"os"
+	"reflect"
 	"slices"
 	"testing"
 )
@@ -77,5 +78,66 @@ func TestSpilledIsTheExplorationInMemory(t *testing.T) {
 	}
 	if wholes < int(seeds)*3/4 || stages < int(seeds)*3/4 {
 		t.Errorf("only %d systems and %d stages small enough", wholes, stages)
+	}
+}
+
+// The passes after the exploration (tail.go) give, on eight workers, what they give on one: each worker's log read at
+// once, the subsets expanded by batches (or, as on a stage too large for more than one closure at a time, each closure
+// on every worker: wideClosure), the arrays by node by chunks. On the random stages, spilled and in memory: the
+// same states, edges, states at rest, conditions broken, the same interfaces to the last field (an exploration's
+// numbering of its states differs with its workers; an interface is numbered by its labels, the same whatever it), and
+// the ignoring pass the same conditions broken.
+func TestTheTailOnEightWorkersIsTheTailOnOne(t *testing.T) {
+	t.Parallel()
+	interfaces := 0
+	for seed := range seeds {
+		st := rstage(seed)
+		if !small(st.Sys) {
+			continue
+		}
+		for k, dir := range []string{"", t.TempDir(), "", t.TempDir()} {
+			one := Whole{Workers: 1, MaxStates: rmax, Dir: dir}
+			eight := one
+			eight.Workers = 8
+			if k >= 2 {
+				eight.subsetMemory = 1
+			}
+			rep1, ins1, kept1, _ := CheckStageKept(one, st)
+			rep8, ins8, kept8, _ := CheckStageKept(eight, st)
+			if rep1.States != rep8.States || rep1.Edges != rep8.Edges || rep1.Settled != rep8.Settled ||
+				rep1.Complete != rep8.Complete || !slices.Equal(rep1.Broken, rep8.Broken) {
+				t.Errorf("seed %d, spilled %v: on eight workers %+v, on one %+v", seed, dir != "", rep8, rep1)
+				continue
+			}
+			if len(ins1) != len(ins8) {
+				t.Errorf("seed %d, spilled %v: %d interfaces on eight workers, %d on one", seed, dir != "", len(ins8),
+					len(ins1))
+				continue
+			}
+			for i := range ins1 {
+				if ins1[i].Next == nil { // no Obs: only the labels, in the order the workers found them
+					continue
+				}
+				a, b := ins1[i], ins8[i]
+				if a.Start != b.Start || a.Raw != b.Raw || a.Whole != b.Whole || !reflect.DeepEqual(a.Next, b.Next) ||
+					!slices.Equal(a.End, b.End) || !slices.Equal(a.Weight, b.Weight) ||
+					!reflect.DeepEqual(a.Labels, b.Labels) || !reflect.DeepEqual(a.Obs, b.Obs) {
+					t.Errorf("seed %d, spilled %v: interface %d on eight workers\n%+v\non one\n%+v", seed, dir != "", i,
+						*b, *a)
+				}
+				interfaces++
+			}
+			if kept1 != nil && kept1.rep.Complete {
+				got1, _ := kept1.CheckIgnores(one, otherIgnores(st))
+				got8, _ := kept8.CheckIgnores(eight, otherIgnores(st))
+				if !slices.Equal(got1.Broken, got8.Broken) || got1.States != got8.States {
+					t.Errorf("seed %d, spilled %v: the ignoring pass on eight workers %+v, on one %+v", seed, dir != "",
+						got8, got1)
+				}
+			}
+		}
+	}
+	if interfaces < int(seeds) {
+		t.Errorf("only %d interfaces compared", interfaces)
 	}
 }

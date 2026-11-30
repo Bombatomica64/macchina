@@ -44,6 +44,10 @@ type Whole struct {
 	// and more): a world several times larger fits the same memory, the disk taking about 70 bytes a state. On unix
 	// only (mmap); elsewhere it is ignored. The files are removed as soon as they are open.
 	Dir string
+
+	// subsetMemory is what a stage's subset construction may mark its closures' nodes in (0: subsetMemory): the tests
+	// make it small, so that a small stage takes the path of a large one (one closure at a time, on every worker).
+	subsetMemory int
 }
 
 // WholeReport is what CheckWhole found.
@@ -539,47 +543,11 @@ func explore[W any](o Whole, sys *System[W], st *stage[W]) (WholeReport, []*Inte
 	if !rep.Complete {
 		rep.Deepest = wholePath(sys, nodes, deepest.Load())
 	}
-	// eachEdge calls f for every edge recorded, with a stage's: whether it is an input (an event of the stage before)
-	// and its label for each audience
-	audiences := 0
+	// the records, read by the passes below (tail.go): with a stage's, whether each edge is an input (an event of the
+	// stage before) and its label for each audience
+	recs := &records{logs: edges, labelled: st != nil, workers: workers}
 	if st != nil {
-		audiences = len(st.audiences())
-	}
-	// decode calls f for each edge of the node's record at the start of e (f nil: none), and returns its node and its
-	// length (without the length that follows it)
-	decode := func(e []byte, labs []uint64, f func(from, to uint32, input bool, labs []uint64)) (uint32, int) {
-		size := len(e)
-		from, k := binary.Uvarint(e)
-		e = e[k:]
-		n, k := binary.Uvarint(e)
-		e = e[k:]
-		for range n {
-			d, k := binary.Varint(e)
-			e = e[k:]
-			var input bool
-			if st != nil {
-				in, k := binary.Uvarint(e)
-				e = e[k:]
-				input = in == 1
-				for a := range labs {
-					labs[a], k = binary.Uvarint(e)
-					e = e[k:]
-				}
-			}
-			if f != nil {
-				f(uint32(from), uint32(int64(from)+d), input, labs)
-			}
-		}
-		return uint32(from), size - len(e)
-	}
-	eachEdge := func(f func(from, to uint32, input bool, labs []uint64)) {
-		labs := make([]uint64, audiences)
-		for _, e := range edges {
-			for len(e) > 0 {
-				_, size := decode(e, labs, f)
-				e = e[size+4:]
-			}
-		}
+		recs.audiences = len(st.audiences())
 	}
 	rep.Edges = int(nedges.Load())
 
@@ -599,7 +567,7 @@ func explore[W any](o Whole, sys *System[W], st *stage[W]) (WholeReport, []*Inte
 	var iface []*Interface[W]
 	if st != nil && rep.Complete {
 		var err error
-		if iface, err = st.build(sp, n, nodes, eachEdge, ends); err != nil {
+		if iface, err = st.build(sp, n, nodes, recs, ends, o.subsetMemory); err != nil {
 			sp.releaseAll()
 			return rep, nil, err
 		}
@@ -611,21 +579,9 @@ func explore[W any](o Whole, sys *System[W], st *stage[W]) (WholeReport, []*Inte
 	// records instead (restByPasses): the predecessors, four bytes an edge read at random, are past the page cache of
 	// a world of billions of edges
 	if rep.Complete && sp.on() {
-		rest := restByPasses(n, nodes, edges, decode, audiences, workers)
-		for i := range n {
-			if nodes.at(uint32(i)).settled() {
-				rep.Settled++
-			}
-		}
-		stuck, stuckN := -1, 0
-		for i := range n {
-			if rest[i/64]&(1<<(i%64)) == 0 {
-				stuckN++
-				if stuck < 0 || nodes.at(uint32(i)).depth() < nodes.at(uint32(stuck)).depth() {
-					stuck = i
-				}
-			}
-		}
+		rest := restByPasses(n, nodes, recs)
+		settled, stuck, stuckN := restStuck(n, nodes, workers, func(i int) bool { return rest[i/64]&(1<<(i%64)) != 0 })
+		rep.Settled = settled
 		if stuck >= 0 {
 			report("comes to rest", fmt.Sprintf("from this state nothing queued nor running can be reached (%d such states)",
 				stuckN), uint32(stuck))
@@ -638,14 +594,16 @@ func explore[W any](o Whole, sys *System[W], st *stage[W]) (WholeReport, []*Inte
 			sp.releaseAll()
 			return rep, nil, err
 		}
-		eachEdge(func(_, to uint32, input bool, _ []uint64) {
-			if !input {
-				cnt[to+1]++
-			}
+		// the predecessors by node, each log's records at once: a node's predecessors are in every log, so its count
+		// and its next place are taken atomically; their order in its range is any, which the search below doesn't see
+		recs.eachRecord(func(rec []byte, _ uint32, labs []uint64) {
+			recs.decode(rec, labs, func(_, to uint32, input bool, _ []uint64) {
+				if !input {
+					atomic.AddUint64(&cnt[to+1], 1)
+				}
+			})
 		})
-		for i := 1; i <= n; i++ {
-			cnt[i] += cnt[i-1]
-		}
+		prefixSums(cnt, workers)
 		preds, err := spillArray[uint32](sp, int(cnt[n]))
 		if err != nil {
 			sp.releaseAll()
@@ -657,17 +615,18 @@ func explore[W any](o Whole, sys *System[W], st *stage[W]) (WholeReport, []*Inte
 			return rep, nil, err
 		}
 		copy(fill, cnt[:n])
-		eachEdge(func(from, to uint32, input bool, _ []uint64) {
-			if !input {
-				preds[fill[to]] = from
-				fill[to]++
-			}
+		recs.eachRecord(func(rec []byte, _ uint32, labs []uint64) {
+			recs.decode(rec, labs, func(from, to uint32, input bool, _ []uint64) {
+				if !input {
+					preds[atomic.AddUint64(&fill[to], 1)-1] = from
+				}
+			})
 		})
 		release(sp, fill)
 		for _, e := range edges {
 			release(sp, e)
 		}
-		edges = nil
+		edges, recs.logs = nil, nil
 		rest, err := spillArray[bool](sp, n)
 		if err != nil {
 			sp.releaseAll()
@@ -678,7 +637,6 @@ func explore[W any](o Whole, sys *System[W], st *stage[W]) (WholeReport, []*Inte
 			if nodes.at(uint32(i)).settled() {
 				rest[i] = true
 				queue = append(queue, uint32(i))
-				rep.Settled++
 			}
 		}
 		for len(queue) > 0 {
@@ -691,15 +649,8 @@ func explore[W any](o Whole, sys *System[W], st *stage[W]) (WholeReport, []*Inte
 				}
 			}
 		}
-		stuck, stuckN := -1, 0
-		for i, ok := range rest {
-			if !ok {
-				stuckN++
-				if stuck < 0 || nodes.at(uint32(i)).depth() < nodes.at(uint32(stuck)).depth() {
-					stuck = i
-				}
-			}
-		}
+		settled, stuck, stuckN := restStuck(n, nodes, workers, func(i int) bool { return rest[i] })
+		rep.Settled = settled
 		if stuck >= 0 {
 			report("comes to rest", fmt.Sprintf("from this state nothing queued nor running can be reached (%d such states)",
 				stuckN), uint32(stuck))
@@ -746,50 +697,79 @@ func explore[W any](o Whole, sys *System[W], st *stage[W]) (WholeReport, []*Inte
 // the one that first reached it, so the later records hold the deeper nodes, and one pass carries the set up most of
 // the tree; the workers' logs go at once, the set's words set atomically (it only grows, so the order doesn't matter).
 // Each pass reads the records in order, from the disk's cache or from the disk; the set is in memory, a bit a node.
-func restByPasses(n int, nodes *wnodes, edges [][]byte, decode func([]byte, []uint64, func(from, to uint32, input bool, labs []uint64)) (uint32, int), audiences, workers int) []uint64 {
+func restByPasses(n int, nodes *wnodes, recs *records) []uint64 {
 	rest := make([]uint64, (n+63)/64)
-	for i := range n {
-		if nodes.at(uint32(i)).settled() {
-			rest[i/64] |= 1 << (i % 64)
+	// the settled ones, each word of the set by one chunk (chunks of whole words)
+	parallelRange(len(rest), recs.workers, func(lo, hi int) {
+		for w := lo; w < hi; w++ {
+			var word uint64
+			for b := range min(64, n-64*w) {
+				if nodes.at(uint32(64*w + b)).settled() {
+					word |= 1 << b
+				}
+			}
+			rest[w] = word
 		}
-	}
+	})
 	in := func(v uint32) bool { return atomic.LoadUint64(&rest[v/64])&(1<<(v%64)) != 0 }
 	for {
 		var added atomic.Bool
-		var wg sync.WaitGroup
-		sem := make(chan struct{}, workers)
-		for _, e := range edges {
-			wg.Add(1)
-			sem <- struct{}{}
-			go func() {
-				defer func() { <-sem; wg.Done() }()
-				ls := make([]uint64, audiences)
-				for end := len(e); end > 0; {
-					size := int(binary.LittleEndian.Uint32(e[end-4:]))
-					rec := e[end-4-size : end-4]
-					end -= 4 + size
-					reached := false
-					from, _ := decode(rec, ls, nil)
-					if in(from) {
-						continue
-					}
-					decode(rec, ls, func(_, to uint32, input bool, _ []uint64) {
-						if !input && !reached && in(to) {
-							reached = true
-						}
-					})
-					if reached {
-						atomic.OrUint64(&rest[from/64], 1<<(from%64))
-						added.Store(true)
-					}
+		recs.eachLog(func(e []byte) {
+			ls := make([]uint64, recs.audiences)
+			for end := len(e); end > 0; {
+				size := int(binary.LittleEndian.Uint32(e[end-4:]))
+				rec := e[end-4-size : end-4]
+				end -= 4 + size
+				reached := false
+				from, _ := recs.decode(rec, ls, nil)
+				if in(from) {
+					continue
 				}
-			}()
-		}
-		wg.Wait()
+				recs.decode(rec, ls, func(_, to uint32, input bool, _ []uint64) {
+					if !input && !reached && in(to) {
+						reached = true
+					}
+				})
+				if reached {
+					atomic.OrUint64(&rest[from/64], 1<<(from%64))
+					added.Store(true)
+				}
+			}
+		})
 		if !added.Load() {
 			return rest
 		}
 	}
+}
+
+// restStuck counts, over the n nodes by chunks at once, the settled ones and those that can't come to rest (rest
+// false), and finds the shallowest of these, the first by id among the shallowest (-1: none).
+func restStuck(n int, nodes *wnodes, workers int, rest func(int) bool) (settled, stuck, stuckN int) {
+	var mu sync.Mutex
+	stuck = -1
+	stuckD := 0
+	parallelRange(n, workers, func(lo, hi int) {
+		s, k, kN, kD := 0, -1, 0, 0
+		for i := lo; i < hi; i++ {
+			nd := nodes.at(uint32(i))
+			if nd.settled() {
+				s++
+			}
+			if !rest(i) {
+				kN++
+				if d := nd.depth(); k < 0 || d < kD {
+					k, kD = i, d
+				}
+			}
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		settled, stuckN = settled+s, stuckN+kN
+		if k >= 0 && (stuck < 0 || kD < stuckD || kD == stuckD && k < stuck) {
+			stuck, stuckD = k, kD
+		}
+	})
+	return settled, stuck, stuckN
 }
 
 // violation is the first violation of a condition, with its path; ignores: of a stage's Ignores.
