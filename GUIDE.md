@@ -5,12 +5,12 @@ For an agent (or a person) asked to turn a system of consumers, queues and worke
 "done" means, and when to stop and ask.
 
 The idea comes from @ohdearlordylord ([Hapsland](https://github.com/dearlordylord/hapsland)): instead of
-specifications that drift from the code, the system is a state machine, a reducer read off the code. the reference system took it
+specifications that drift from the code, the system is a state machine, a reducer read off the code. The reference system took it
 two steps further: the reducer **is** the code that runs in production, and it is **proven**, layer by layer, up to
 what the system is for.
 
-The worked example is `a production event system` (`rebuild/kvasir.md`, `rebuild/intent.md`, `rebuild/whole-cycle.md`,
-and `rebuild/kvasir-explained.html` for people). Its paths are cited below as examples.
+The worked example is a private production event system (the reference system below); its paths are cited as
+examples.
 
 ## The method in four layers
 

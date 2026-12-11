@@ -284,3 +284,7 @@ The machine page's renderer, MacchinaView (`web/macchina-view.js` and
 `web/macchina-view.css`, no dependencies), is vendored the same way into the
 directory of the page that inlines it: `web/vendor-web-into.sh <dir>`. Its data
 contract is in [web/README.md](web/README.md).
+
+## License
+
+Copyright (C) 2026 the macchina authors. Licensed under the GNU Affero General Public License v3.0 only; see `LICENSE`.

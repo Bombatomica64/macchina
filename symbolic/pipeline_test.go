@@ -9,7 +9,7 @@ import (
 // A two-stage pipeline shaped like the reference system's Idunn batches (cmd/app/lifecycle_idunn_batches_test.go): a
 // harvester publishes N products, one event each; the batcher takes them, sends each in a request that costs one
 // unit of the room (Cap requests), a request that fails puts its product back, within a retry budget R, after which
-// the product fails. the reference system checks "the batches never pass the model's caps" and "a product is sent at most
+// the product fails. The reference system checks "the batches never pass the model's caps" and "a product is sent at most
 // max_attempts times" on worlds of 1 to 4 products, a room of 1 or 1000; here they are proven for every N, Cap, R.
 
 func harvester() *Model {
