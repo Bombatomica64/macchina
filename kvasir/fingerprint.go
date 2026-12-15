@@ -94,11 +94,11 @@ func encoderOf(t reflect.Type) *encoder {
 
 var buildMu sync.Mutex
 
-// typeCache is an interface encoder's last few dynamic types' encoders, by the interface's type word (the dynamic
+// typeCache is an interface encoder's dynamic types' encoders, each in the slot its type word chooses (the dynamic
 // type's, or the itab's: one per dynamic type for an interface type), so the encoders' table (a sync.Map, 5% of an
-// exploration's time when looked up for every interface of every state) is read only on a miss. Its entries are set
-// whole (an atomic pointer each): a reader sees one, or none.
-type typeCache [4]atomic.Pointer[typeEntry]
+// exploration's time when looked up for every interface of every state) is read only on a miss. A slot is set once,
+// whole (an atomic pointer): a reader sees its entry, or none, and the cores share its line without writing it.
+type typeCache [64]atomic.Pointer[typeEntry]
 
 type typeEntry struct {
 	word unsafe.Pointer
@@ -106,17 +106,22 @@ type typeEntry struct {
 }
 
 func (c *typeCache) get(word unsafe.Pointer) *encoder {
-	for i := range c {
-		if t := c[i].Load(); t != nil && t.word == word {
-			return t.e
-		}
+	if t := c[typeSlot(word)].Load(); t != nil && t.word == word {
+		return t.e
 	}
 	return nil
 }
 
-// put keeps word's encoder, in place of the entry its word's bits choose.
+// put keeps word's encoder in its slot, if nothing is there: two types of one slot taking it from each other would have
+// every core write the line all of them read. The second type's encoder is looked up in the table each time.
 func (c *typeCache) put(word unsafe.Pointer, e *encoder) {
-	c[uintptr(word)>>4%uintptr(len(c))].Store(&typeEntry{word, e})
+	if p := &c[typeSlot(word)]; p.Load() == nil {
+		p.Store(&typeEntry{word, e})
+	}
+}
+
+func typeSlot(word unsafe.Pointer) uintptr {
+	return uintptr(uint64(uintptr(word)) * 0x9e3779b97f4a7c15 >> 58)
 }
 
 func encoderBuilding(t reflect.Type, building map[reflect.Type]*encodeFunc) encodeFunc {
