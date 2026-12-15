@@ -468,12 +468,17 @@ func explore[W any](o Whole, sys *System[W], st *stage[W]) (WholeReport, []*Inte
 		return insert(fingerprintOf(buf, box, &keys, s), s, from, idx, d, r, w)
 	}
 
-	// the stack: frames to expand; a worker waits on it while others still may push
+	// the frames to expand: each worker has a stack of its own, and gives the older half of it (the larger subtrees) to
+	// the shared one when another waits there with nothing to do. One stack for all makes every state take its lock
+	// twice: at 32 workers, a third of their time. active counts the workers with frames of their own, which may still
+	// give some; waiting those with none.
 	var (
-		smu    sync.Mutex
-		cond   = sync.NewCond(&smu)
-		stack  []wframe[W]
-		active int
+		smu     sync.Mutex
+		cond    = sync.NewCond(&smu)
+		stack   []wframe[W]
+		active  int
+		waiting atomic.Int32
+		shared  atomic.Int32 // len(stack)
 	)
 	var buf0 []byte
 	var qb0 queueBytes
@@ -503,20 +508,46 @@ func explore[W any](o Whole, sys *System[W], st *stage[W]) (WholeReport, []*Inte
 			var keys []string  // a state's maps' keys, encoding it
 			var touched uint64 // the words touch read: kept, so the reads are made
 			defer func() { touchedSink.Add(touched) }()
-			for {
+			var own []wframe[W]
+			idle := func() { // its own frames are done
 				smu.Lock()
-				for len(stack) == 0 && active > 0 && !stop.Load() {
-					cond.Wait()
+				active--
+				last := active == 0
+				smu.Unlock()
+				if last {
+					cond.Broadcast()
 				}
-				if len(stack) == 0 || stop.Load() {
-					smu.Unlock()
+			}
+			for {
+				if stop.Load() && len(own) > 0 {
+					idle()
 					cond.Broadcast()
 					return
 				}
-				f := stack[len(stack)-1]
-				stack = stack[:len(stack)-1]
-				active++
-				smu.Unlock()
+				if len(own) == 0 {
+					smu.Lock()
+					waiting.Add(1)
+					for len(stack) == 0 && active > 0 && !stop.Load() {
+						cond.Wait()
+					}
+					waiting.Add(-1)
+					if len(stack) == 0 || stop.Load() {
+						smu.Unlock()
+						cond.Broadcast()
+						return
+					}
+					// a share of what is there, the others' left
+					k := max(1, len(stack)/(int(waiting.Load())+1))
+					own = append(own, stack[len(stack)-k:]...)
+					clear(stack[len(stack)-k:])
+					stack = stack[:len(stack)-k]
+					shared.Store(int32(len(stack)))
+					active++
+					smu.Unlock()
+				}
+				f := own[len(own)-1]
+				own[len(own)-1] = wframe[W]{}
+				own = own[:len(own)-1]
 
 				fresh = fresh[:0]
 				fs := f.s.unpack()
@@ -652,11 +683,21 @@ func explore[W any](o Whole, sys *System[W], st *stage[W]) (WholeReport, []*Inte
 				}
 				nedges.Add(int64(len(succ)))
 
-				smu.Lock()
-				stack = append(stack, fresh...)
-				active--
-				smu.Unlock()
-				cond.Broadcast()
+				own = append(own, fresh...)
+				switch {
+				case len(own) == 0:
+					idle()
+				case len(own) > 1 && waiting.Load() > 0 && shared.Load() == 0:
+					k := len(own) / 2
+					smu.Lock()
+					stack = append(stack, own[:k]...)
+					shared.Store(int32(len(stack)))
+					smu.Unlock()
+					n := copy(own, own[k:])
+					clear(own[n:])
+					own = own[:n]
+					cond.Broadcast()
+				}
 			}
 		}()
 	}
