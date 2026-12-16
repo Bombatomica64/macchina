@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/Bombatomica64/macchina"
+	"github.com/Bombatomica64/macchina/internal/longtest"
 )
 
 // A harder random comparison for the fused runs than fstage's: in one outside, events that move the member's part (in
@@ -467,7 +468,7 @@ func hardRuns(t *testing.T, ends, clock bool) {
 	n, _ := strconv.Atoi(os.Getenv("SEEDS"))
 	from, _ := strconv.Atoi(os.Getenv("FROM"))
 	if n == 0 {
-		n = 2000
+		n = longtest.Size(80, 2000)
 	}
 	var sv saved
 	var c hcount
@@ -501,7 +502,9 @@ func TestHardFusedRunsSeePlanted(t *testing.T) {
 		caught := 0
 		for seed := range uint64(600) {
 			if hdisagrees(seed, c.ends, false, &n, &sv) != nil {
-				caught++
+				if caught++; caught == longtest.Size(1, 600) {
+					break
+				}
 			}
 		}
 		t.Logf("%s (ends %v): caught by %d of %d", c.mistake, c.ends, caught, n.systems)

@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/Bombatomica64/macchina"
+	"github.com/Bombatomica64/macchina/internal/longtest"
 )
 
 // Fused runs (fused.go) checked against the explorer without them, which the second checker confirms: on random
@@ -157,7 +158,8 @@ func fusedDisagrees(seed uint64, sv *saved) (skipped bool, err error) {
 	return false, nil
 }
 
-const fusedSeeds = 3000
+// fusedSeeds are the random systems compared: all 3,000 under MACCHINA_LONG=1.
+var fusedSeeds = longtest.Size(400, 3000)
 
 func TestFusedRunsFindWhatTheWholeFinds(t *testing.T) {
 	t.Parallel()
