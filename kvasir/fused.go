@@ -353,8 +353,8 @@ func (f *fuser[W]) keepsSteps(env []EnvEvent[W], i int) {
 			continue
 		}
 		if !e.Input {
-			panic(fmt.Sprintf("fused: a stage before that stops takes away %s %s, which isn't an Input: \"comes to rest\" "+
-				"must be asked after its end too", e.Msg.Type, e.Msg.ID))
+			panic(fmt.Sprintf("fused: a stage before that stops takes away %s %s, which isn't an Input (or, audited, the two "+
+				"don't commute): \"comes to rest\" must be asked after its end too", e.Msg.Type, e.Msg.ID))
 		}
 	}
 	if k < len(after) {
@@ -363,15 +363,31 @@ func (f *fuser[W]) keepsSteps(env []EnvEvent[W], i int) {
 	}
 }
 
-// endsIn says an end like end is on offer in w, and leads to want.
+// endsIn says an end like end is on offer in w, and leads to want. A Stop may not be on offer in w, the stage before
+// having no other step left there: then w must offer what want does, the same ends, for a Stop adds its place alone.
 func (f *fuser[W]) endsIn(w W, end *EnvEvent[W], want W) bool {
 	b := appendState(nil, want)
-	for _, e := range f.sys.Env(w) {
+	here := f.sys.Env(w)
+	stops := false
+	for _, e := range here {
+		stops = stops || e.Stop
 		if e.Last == end.Last && e.Stop == end.Stop && bytes.Equal(appendState(nil, e.World), b) {
 			return true
 		}
 	}
-	return false
+	if !end.Stop || stops {
+		return false
+	}
+	there := f.sys.Env(want)
+	if !sameEvents(here, there) {
+		return false
+	}
+	for i := range here {
+		if here[i].Last && !bytes.Equal(appendState(nil, here[i].World), appendState(nil, there[i].World)) {
+			return false
+		}
+	}
+	return true
 }
 
 // worlds tells mid the worlds steps would, without the steps: a state's runs alone, with nothing asked to

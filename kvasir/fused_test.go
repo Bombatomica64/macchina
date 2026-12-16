@@ -51,6 +51,9 @@ func fstage(seed uint64) (st Stage[rworld], ok bool) {
 	sys.Env = func(w rworld) []EnvEvent[rworld] {
 		evs := env(w)
 		for i := range evs {
+			if stops { // these are the stage before's, gone once it has stopped (keepsSteps)
+				evs[i].Input = true
+			}
 			if moves && i%2 == 0 {
 				if evs[i].World.V[j] == v { // changes nothing in some worlds
 					evs[i].World.V[j] = (v + 1) % 3

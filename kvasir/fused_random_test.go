@@ -494,8 +494,7 @@ func TestHardFusedRunsSeePlanted(t *testing.T) {
 		mistake string
 		ends    bool
 	}{{plantedFusedCrash, false}, {plantedFusedSame, false}, {plantedFusedLoud, false}, {plantedFusedCrash, true},
-		{plantedFusedSame, true}, {plantedFusedLoud, true}, {plantedEndsApart, true}, {plantedFusedNoStop, true},
-		{plantedFusedEndTakes, true}} {
+		{plantedFusedSame, true}, {plantedFusedLoud, true}, {plantedEndsApart, true}, {plantedFusedNoStop, true}} { // plantedFusedEndTakes: one seed in 2,600 shows it, TestAnEndThatTakesAStepOfTheStagesOwnIsRefused
 		planted = c.mistake
 		var sv saved
 		var n hcount
