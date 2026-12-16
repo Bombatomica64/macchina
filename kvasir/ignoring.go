@@ -63,7 +63,7 @@ func (e *Explored[W]) CheckIgnores(o Whole, ignores []Msg) (WholeReport, error) 
 	if h == nil {
 		parallelRange(n, workers, func(lo, hi int) {
 			for i := uint32(lo); i < uint32(hi); i++ {
-				if nodes.at(i).depthS&wnodeWorld == 0 {
+				if nodes.at(i).depthS&(wnodeWorld|wnodeInside) == 0 {
 					continue
 				}
 				for v := i; atomic.OrUint64(&need[v/64], 1<<(v%64))>>(v%64)&1 == 0; v = nodes.at(v).parent {
@@ -173,6 +173,8 @@ func (e *Explored[W]) CheckIgnores(o Whole, ignores []Msg) (WholeReport, error) 
 			sc := new(scratch[W])
 			var free workStates[W]
 			var x expansion[W]
+			enc := &deltaEncoder[W]{e: newSysEncoder[W]()}
+			fu := newFuser(sys, &free, enc)
 			for {
 				smu.Lock()
 				for len(stack) == 0 && active > 0 {
@@ -196,22 +198,45 @@ func (e *Explored[W]) CheckIgnores(o Whole, ignores []Msg) (WholeReport, error) 
 					local[len(local)-1] = wframe[W]{}
 					local = local[:len(local)-1]
 					fs := f.state()
-					if h != nil {
-						if err := h.check(*fs); err != nil {
-							report("ignores harmlessly", err.Error(), f.id)
-						}
-					} else if nodes.at(f.id).depthS&wnodeWorld != 0 {
-						sc.wb = sc.worldBytes(sc.wb, fs.World)
+					marks := nodes.at(f.id).depthS
+					checkWorld := func(mw *W) {
+						sc.wb = enc.appendWorld(sc.wb[:0], mw)
 						fp := fingerprint{maphash.Bytes(s1, sc.wb), maphash.Bytes(s2, sc.wb) | 1}
 						if _, isNew, _ := worlds.lookup(fp, func() uint32 { return 0 }); isNew {
 							for _, m := range ignores {
-								if err := sys.ignores(fs.World, sc, m); err != nil {
+								if err := sys.ignores(*mw, sc, m); err != nil {
 									report("ignores "+m.Type+" "+m.ID, err.Error(), f.id)
 								}
 							}
 						}
 					}
-					if ks := kids[off[f.id]:off[f.id+1]]; len(ks) > 0 {
+					if h != nil {
+						if err := h.check(*fs); err != nil {
+							report("ignores harmlessly", err.Error(), f.id)
+						}
+					} else if marks&wnodeWorld != 0 {
+						checkWorld(&fs.World)
+					}
+					ks := kids[off[f.id]:off[f.id+1]]
+					if sys.Fused != nil && (len(ks) > 0 || marks&wnodeInside != 0) {
+						enc.begin(fs)
+						mid := checkWorld
+						if marks&wnodeInside == 0 {
+							mid = nil
+						}
+						if len(ks) == 0 { // the worlds inside its runs alone
+							fu.worlds(fs, sys.envOf(*fs), mid)
+						} else {
+							steps, _ := fu.steps(fs, sys.envOf(*fs), mid)
+							for _, k := range ks {
+								t := steps[nodes.at(k).via].t
+								t.held = true
+								local = append(local, frameOf(t, k, &qb))
+							}
+						}
+						fu.release()
+						enc.from = nil
+					} else if len(ks) > 0 {
 						env := sys.envOf(*fs)
 						evs := sys.expand(fs, env, &x)
 						for _, k := range ks {

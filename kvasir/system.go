@@ -91,6 +91,13 @@ type System[W any] struct {
 	Carried func(W, Msg) W
 	// Footprints, if set, declares what each step reads and writes, for Whole.Reduce (por.go). nil: nothing reduced.
 	Footprints *Footprints[W]
+	// Fused, if set, makes the runs of the system's one member atomic in CheckWhole and CheckStage (fused.go).
+	Fused *Fused[W]
+
+	// loud says a step shows a label to a later stage (a stage's, set from its audiences): it ends a fused step.
+	loud func(before, after *W, out []sent[W]) bool
+	// label is the step's labels, encoded (a stage's).
+	label func(before, after *W, out []sent[W]) string
 }
 
 // DeadType is the event a member's give-up publishes (the bus's give-up). A member that takes it takes every
@@ -136,6 +143,11 @@ type EnvEvent[W any] struct {
 	More  []Msg
 	Crash bool
 	Input bool
+	// Last marks the end a stage before comes to: it publishes nothing, changes only that stage's place, and leaves that
+	// stage no step. Fused takes it only at rest (fused.go); the exploration step by step, like any other. Stop marks
+	// that stage stopping with its end not chosen yet, where it has another step: a place that leads to its Last steps
+	// alone, the same ones. Only Fused knows it: without it, it adds that place and nothing else.
+	Last, Stop bool
 }
 
 // Msg is an event on the bus: its type, its id and its abstract data (what the member's Load reads of it).
@@ -312,6 +324,7 @@ type workState[W any] struct {
 	s       SysState[W]
 	queues  map[string][]queued
 	running map[string]*running
+	held    bool // a frame's (fuser.release)
 }
 
 // from makes t the state s but its world.
@@ -632,7 +645,9 @@ func (sys *System[W]) moveTo(t *workState[W], from *SysState[W], e SysEvent, env
 		} else {
 			s.Queues[qn] = append(old[:e.Index:e.Index], old[e.Index+1:]...)
 		}
-		sys.advance(s, mb, &running{Msg: q, Run: mb.start(s.World, q.Msg)})
+		run := mb.start(s.World, q.Msg)
+		sys.notByItself(mb, run)
+		sys.advance(s, mb, &running{Msg: q, Run: run})
 	case "answer":
 		k := 0
 		for sys.Members[k].name != e.Member {
@@ -674,12 +689,16 @@ func (sys *System[W]) moveTo(t *workState[W], from *SysState[W], e SysEvent, env
 			s.Faults++
 		}
 		run, _ := mb.step(r.Run, fact)
+		if sys.Fused != nil && !interrupted && (!sys.fault(fact) || outs != nil && sys.onlyFaults(outs)) {
+			sys.notByItself(mb, run)
+		}
 		sys.advance(s, mb, &running{Msg: r.Msg, Run: run, interrupted: interrupted})
 	case "crash":
 		s.World = from.World
 		s.Crashes++
 		sys.crash(s)
 	}
+	sys.forget(s)
 	for name, q := range s.Queues {
 		if len(q) > 1 {
 			s.Queues[name] = canonical(q)

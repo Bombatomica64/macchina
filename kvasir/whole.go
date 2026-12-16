@@ -60,7 +60,9 @@ type Whole struct {
 type WholeReport struct {
 	States, Edges, Settled int
 	// Reduced are the states expanded with one member's answers alone (Whole.Reduce).
-	Reduced  int
+	Reduced int
+	// RunSteps are the steps taken inside fused runs (System.Fused).
+	RunSteps int
 	MaxDepth int
 	Complete bool
 	Stopped  string // why it stopped early
@@ -80,6 +82,9 @@ type fingerprint [2]uint64
 
 // writesBefore is the name of the violation of a model that isn't pure (deltaEncoder.unchanged).
 const writesBefore = "a step writes the state it starts from"
+
+// OnState, if set, is told each new state (the census, a1).
+var OnState func(sys string, s any)
 
 // planted is a mistake put in the explorer on purpose, for the second checker's test to see ("": none).
 var planted string
@@ -101,6 +106,11 @@ const (
 	plantedNoIgnoring      = "the pipeline without its ignoring pass"
 	plantedOwnEventsExempt = "the ignoring pass exempting every event a stage publishes itself"
 	// in the partial-order reduction (por.go)
+	// in the fused runs (fused.go)
+	plantedFusedCrash      = "a crash cuts a run at its first point alone"
+	plantedFusedSame       = "an event that changes nothing at the run's start taken to commute with it"
+	plantedFusedLoud       = "a run's label doesn't end its step"
+	plantedFusedNoStop     = "the outside first where a stage before may stop, without its stopping"
 	plantedPORNoFootprints = "the reduction taking any running member's answers alone, its footprint unread"
 	plantedPORNoProviso    = "the reduction without its cycle proviso"
 )
@@ -113,18 +123,20 @@ type wnode struct {
 	parent uint32 // itself for an initial state
 	via    uint16 // < 1<<16: a state with more events halts the exploration
 	root   uint16 // < 1<<16: more initial worlds are an error
-	depthS uint32 // the depth, wnodeSettled and wnodeWorld
+	depthS uint32 // the depth, wnodeSettled, wnodeWorld and wnodeInside
 }
 
 // wnodeSettled is the bit of wnode.depthS that says the state is at rest, wnodeWorld the one that says no state before
-// it had its world, in a stage (stage.visit); the depth is the bits below them.
+// it had its world, in a stage (stage.visit), wnodeInside the one
+// that says a world first met inside the fused runs from it is (System.Fused); the depth is the bits below them.
 const (
 	wnodeSettled = 1 << 31
 	wnodeWorld   = 1 << 30
+	wnodeInside  = 1 << 29
 )
 
 // depth is the node's distance from its initial world, in steps.
-func (n *wnode) depth() int { return int(n.depthS &^ (wnodeSettled | wnodeWorld)) }
+func (n *wnode) depth() int { return int(n.depthS &^ (wnodeSettled | wnodeWorld | wnodeInside)) }
 
 // settled says whether the node's state is at rest.
 func (n *wnode) settled() bool { return n.depthS&wnodeSettled != 0 }
@@ -185,6 +197,11 @@ func explore[W any](o Whole, sys *System[W], st *stage[W]) (WholeReport, []*Inte
 	}
 	if o.Reduce && !sys.busPlain() {
 		return WholeReport{}, nil, fmt.Errorf("kvasir: %s: Reduce doesn't know Drops nor LostAcks", sys.Name)
+	}
+	if sys.Fused != nil {
+		if why := sys.fusable(st != nil && st.Harmless != nil); why != "" || o.Reduce {
+			return WholeReport{}, nil, fmt.Errorf("kvasir: %s: %s", sys.Name, cmp.Or(why, "Fused and Reduce together"))
+		}
 	}
 	maxStates := cmp.Or(o.MaxStates, 50_000_000)
 	workers := cmp.Or(o.Workers, runtime.GOMAXPROCS(0))
@@ -267,6 +284,9 @@ func explore[W any](o Whole, sys *System[W], st *stage[W]) (WholeReport, []*Inte
 				if err := inv.Check(s.World); err != nil {
 					report(inv.Name, err.Error(), id)
 				}
+				if OnState != nil {
+					OnState(sys.Name, *s)
+				}
 			}
 		}
 		if s.Settled() {
@@ -274,6 +294,21 @@ func explore[W any](o Whole, sys *System[W], st *stage[W]) (WholeReport, []*Inte
 				if err := inv.Check(s.World); err != nil {
 					report("settled: "+inv.Name, err.Error(), id)
 				}
+			}
+		}
+	}
+	// checkMid checks a world inside a fused run, of a state not kept: from is the kept one it started at
+	var ownSteps atomic.Int64
+	checkMid := func(mw *W, from uint32, d *deltaEncoder[W]) {
+		if st != nil {
+			if !st.visitWorld(mw, from, reportIgnores, d) {
+				return
+			}
+			nodes.at(from).depthS |= wnodeInside
+		}
+		for _, inv := range sys.Invariants {
+			if err := inv.Check(*mw); err != nil {
+				report(inv.Name, "inside a run from the state shown: "+err.Error(), from)
 			}
 		}
 	}
@@ -383,6 +418,8 @@ func explore[W any](o Whole, sys *System[W], st *stage[W]) (WholeReport, []*Inte
 			var free workStates[W]
 			var x expansion[W]
 			var kn known
+			fu := newFuser(sys, &free, enc)
+			defer func() { ownSteps.Add(int64(fu.own)) }()
 			var out []sent[W] // what a step published, for a stage's labels
 			var fresh []wframe[W]
 			var succ []uint32
@@ -436,7 +473,16 @@ func explore[W any](o Whole, sys *System[W], st *stage[W]) (WholeReport, []*Inte
 				fresh = fresh[:0]
 				fs := f.state()
 				enc.begin(fs)
-				evs, env, err := expandState(sys, fs, &x)
+				var evs []SysEvent
+				var env []EnvEvent[W]
+				var err error
+				var fused []fstep[W]
+				var outside bool // only the outside's steps are taken here (Fused.OutsideFirst)
+				if sys.Fused != nil {
+					fused, env, outside, err = fu.safely(fs, func(mw *W) { checkMid(mw, f.id, enc) })
+				} else {
+					evs, env, err = expandState(sys, fs, &x)
+				}
 				if err != nil {
 					report("a state the model can't step from", err.Error(), f.id)
 				}
@@ -520,16 +566,47 @@ func explore[W any](o Whole, sys *System[W], st *stage[W]) (WholeReport, []*Inte
 						succeed(i)
 					}
 				}
+				for i := range fused {
+					y := &fused[i]
+					fp := fingerprintOf(enc, &buf, &y.t.s)
+					had := len(labs)
+					var in bool
+					if st != nil {
+						st.publishes(y.own, false, &kn)
+						labs, in = st.edge(y.ev, env, y.out, y.before, &y.t.s.World, labs, &kn)
+						// a failure in the run is the whole's budget, as a step's above
+						in = in && !outside || y.t.s.Faults > fs.Faults && planted != plantedOwnBudget
+					}
+					// the same step again (a crash at two points of a run between which it wrote nothing) is one edge
+					if slices.ContainsFunc(next, func(n successor[W]) bool { return n.f == fp }) {
+						dup := false
+						for k := range next {
+							dup = dup || next[k].f == fp && (st == nil || inputs[k] == in && slices.Equal(labs[k*na:(k+1)*na], labs[had:]))
+						}
+						if dup {
+							labs = labs[:had]
+							continue
+						}
+					}
+					touched ^= seen.touch(fp)
+					next = append(next, successor[W]{t: y.t, f: fp, idx: i})
+					if st != nil {
+						inputs = append(inputs, in)
+					}
+				}
 				insertAll := func(from int) (old bool) {
 					for k := from; k < len(next); k++ {
 						x := &next[k]
 						id, isNew := insert(x.f, &x.t.s, f.id, x.idx, d, r, w, enc)
 						succ = append(succ, id)
 						if isNew {
+							x.t.held = true
 							fresh = append(fresh, frameOf(x.t, id, &qb))
 						} else {
 							old = old || x.still
-							free.give(x.t)
+							if sys.Fused == nil {
+								free.give(x.t)
+							}
 						}
 						*x = successor[W]{}
 					}
@@ -548,7 +625,7 @@ func explore[W any](o Whole, sys *System[W], st *stage[W]) (WholeReport, []*Inte
 						}
 					}
 					insertAll(n)
-				} else if len(alone) > 0 {
+				} else if len(alone) > 0 || outside {
 					reduced.Add(1)
 				}
 				rec = binary.AppendUvarint(rec[:0], uint64(f.id))
@@ -577,6 +654,7 @@ func explore[W any](o Whole, sys *System[W], st *stage[W]) (WholeReport, []*Inte
 					report(writesBefore,
 						"the loads and the effects must be pure: the world a step returns a copy where it differs", f.id)
 				}
+				fu.release()
 				free.give(f.t)
 				own = append(own, fresh...)
 				switch {
@@ -616,7 +694,7 @@ func explore[W any](o Whole, sys *System[W], st *stage[W]) (WholeReport, []*Inte
 	if st != nil {
 		recs.audiences = len(st.audiences())
 	}
-	rep.Edges, rep.Reduced = int(nedges.Load()), int(reduced.Load())
+	rep.Edges, rep.Reduced, rep.RunSteps = int(nedges.Load()), int(reduced.Load()), int(ownSteps.Load())
 
 	// the fingerprints are done with: the backward pass's arrays take their place, not their place and theirs
 	seen = nil
@@ -940,6 +1018,16 @@ func wholePath[W any](sys *System[W], nodes *wnodes, id uint32) string {
 	s := SysState[W]{World: sys.Initial[nodes.at(id).root]}
 	var b strings.Builder
 	for n, i := range idx {
+		if sys.Fused != nil {
+			enc := &deltaEncoder[W]{e: newSysEncoder[W]()}
+			enc.begin(&s)
+			fu := newFuser(sys, new(workStates[W]), enc)
+			fu.named = true
+			steps, _ := fu.steps(&s, sys.envOf(s), nil)
+			fmt.Fprintf(&b, "  %d. %s\n", n+1, steps[i].name)
+			s = steps[i].t.s
+			continue
+		}
 		e := sys.events(s)[i]
 		fmt.Fprintf(&b, "  %d. %s", n+1, e.EventName())
 		if e.Name != "" && e.Kind != "env" {

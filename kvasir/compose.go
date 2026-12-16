@@ -156,6 +156,37 @@ func checkStage[W any](o Whole, s Stage[W], keep bool) (WholeReport, []*Interfac
 		}
 		st.harm = newHarm(&s)
 	}
+	if s.Sys.Fused != nil && slices.ContainsFunc(st.audiences(), func(a Audience[W]) bool { return a.Shows != nil || a.Signals != nil }) {
+		sys := *s.Sys
+		// what a step shows an audience: its events, its signals
+		shows := func(a *Audience[W], before, after *W, out []sent[W]) (ms []Msg) {
+			if a.Shows != nil {
+				for k := range out {
+					if m, ok := a.Shows(out[k].before, out[k].msg); ok {
+						ms = append(ms, m)
+					}
+				}
+			}
+			if a.Signals != nil {
+				ms = append(ms, a.Signals(*before, *after)...)
+			}
+			return ms
+		}
+		auds := st.audiences()
+		sys.loud = func(before, after *W, out []sent[W]) bool {
+			return planted != plantedFusedLoud && slices.ContainsFunc(auds, func(a Audience[W]) bool { return len(shows(&a, before, after, out)) > 0 })
+		}
+		sys.label = func(before, after *W, out []sent[W]) string { // "": nothing shown
+			var b []byte
+			for i := range auds {
+				if ms := shows(&auds[i], before, after, out); len(ms) > 0 {
+					b = appendState(binary.AppendUvarint(b, uint64(i)), ms)
+				}
+			}
+			return string(b)
+		}
+		s.Sys, st.Stage.Sys = &sys, &sys
+	}
 	rep, ifaces, err := explore(o, s.Sys, st)
 	return rep, ifaces, st.kept, err
 }
@@ -831,6 +862,11 @@ func minimize(start int, next [][]Edge, end []int) (int, [][]Edge, []int, []int)
 // step undoes is seen in between by every other member and every condition. sc.wb is w's bytes (sc.worldBytes); the rest
 // of sc it reuses. With Harmless: harm (harmless.go).
 func (sys *System[W]) ignores(w W, sc *scratch[W], m Msg) error {
+	if sys.Fused != nil { // its runs here step by step, and what Fused counts on isn't asked of them
+		plain := *sys
+		plain.Fused = nil
+		sys = &plain
+	}
 	sc.out = sc.out[:0]
 	clear(sc.queues)
 	clear(sc.running)
