@@ -167,7 +167,8 @@ only the models with it. It keeps every state whole (its JSON is the key), so it
 it keeps each queue in the order its events came and delivers every one, duplicates included, so the multiset
 reduction is not taken on trust: it checks that the states of one class (the same events in another order) take the
 same steps into the same classes with the same labels, which makes the reduction a bisimulation. Its bus, its labels,
-ends at rest and ignored events are its own code. It explores breadth-first on one goroutine, and "comes to rest" is a
+ends at rest and ignored events are its own code (but `Harmless`, whose independent check is the random comparison of
+`TestIgnoringIsSoundOnRandomSystems`). It explores breadth-first on one goroutine, and "comes to rest" is a
 forward fixpoint. A stage's interface is its own subset construction, walked against the explorer's from both starts
 (the same labels and ends after every word); the explorer's automaton is then shown minimal by the table of
 distinguishable pairs, and its weights are summed again. `ConfirmWhole` and `ConfirmStageTo` run both checkers and
@@ -186,12 +187,12 @@ now the world first, then the crash; and the strict `Ignores` check looped for e
 ignored event.
 
 **Fingerprint collisions.** `CheckWhole` takes 128 bits of each state: two `maphash` sums of its bytes under two
-independent random seeds, the second with its last bit forced to 1. The table of the states seen keeps 103 of them, in
-16 bytes a state with its id (it kept all 128 in 20: a billion states stopped at 28 GB): the second sum whole (63 bits
-that count), 32 bits of the first in the slot, and 8 more of the first by the shard the slot is in. Taking the sums as
-independent random functions, two different states collide with probability 2⁻¹⁰³. Over n states there are n(n−1)/2
-pairs, so the chance of any collision is at most n²/2¹⁰⁴: about 10⁻¹⁶ at fifty million states, 1.6·10⁻¹⁴ at 574 million,
-2·10⁻¹³ at two billion, 8·10⁻¹³ at four billion (the most there can be: a state's id is 32 bits). The seeds are new on
+independent random seeds, the second with its last bit forced to 1. The table of the states seen keeps 107 of them, in
+16 bytes a state with its id: the second sum whole (63 bits that count), 32 bits of the first in the slot, and 12 more of
+the first by the shard the slot is in. Taking the sums as independent random functions, two different states collide with
+probability 2⁻¹⁰⁷. Over n states there are n(n−1)/2 pairs, so the chance of any collision is at most n²/2¹⁰⁸: about
+8·10⁻¹⁸ at fifty million states, 10⁻¹⁵ at 574 million, 1.2·10⁻¹⁴ at two billion, 6·10⁻¹⁴ at four billion (the most there
+can be: a state's id is 32 bits). The seeds are new on
 every run, so the chance doesn't accumulate on one unlucky seed. Running a world again is a fresh draw. A collision can
 only lose states: a state taken for one already seen is not checked and not expanded. So it can hide a violation but
 never invent one, and every violation reported is a path stepped again from the initial world. A stage's subset
@@ -204,12 +205,17 @@ all: the counts agree.
 (its world part, its queues, its runs) with B's part. The conditions are those in `compose.go`:
 
 1. *acyclic*: an event B publishes that A takes, or that A's `Carried` sees, does nothing there. Checked by
-   `Stage.Ignores` in every state of A: its run ends at once, it publishes nothing, and it leaves the world as it was
-   (or changed harmlessly, `Stage.Harmless`).
+   `Stage.Ignores` in every state of A, one step at a time: each run of it ends at once and well, publishes nothing,
+   and leaves the world as it was. The last stage may let it change the world harmlessly (`Stage.Harmless`): then every
+   state is checked again with the changed world in its place, for the same conditions, steps and publishes
+   (`harmless.go`).
 2. *B's part changes only by B's members, B's own outside, and what A's labels carry* (the clock's event, the events
    shown, the signals).
 3. *one crash*: the whole's crash is A's (`IdleCrash`, so it may come when A is idle), and B crashes only on that label
    (`Crashes: -1`).
+4. *one step, any order*: what one step does at once (the runs a crash cuts, the events a label carries) leaves the same
+   world in any order. A stage does its own and then the label's, the whole does them in its own order. Checked by
+   `System.EveryOrder`.
 
 *From the whole to the stages.* Take any path of the whole and drop B's steps and the deliveries to A of B's events.
 By (1) those deliveries change nothing and publish nothing, so they only stutter. What is left is a path of A alone
@@ -244,11 +250,34 @@ several stages before it. Those are independent branches that share only the clo
 interleave freely except on those shared labels. The product with synchronisation on them is exact. Two paths from one
 stage joined again (a diamond) pairs runs of that stage that differ, which over-approximates.
 
+**Atomic runs** (`System.Fused`, the argument in `fused.go`). In a stage of one member, the states inside a run are most
+of the states, and the outside's steps commute with most of them. `Fused` takes a whole run as one step (Lipton's
+reduction) and keeps a state inside it only where an event of the outside doesn't commute, at each point a crash can cut,
+and where the run shows a label. Three more cuts come with it, each optional: the outside's events alone where the runs
+can wait (`OutsideFirst`), the failed deliveries that can no longer kill an event forgotten (`MoreCrashes`), and the end a
+stage before comes to chosen only at rest (`EnvEvent.Last`).
+
+- The model declares three things: the member's part of the world (`Same`, `With`) and which of the outside's events may
+  change it (`Moves`). The explorer checks them as it goes and stops where one is false. `Fused.Audit` checks them inside
+  the runs too, and is slow: run it on the small worlds.
+- What it can't check it asks: an invariant, a run's label and an ignored event's check must read the member's part alone
+  when `OutsideFirst` is on, and no condition but those at rest may read the places of the stages before.
+- It is refused with `Reduce`, `Harmless`, `Drops`, `LostAcks`, `Copies` and `OnePlace`.
+- "Comes to rest" is weaker with `OutsideFirst`: a run that goes round until an event of the outside lets it out is not
+  reported. The whole does come to rest.
+- Compare with and without it, on every world small enough: the same conditions broken and the same interfaces.
+
+**What a stage hands on.** An end of a stage (`Stage.Obs`) that keeps more than a later condition reads multiplies every
+later stage's states. Keep only what a condition still to check reads, and have a test that says so.
+
 ## What it does not prove (write it in the final report)
 
 - That a command does the right thing (a rule, a parse, a query): tests.
 - The hand-written loads, effects and seams are copies of the code.
 - Beyond the budgets: one crash, MaxDeliver, a tick of each kind, small worlds.
+- A bus that drops a duplicate, loses an ack or hands out one event at a time, unless the world asks for it:
+  `System.Drops`, `LostAcks`, `Copies` and `OnePlace` are off by default. A stage refuses `Drops`, and `Reduce`, `Fused`
+  and the second checker refuse all four.
 - The outside beyond the stated assumptions.
 - An intent nobody wrote: the catalogue exists for that, and its gaps are named. Check what a condition really
   checks: the reference system's planted mistakes showed one checking "nothing pending" where "the right thing arrived" was
