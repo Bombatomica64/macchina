@@ -739,7 +739,9 @@ func minimize(start int, next [][]Edge, end []int) (int, [][]Edge, []int, []int)
 }
 
 // ignores says m, another stage's event, changes nothing in w: Carried leaves w as it is, and every member that takes
-// it ends its run at once, publishing nothing and leaving w as it is. With harmless, a member's run of it may go on
+// it, each pod of a queue that is shared (Shares), ends its run at once and well, publishing nothing and leaving w as
+// it is. Each of these is a step of the whole on its own, so each is compared with w on its own: a change that a later
+// step undoes is seen in between by every other member and every condition. With harmless, a member's run of it may go on
 // (its commands, every answer each may get) as long as it publishes nothing and every way it ends leaves w as it is or
 // changed harmlessly. sc.wb is w's bytes (sc.worldBytes); the rest of sc it reuses.
 func (sys *System[W]) ignores(w W, sc *scratch[W], m Msg, harmless func(before, after W) bool) error {
@@ -754,30 +756,30 @@ func (sys *System[W]) ignores(w W, sc *scratch[W], m Msg, harmless func(before, 
 	if harmless != nil {
 		return sys.ignoresHarmlessly(w, sc, s, harmless, 0)
 	}
-	for n := 0; len(s.Queues) > 0; n++ {
-		if n > 1000 { // a run of it that waits: its event comes back without counting, for ever
-			return fmt.Errorf("a run of it doesn't end")
-		}
-		first := true
-		var name string // the first queue by name
-		for q := range s.Queues {
-			if first || q < name {
-				name, first = q, false
-			}
-		}
-		s = sys.move(s, SysEvent{Kind: "deliver", Member: name})
-		if len(s.Running) > 0 {
-			return fmt.Errorf("%s's run of it goes on", name)
-		}
-		if s.Queues == nil {
-			s.Queues, s.Running = map[string][]queued{}, map[string]*running{}
-		}
+	changed := func(after W) bool {
+		sc.buf = sc.worldBytes(sc.buf, after)
+		return !bytes.Equal(sc.buf, sc.wb)
 	}
-	if len(sc.out) > 1 {
-		return fmt.Errorf("a run of it published %s", sc.out[1].msg.Type)
+	if sys.Carried != nil && changed(s.World) {
+		return fmt.Errorf("it changes the world as it is carried")
 	}
-	if sc.buf = sc.worldBytes(sc.buf, s.World); !bytes.Equal(sc.buf, sc.wb) {
-		return fmt.Errorf("it changes the world")
+	for _, mb := range sys.Members {
+		q := s.Queues[mb.qname()]
+		if len(q) == 0 { // its queue doesn't take it
+			continue
+		}
+		one := SysState[W]{World: w, Queues: map[string][]queued{mb.qname(): q}, Running: map[string]*running{}, sent: &sc.out}
+		n := sys.move(one, SysEvent{Kind: "deliver", Member: mb.name})
+		switch {
+		case len(sc.out) > 1:
+			return fmt.Errorf("a run of it published %s", sc.out[1].msg.Type)
+		case len(n.Running) > 0:
+			return fmt.Errorf("%s's run of it goes on", mb.name)
+		case len(n.Queues) > 0: // it waits or fails: back in the queue
+			return fmt.Errorf("%s's run of it doesn't end well: the event comes back", mb.name)
+		case changed(n.World):
+			return fmt.Errorf("%s's run of it changes the world", mb.name)
+		}
 	}
 	return nil
 }

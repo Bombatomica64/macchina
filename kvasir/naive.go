@@ -444,28 +444,24 @@ func (nv *naive[W]) ignored(w W, m Msg) error {
 	if nv.st.Harmless != nil {
 		return nv.ignoredHarmlessly(w, s, 0)
 	}
-	for len(s.Queues) > 0 {
-		qn := slices.Sorted(maps.Keys(s.Queues))[0]
-		if _, _, waited := nv.member(qn).ended(nv.member(qn).start(s.World, s.Queues[qn][0].Msg)); waited {
-			return errors.New("a run of it doesn't end") // it waits: back without counting, for ever
-		}
-		ev := s.Queues[qn][0]
-		s.Queues[qn] = s.Queues[qn][1:]
-		if len(s.Queues[qn]) == 0 {
-			delete(s.Queues, qn)
-		}
-		mb := nv.member(qn)
-		s.Running[qn] = nrun{Msg: ev}
-		nv.ran(&s, qn, mb.start(s.World, ev.Msg), false, &out)
-		if _, still := s.Running[qn]; still {
-			return fmt.Errorf("%s's run of it goes on", qn)
-		}
-	}
-	if len(out) > 1 {
-		return fmt.Errorf("a run of it published %s", out[1].msg.Type)
-	}
 	if jsonKey(s.World) != jsonKey(w) {
-		return errors.New("it changes the world")
+		return errors.New("it changes the world as it is carried")
+	}
+	for _, mb := range nv.sys.Members { // each pod of each queue that takes it, on its own
+		for _, ev := range s.Queues[nv.queueOf(&mb)] {
+			n := nstate[W]{World: w, Queues: map[string][]queued{}, Running: map[string]nrun{mb.name: {Msg: ev}}}
+			nv.ran(&n, mb.name, mb.start(w, ev.Msg), false, &out)
+			switch {
+			case len(out) > 1:
+				return fmt.Errorf("a run of it published %s", out[1].msg.Type)
+			case len(n.Running) > 0:
+				return fmt.Errorf("%s's run of it goes on", mb.name)
+			case len(n.Queues) > 0:
+				return fmt.Errorf("%s's run of it doesn't end well: the event comes back", mb.name)
+			case jsonKey(n.World) != jsonKey(w):
+				return fmt.Errorf("%s's run of it changes the world", mb.name)
+			}
+		}
 	}
 	return nil
 }
