@@ -94,6 +94,7 @@ const (
 	// in the ignoring pass (ignoring.go)
 	plantedNoCrashIgnored = "no crash cuts an ignored event's run"
 	plantedReplayLeaves   = "the ignoring pass's states without the leaves of the exploration's tree"
+	plantedReplayWorlds   = "a world taken for seen by the first quarter of its bytes"
 	// in the stage games (game_stages.go)
 	plantedNoStop          = "the stage before never stops"
 	plantedOutsideCycles   = "the outside's cycles allowed under every fairness"
@@ -256,12 +257,12 @@ func explore[W any](o Whole, sys *System[W], st *stage[W]) (WholeReport, []*Inte
 	report := func(name, why string, id uint32) { record(name, why, id, false) }
 	reportIgnores := func(name, why string, id uint32) { record(name, why, id, true) }
 	check := func(s *SysState[W], id uint32, w int, d *deltaEncoder[W]) {
-		if st != nil {
-			st.visit(s, id, &ends[w], reportIgnores, d)
-		}
-		for _, inv := range sys.Invariants {
-			if err := inv.Check(s.World); err != nil {
-				report(inv.Name, err.Error(), id)
+		// the invariants read only the world: a stage, which knows the worlds it has seen, asks them once a world
+		if st == nil || st.visit(s, id, &ends[w], reportIgnores, d) {
+			for _, inv := range sys.Invariants {
+				if err := inv.Check(s.World); err != nil {
+					report(inv.Name, err.Error(), id)
+				}
 			}
 		}
 		if s.Settled() {

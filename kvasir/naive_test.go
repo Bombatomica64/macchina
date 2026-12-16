@@ -615,7 +615,7 @@ func TestTheIgnoringPassIsTheExplorationAgain(t *testing.T) {
 func TestTheSecondCheckerSeesAPlantedMistake(t *testing.T) {
 	defer func() { planted = "" }()
 	for _, p := range []string{plantedCollisions, plantedQueueFails, plantedMinimize, plantedNoClosure,
-		plantedReplayLeaves} {
+		plantedReplayLeaves, plantedReplayWorlds} {
 		planted = p
 		caught := -1
 		for seed := range uint64(2000) {
@@ -633,7 +633,7 @@ func TestTheSecondCheckerSeesAPlantedMistake(t *testing.T) {
 					rep, _, err = ConfirmIgnores(Naive{Raw: true, MaxStates: 20 * rmax}, o, kept, otherIgnores(st))
 				}
 				complete = rep.Complete
-			} else if p == plantedMinimize || p == plantedNoClosure {
+			} else if p == plantedMinimize || p == plantedNoClosure || p == plantedReplayWorlds {
 				var rep WholeReport
 				rep, _, _, err = ConfirmStageTo(Naive{Raw: true, MaxStates: 20 * rmax}, Whole{Workers: 1, MaxStates: rmax},
 					rstage(seed))

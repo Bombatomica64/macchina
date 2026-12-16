@@ -190,8 +190,9 @@ type stage[W any] struct {
 	seeds     [2]maphash.Seed // of the worlds' fingerprints in checked
 }
 
-// visit checks a new state of the stage: the events it must ignore, and, at rest, what it leaves; d is the worker's.
-func (st *stage[W]) visit(s *SysState[W], id uint32, ends *[]byte, report func(name, why string, id uint32), d *deltaEncoder[W]) {
+// visit checks a new state of the stage: the events it must ignore, and, at rest, what it leaves; d is the worker's. It
+// says whether its world is new too.
+func (st *stage[W]) visit(s *SysState[W], id uint32, ends *[]byte, report func(name, why string, id uint32), d *deltaEncoder[W]) bool {
 	wt := 1.0
 	if st.Weight != nil {
 		wt = st.Weight(*s)
@@ -205,31 +206,50 @@ func (st *stage[W]) visit(s *SysState[W], id uint32, ends *[]byte, report func(n
 		st.weights[id] = wt
 	}
 	st.mu.Unlock()
-	if len(st.Ignores) > 0 && st.Harmless != nil {
+	if len(st.Ignores) > 0 && st.Harmless != nil { // reads the whole state: every one
 		if err := st.harm.check(*s); err != nil {
 			report("ignores harmlessly", err.Error(), id)
 		}
-	} else if len(st.Ignores) > 0 || st.keep && st.Harmless == nil {
-		// the checks read only the world, and many states share one (their queues and runs apart): each world once
-		sc, _ := st.scratch.Get().(*scratch[W])
-		if sc == nil {
-			sc = new(scratch[W])
-		}
-		sc.wb = d.appendWorld(sc.wb[:0], &s.World) // the world's bytes, once for every ignored event
-		if st.checked.add(fingerprint{maphash.Bytes(st.seeds[0], sc.wb), maphash.Bytes(st.seeds[1], sc.wb) | 1}) {
-			if st.keep {
-				st.mu.Lock()
-				st.worlds = append(st.worlds, id)
-				st.mu.Unlock()
-			}
-			for _, m := range st.Ignores {
-				if err := st.Sys.ignores(s.World, sc, m); err != nil {
-					report("ignores "+m.Type+" "+m.ID, err.Error(), id)
-				}
-			}
-		}
-		st.scratch.Put(sc)
 	}
+	isNew := st.visitWorld(&s.World, id, report, d)
+	st.atRest(s, id, ends)
+	return isNew
+}
+
+// visitWorld says whether w, the world of the state id, is new, and then checks that it ignores the events it must (without
+// Harmless). The checks read only the world, and many states share one (their queues and runs apart), so each world is checked once.
+func (st *stage[W]) visitWorld(w *W, id uint32, report func(name, why string, id uint32), d *deltaEncoder[W]) bool {
+	sc, _ := st.scratch.Get().(*scratch[W])
+	if sc == nil {
+		sc = new(scratch[W])
+	}
+	defer st.scratch.Put(sc)
+	sc.wb = d.appendWorld(sc.wb[:0], w) // the world's bytes, once for every ignored event
+	key := sc.wb
+	if planted == plantedReplayWorlds {
+		key = key[:len(key)/4]
+	}
+	if !st.checked.add(fingerprint{maphash.Bytes(st.seeds[0], key), maphash.Bytes(st.seeds[1], key) | 1}) {
+		return false
+	}
+	if st.Harmless != nil {
+		return true
+	}
+	if st.keep {
+		st.mu.Lock()
+		st.worlds = append(st.worlds, id)
+		st.mu.Unlock()
+	}
+	for _, m := range st.Ignores {
+		if err := st.Sys.ignores(*w, sc, m); err != nil {
+			report("ignores "+m.Type+" "+m.ID, err.Error(), id)
+		}
+	}
+	return true
+}
+
+// atRest records what the stage leaves in the state id, if it is at rest there for good.
+func (st *stage[W]) atRest(s *SysState[W], id uint32, ends *[]byte) {
 	if st.Obs == nil || !s.Settled() || st.Sys.Env != nil && len(st.Sys.Env(s.World)) > 0 {
 		return
 	}
