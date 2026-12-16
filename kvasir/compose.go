@@ -862,6 +862,9 @@ func minimize(start int, next [][]Edge, end []int) (int, [][]Edge, []int, []int)
 // step undoes is seen in between by every other member and every condition. sc.wb is w's bytes (sc.worldBytes); the rest
 // of sc it reuses. With Harmless: harm (harmless.go).
 func (sys *System[W]) ignores(w W, sc *scratch[W], m Msg) error {
+	if slices.Contains(sys.Copies, m.Type) {
+		return fmt.Errorf("its copies are numbered here (Copies)")
+	}
 	if sys.Fused != nil { // its runs here step by step, and what Fused counts on isn't asked of them
 		plain := *sys
 		plain.Fused = nil

@@ -824,7 +824,7 @@ func joinDisagree(name string, errs []string) error {
 func ConfirmWhole[W any](n Naive, o Whole, sys *System[W]) (WholeReport, NaiveReport, error) {
 	rep, err := CheckWhole(o, sys)
 	if !sys.busPlain() {
-		return rep, NaiveReport{}, errors.Join(err, fmt.Errorf("kvasir: %s: the second checker has neither Drops nor LostAcks", sys.Name))
+		return rep, NaiveReport{}, errors.Join(err, fmt.Errorf("kvasir: %s: the second checker has no Drops, LostAcks, Copies or OnePlace", sys.Name))
 	}
 	nv := &naive[W]{sys: sys}
 	res := nv.explore(n)
@@ -855,7 +855,7 @@ func confirmStage[W any](n Naive, o Whole, s Stage[W], keep bool) (WholeReport, 
 	*Explored[W], error) {
 	rep, ifaces, kept, err := checkStage(o, s, keep)
 	if !s.Sys.busPlain() {
-		return rep, ifaces, NaiveReport{}, kept, errors.Join(err, fmt.Errorf("kvasir: %s: the second checker has neither Drops nor LostAcks", s.Sys.Name))
+		return rep, ifaces, NaiveReport{}, kept, errors.Join(err, fmt.Errorf("kvasir: %s: the second checker has no Drops, LostAcks, Copies or OnePlace", s.Sys.Name))
 	}
 	nv := &naive[W]{sys: s.Sys, st: &s}
 	res := nv.explore(n)

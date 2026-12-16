@@ -89,6 +89,17 @@ type arun struct {
 
 func (h *harm[W]) make(w W) ([]W, string, error) {
 	sys := h.sys
+	for _, m := range h.ignores {
+		if slices.Contains(sys.Copies, m.Type) {
+			return nil, "", fmt.Errorf("the copies of %s are numbered here (Copies)", m.Type)
+		}
+	}
+	for i := range sys.Members {
+		b := &sys.Members[i]
+		if slices.Contains(sys.OnePlace, b.qname()) && slices.ContainsFunc(h.ignores, func(m Msg) bool { return Taken(b.takes, m) != "" }) {
+			return nil, "", fmt.Errorf("%s has one place (OnePlace), and an ignored event given back would hold it", b.name)
+		}
+	}
 	ws, seen := []W{w}, map[fingerprint]bool{h.print(w): true}
 	var runs []*arun
 	byKey := map[string]*arun{}

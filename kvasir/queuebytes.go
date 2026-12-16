@@ -36,7 +36,7 @@ func queuedKey(e *queued) string {
 // and data words: the same value, or a pointer to the same one). Their bytes are then the same, the encoder being a
 // function of the memory it reads; false says nothing (the same bytes may sit in other memory).
 func sameQueued(a, b *queued) bool {
-	return a.Fails == b.Fails && a.Msg.Type == b.Msg.Type && a.Msg.ID == b.Msg.ID &&
+	return a.Fails == b.Fails && a.Held == b.Held && a.Msg.Copy == b.Msg.Copy && a.Msg.Type == b.Msg.Type && a.Msg.ID == b.Msg.ID &&
 		*(*[2]unsafe.Pointer)(unsafe.Pointer(&a.Msg.Data)) == *(*[2]unsafe.Pointer)(unsafe.Pointer(&b.Msg.Data))
 }
 

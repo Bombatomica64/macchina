@@ -215,10 +215,10 @@ func (f *fuser[W]) safely(s *SysState[W], mid func(*W)) (steps []fstep[W], env [
 // fusable says why sys can't be fused ("": it can).
 func (sys *System[W]) fusable(harmless bool) string {
 	switch {
-	case harmless:
+	case harmless && planted != plantedFusedHarmless:
 		return "Harmless asks of whole states, and those inside a fused run are known by their worlds alone"
 	case !sys.busPlain():
-		return "Fused doesn't know Drops nor LostAcks"
+		return "Fused doesn't know Drops, LostAcks, Copies nor OnePlace"
 	case len(sys.Members) != 1 || sys.Members[0].shares != "":
 		return "a fused system has one member"
 	case sys.Fused.Same == nil || sys.Fused.With == nil || sys.Fused.Moves == nil:

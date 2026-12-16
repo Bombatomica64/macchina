@@ -83,9 +83,6 @@ type fingerprint [2]uint64
 // writesBefore is the name of the violation of a model that isn't pure (deltaEncoder.unchanged).
 const writesBefore = "a step writes the state it starts from"
 
-// OnState, if set, is told each new state (the census, a1).
-var OnState func(sys string, s any)
-
 // planted is a mistake put in the explorer on purpose, for the second checker's test to see ("": none).
 var planted string
 
@@ -110,6 +107,7 @@ const (
 	plantedFusedCrash      = "a crash cuts a run at its first point alone"
 	plantedFusedSame       = "an event that changes nothing at the run's start taken to commute with it"
 	plantedFusedLoud       = "a run's label doesn't end its step"
+	plantedFusedHarmless   = "harmless events with the states inside the runs unasked"
 	plantedFusedNoStop     = "the outside first where a stage before may stop, without its stopping"
 	plantedPORNoFootprints = "the reduction taking any running member's answers alone, its footprint unread"
 	plantedPORNoProviso    = "the reduction without its cycle proviso"
@@ -196,7 +194,7 @@ func explore[W any](o Whole, sys *System[W], st *stage[W]) (WholeReport, []*Inte
 		return WholeReport{}, nil, err
 	}
 	if o.Reduce && !sys.busPlain() {
-		return WholeReport{}, nil, fmt.Errorf("kvasir: %s: Reduce doesn't know Drops nor LostAcks", sys.Name)
+		return WholeReport{}, nil, fmt.Errorf("kvasir: %s: Reduce doesn't know Drops, LostAcks, Copies nor OnePlace", sys.Name)
 	}
 	if sys.Fused != nil {
 		if why := sys.fusable(st != nil && st.Harmless != nil); why != "" || o.Reduce {
@@ -283,9 +281,6 @@ func explore[W any](o Whole, sys *System[W], st *stage[W]) (WholeReport, []*Inte
 			for _, inv := range sys.Invariants {
 				if err := inv.Check(s.World); err != nil {
 					report(inv.Name, err.Error(), id)
-				}
-				if OnState != nil {
-					OnState(sys.Name, *s)
 				}
 			}
 		}

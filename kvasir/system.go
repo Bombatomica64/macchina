@@ -73,6 +73,17 @@ type System[W any] struct {
 	// The state keeps what was published (its Type and ID), so states that differ only by it are apart. Not for a stage:
 	// it doesn't see every event the others published.
 	Drops bool
+	// Copies are the types whose events' copies the bus tells apart (Msg.Copy): an event published again, its Type and ID
+	// the same, is another message, for a consumer that names what it publishes by the message and not by the event's id
+	// alone. The number is of the copies kept, so it is the same on every path that published as many: a stream's
+	// sequence but for its value. The state keeps what was published of those types, so it costs states where one is
+	// published again. A stage must hear every publish of a type it names here, and ignore none.
+	Copies []string
+	// OnePlace are the members (by name, a queue's owner) whose bus hands out one event at a time until its ack
+	// (JetStream's MaxAckPending 1): an event given back (a failure, a wait, a crash) comes again before any other of the
+	// queue. Elsewhere the rest of the queue may overtake it. It holds where one broker serves the consumer and no second
+	// process of it acks late.
+	OnePlace []string
 	// LostAcks is how many times, anywhere, the ack of a run that ended well may be lost: all the run did is done, and
 	// its event comes back with a delivery more. Without it a run's end and its ack are one step, and no crash falls
 	// between them. Each counts as a delivery: with MaxDeliver at most Crashes + LostAcks, they alone kill an event.
@@ -155,6 +166,9 @@ type Msg struct {
 	Type string `json:"type"`
 	ID   string `json:"id"`
 	Data any    `json:"data,omitempty"`
+	// Copy is which of the event's copies on the bus this one is, the bus's own number as a stream's sequence is (0: the
+	// first, or a type System.Copies doesn't name). A redelivery keeps it.
+	Copy int `json:"copy,omitempty"`
 }
 
 // Outcome is one way a command may come out: the fact it answers and the world after it. A failed command
@@ -242,6 +256,8 @@ func JoinEnd[S, W any](c *Consumer[S], load func(W, Msg) (S, In), effect func(W,
 type queued struct {
 	Msg   Msg `json:"msg"`
 	Fails int `json:"fails,omitempty"`
+	// Held: given back by a run, it holds its consumer's one place until it is delivered again (System.OnePlace)
+	Held bool `json:"held,omitempty"`
 	// enc is its bytes (appendQueued), set where it is made (publish, a failure counted: withBytes), so a queue's
 	// events are compared without encoding them again on every step (canonical, eventsIn: 8% of an exploration's CPU);
 	// "" where it was made elsewhere, encoded when asked. Not encoded itself (unexported), nor in the JSON.
@@ -276,7 +292,7 @@ type SysState[W any] struct {
 	Crashes int                 `json:"crashes,omitempty"`
 	Faults  int                 `json:"faults,omitempty"` // the failures so far, where they are bounded
 	Lost    int                 `json:"lost,omitempty"`   // the acks lost so far (System.LostAcks)
-	// Sent is what was published so far, by type and id, in order (System.Drops)
+	// Sent is what was published so far, by type and id, in order (System.Drops), once for each copy of Copies' types
 	Sent []string `json:"sent,omitempty"`
 	// lose: the step under way loses the ack of the run it ends (not encoded: it lasts one step)
 	lose bool
@@ -359,9 +375,16 @@ func (sys *System[W]) publish(s *SysState[W], m Msg) {
 	if s.sent != nil {
 		*s.sent = append(*s.sent, sent[W]{before: s.World, msg: m})
 	}
-	if sys.Drops {
+	m.Copy = 0
+	if copies := slices.Contains(sys.Copies, m.Type); copies || sys.Drops {
 		k := sentKey(m.Type, m.ID)
-		if i, ok := slices.BinarySearch(s.Sent, k); !ok {
+		i, sent := slices.BinarySearch(s.Sent, k)
+		if copies {
+			for j := i; j < len(s.Sent) && s.Sent[j] == k; j++ {
+				m.Copy++
+			}
+		}
+		if copies || !sent {
 			s.Sent = slices.Insert(slices.Clone(s.Sent), i, k)
 		}
 	}
@@ -386,8 +409,10 @@ func (sys *System[W]) busOK(stage bool) error {
 	return nil
 }
 
-// busPlain says the bus is the plain one: neither Drops nor LostAcks.
-func (sys *System[W]) busPlain() bool { return !sys.Drops && sys.LostAcks == 0 }
+// busPlain says the bus is the plain one: no Drops, LostAcks, Copies, OnePlace.
+func (sys *System[W]) busPlain() bool {
+	return !sys.Drops && sys.LostAcks == 0 && len(sys.Copies) == 0 && len(sys.OnePlace) == 0
+}
 
 func (sys *System[W]) maxDeliver() int { return cmp.Or(sys.MaxDeliver, 2) }
 
@@ -410,11 +435,12 @@ func (sys *System[W]) finish(s *SysState[W], name string, e Ended) {
 	}
 	qn := mb.qname()
 	q := r.Msg
+	q.Held = slices.Contains(sys.OnePlace, qn)
 	if !e.Failed { // ended well, its ack lost: back with a delivery more
 		s.Lost++
 	}
 	if e.Waited && !e.Crashed {
-		s.Queues[qn] = append(s.Queues[qn], q)
+		s.Queues[qn] = append(s.Queues[qn], q.withBytes())
 		return
 	}
 	q.Fails++
@@ -478,7 +504,11 @@ func (sys *System[W]) expand(s *SysState[W], env []EnvEvent[W], x *expansion[W])
 			// a queue is canonical: an event the same as the one before it (a duplicate, its failures too) would only
 			// lead to the same state
 			q := s.Queues[mb.qname()]
+			held := slices.ContainsFunc(q, func(e queued) bool { return e.Held })
 			for i := range q {
+				if held && !q[i].Held {
+					continue
+				}
 				if planted == plantedQueueFails && len(q) > 1 { // keys[i%2] the event's bytes, keys[1-i%2] the one's before it
 					keys[i%2] = appendOf(keys[i%2][:0], &q[i].Msg)
 					if i > 0 && bytes.Equal(keys[i%2], keys[1-i%2]) {
