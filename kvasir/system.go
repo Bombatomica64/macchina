@@ -100,6 +100,14 @@ type System[W any] struct {
 	// moment it is on the bus: what was announced, for the conditions, without a member to hear it (whose runs would
 	// interleave with all the others). nil: nothing recorded.
 	Carried func(W, Msg) W
+	// EveryOrder checks that the order in which one step does several things at once says nothing: the runs a crash cuts
+	// (each one's end, and its dead event if it gives up) and the events an outside's step carries are done in every
+	// order, and a step that leaves the world different by it, or tells a stage's audiences something else (Shows), is
+	// one the model can't take. A composition by stages takes it for granted (compose.go): a stage does its own and then
+	// the label's, where the whole does them in its own order. It finds no new state: a step alone pays for it, and only
+	// one with two things or more.
+	EveryOrder bool
+	told       func(before W, m Msg) []byte // what a stage's audiences are told of m (explore)
 	// Footprints, if set, declares what each step reads and writes, for Whole.Reduce (por.go). nil: nothing reduced.
 	Footprints *Footprints[W]
 	// Fused, if set, makes the runs of the system's one member atomic in CheckWhole and CheckStage (fused.go).
@@ -654,6 +662,9 @@ func (sys *System[W]) moveTo(t *workState[W], from *SysState[W], e SysEvent, env
 		ev := &env[e.Index]
 		// its world first (computed before the crash), then the crash: what the crash leaves (a host's end, a dead
 		// event's Carried) is kept
+		if sys.EveryOrder {
+			sys.orders(from, ev)
+		}
 		s.World = ev.World
 		if ev.Crash {
 			sys.crash(s)
@@ -724,6 +735,9 @@ func (sys *System[W]) moveTo(t *workState[W], from *SysState[W], e SysEvent, env
 		}
 		sys.advance(s, mb, &running{Msg: r.Msg, Run: run, interrupted: interrupted})
 	case "crash":
+		if sys.EveryOrder {
+			sys.orders(from, &EnvEvent[W]{World: from.World, Crash: true})
+		}
 		s.World = from.World
 		s.Crashes++
 		sys.crash(s)

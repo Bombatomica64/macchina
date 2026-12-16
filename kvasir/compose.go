@@ -31,6 +31,8 @@ import (
 // its own world with every earlier stage's part taken from the sink.
 //
 // This is the whole system's exploration, without its product, when:
+//   - what one step does at once (the runs a crash cuts, the events a label carries) does the same in any order
+//     (System.EveryOrder checks it);
 //   - the stages are acyclic: an event a stage publishes reaches a member of an earlier stage, or its Carried, only to
 //     do nothing (each stage checks every event another stage published that it never hears from the stage before, in
 //     every one of its states: Stage.Ignores; that it publishes the same event itself exempts nothing, as the other
@@ -276,9 +278,20 @@ func (st *stage[W]) visitWorld(w *W, id uint32, report func(name, why string, id
 	return true
 }
 
+// outsideDone says the outside has nothing left in w. One that panics has not: the state is reported when its steps are
+// asked (safeEvents), where here it would stop the process.
+func (st *stage[W]) outsideDone(w W) (done bool) {
+	defer func() {
+		if recover() != nil {
+			done = false
+		}
+	}()
+	return st.Sys.Env == nil || len(st.Sys.Env(w)) == 0
+}
+
 // atRest records what the stage leaves in the state id, if it is at rest there for good.
 func (st *stage[W]) atRest(s *SysState[W], id uint32, ends *[]byte) {
-	if st.Obs == nil || !s.Settled() || st.Sys.Env != nil && len(st.Sys.Env(s.World)) > 0 {
+	if st.Obs == nil || !s.Settled() || !st.outsideDone(s.World) {
 		return
 	}
 	key := string(appendState(nil, st.Obs(s.World)))

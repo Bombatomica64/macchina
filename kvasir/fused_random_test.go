@@ -95,6 +95,7 @@ func hstage(seed uint64, ends, clock bool) (st Stage[rworld], apart func(rworld)
 		}
 	}
 	var ticks []edge
+	ordered := false
 	if clock {
 		r3 := rand.New(rand.NewPCG(seed, 13))
 		for i := range 1 + r3.IntN(2) {
@@ -103,6 +104,9 @@ func hstage(seed uint64, ends, clock bool) (st Stage[rworld], apart func(rworld)
 				e.kind, e.msgs = 2, append(e.msgs, Msg{Type: mover, ID: fmt.Sprint(e.j)})
 			}
 			ticks = append(ticks, e)
+		}
+		if ordered = r3.IntN(3) == 0; ordered { // the last of a step's events heard, or a dead one, stays written
+			sys.EveryOrder = true
 		}
 	}
 	before := func(w rworld) []EnvEvent[rworld] {
@@ -208,6 +212,21 @@ func hstage(seed uint64, ends, clock bool) (st Stage[rworld], apart func(rworld)
 			return w
 		}
 	}
+	if ordered {
+		carried := sys.Carried
+		sys.Carried = func(w rworld, m Msg) rworld {
+			if carried != nil {
+				w = carried(w, m)
+			}
+			switch m.Type {
+			case DeadType:
+				w.V[3] = 1
+			case "t0":
+				w.V[3] = 2
+			}
+			return w
+		}
+	}
 	a, b := r.IntN(3), r.IntN(3)
 	if r.IntN(2) == 0 {
 		v := r.IntN(3)
@@ -295,7 +314,7 @@ func hstage(seed uint64, ends, clock bool) (st Stage[rworld], apart func(rworld)
 		Same: func(a, b rworld) bool { return a.V == b.V },
 		With: func(dst, src rworld) rworld { dst.V = src.V; return dst },
 		Moves: func(e EnvEvent[rworld]) bool {
-			return slices.ContainsFunc(e.More, func(m Msg) bool { return m.Type == mover || reads })
+			return slices.ContainsFunc(e.More, func(m Msg) bool { return m.Type == mover || reads || ordered && m.Type == "t0" })
 		},
 		Audit: seed%4 == 0, OutsideFirst: seed%3 > 0, Quiet: true,
 	}
@@ -311,7 +330,7 @@ func hstage(seed uint64, ends, clock bool) (st Stage[rworld], apart func(rworld)
 }
 
 // hcount is what the comparison exercised.
-type hcount struct{ systems, refused, first, both, forgets, rescued, broken, crash, mid int }
+type hcount struct{ systems, refused, orders, first, both, forgets, rescued, broken, crash, mid int }
 
 func hdisagrees(seed uint64, ends, clock bool, c *hcount, sv *saved) error {
 	st, apart, takes := hstage(seed, ends, clock)
@@ -334,11 +353,21 @@ func hdisagrees(seed uint64, ends, clock bool, c *hcount, sv *saved) error {
 		red, rins, rkept, rerr = CheckStageKept(o, st)
 	}
 	c.systems++
-	if refused := rerr != nil && strings.Contains(rerr.Error(), "takes away"); refused || takes && planted != plantedFusedEndTakes {
+	says := func(err error, what string) bool { return err != nil && strings.Contains(err.Error(), what) }
+	const byOrder = "by their order"
+	if refused := says(rerr, "takes away"); refused || takes && planted != plantedFusedEndTakes && !says(rerr, byOrder) {
 		if !refused || !takes {
 			return fmt.Errorf("an end takes away a step that isn't an Input: %v, and refused: %v (%v)", takes, refused, rerr)
 		}
 		c.refused++
+		return nil
+	}
+	// an order that matters (EveryOrder): the fused run asks a run's steps all at once, so its violation has another name
+	if a, b := says(ferr, byOrder), says(rerr, byOrder); a || b {
+		if a != b {
+			return fmt.Errorf("an order that matters: step by step %v, fused %v (%v; %v)", a, b, ferr, rerr)
+		}
+		c.orders++
 		return nil
 	}
 	sv.add(full, red)

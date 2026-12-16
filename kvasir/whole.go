@@ -187,6 +187,10 @@ func CheckWhole[W any](o Whole, sys *System[W]) (WholeReport, error) {
 // explore is CheckWhole, and with st a stage's exploration (compose.go): each edge's label kept, the states where the
 // stage is at rest with what it leaves, the other stages' events checked ignored, and the interface built.
 func explore[W any](o Whole, sys *System[W], st *stage[W]) (WholeReport, []*Interface[W], error) {
+	if st != nil && sys.EveryOrder { // the stage's own copy: what its audiences are told is part of the check
+		own := *sys
+		own.told, sys = st.tellings, &own
+	}
 	start := time.Now()
 	if len(sys.Initial) > 1<<16 {
 		return WholeReport{}, nil, fmt.Errorf("kvasir: %d initial worlds: at most %d", len(sys.Initial), 1<<16)
