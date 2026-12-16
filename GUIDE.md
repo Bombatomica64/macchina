@@ -231,7 +231,9 @@ a state of the whole at rest. The converse holds too, so a condition at rest tha
 checked exactly.
 
 *Comes to rest.* Each stage checks it without its inputs. From any whole state, run A to rest (A's own check). Its
-labels only feed B's inputs, which are always enabled. Then let B reach rest on its own (B's check). Then deliver to A
+labels only feed B's inputs, which are always enabled. Then let B reach rest on its own (B's check). Neither run may
+spend a failure (`Faults`): the budget is one for the whole, each stage explores with a copy of it, and the other stage
+may have spent it. So a stage's check leaves out the edges that spend one, as it leaves out the inputs. Then deliver to A
 the events B published, which by (1) end at once. The whole is at rest. So the stages passing implies the whole
 passing. The converse can fail: a state of B that needs more of A's labels to come to rest is reported by B's stage,
 and the whole might still reach rest through those labels. In that one direction the stages may raise a false alarm,

@@ -41,7 +41,9 @@ import (
 //     crashes only on that label (Crashes negative).
 //
 // "Comes to rest" is checked per stage without the stage before's events (Input): once they stop, the stage reaches
-// rest on its own; the stage before always stops (its own check), so every state of the whole can reach rest.
+// rest on its own; the stage before always stops (its own check), so every state of the whole can reach rest. And
+// without spending a failure (Faults, BoundFaults): the budget is the whole's and each stage has a copy of it, so a
+// stage that reaches rest only by failing is stuck where another stage failed first.
 
 // Stage is a stage of a compositional proof.
 type Stage[W any] struct {

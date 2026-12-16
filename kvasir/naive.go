@@ -501,8 +501,8 @@ type nclass[W any] struct {
 	s     nstate[W]
 	to    []int      // the step's class
 	labs  [][]string // by step, the label for each audience
-	input []bool
-	sig   string // its steps as a set: (step, class, labels), for the bisimulation
+	input []bool     // by step, what the stage's own rest may not use: an input, a failure spent
+	sig   string     // its steps as a set: (step, class, labels), for the bisimulation
 }
 
 // a ndfa is the second checker's interface: subsets of classes, by the labels' JSON.
@@ -602,7 +602,8 @@ func (nv *naive[W]) explore(o Naive) naiveResult {
 			sig = append(sig, fmt.Sprintf("%s %s|%d|%q|%v", m.kind, m.member+" "+m.name, to, labs, st.input))
 			if first && !seen[st.edge] {
 				seen[st.edge] = true
-				c.to, c.labs, c.input = append(c.to, to), append(c.labs, labs), append(c.input, st.input)
+				c.to, c.labs = append(c.to, to), append(c.labs, labs)
+				c.input = append(c.input, st.input || st.next.Faults > s.Faults)
 			}
 		}
 		slices.Sort(sig)
@@ -663,7 +664,7 @@ func (nv *naive[W]) explore(o Naive) naiveResult {
 			res.obs[ends[i]] = true
 		}
 	}
-	// comes to rest: a fixpoint, forward (a stage's inputs aside)
+	// comes to rest: a fixpoint, forward (a stage's inputs aside, and the failures: the whole's one budget)
 	if complete {
 		rest := make([]bool, len(classes))
 		for i, c := range classes {

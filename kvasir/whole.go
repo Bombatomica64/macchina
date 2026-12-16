@@ -87,6 +87,7 @@ const (
 	plantedQueueFails = "a delivery skipped as a duplicate by its event, whatever its failures"
 	plantedMinimize   = "the interface refined once"
 	plantedNoClosure  = "the interface's subsets without their internal steps"
+	plantedOwnBudget  = "a stage comes to rest by a failure another stage may have spent"
 	// in the ignoring pass (ignoring.go)
 	plantedReplayLeaves = "the ignoring pass's states without the leaves of the exploration's tree"
 	// in the stage games (game_stages.go)
@@ -587,6 +588,9 @@ func explore[W any](o Whole, sys *System[W], st *stage[W]) (WholeReport, []*Inte
 					if st != nil {
 						var in bool
 						ids, in = st.edge(e, env, out, fs.World, s2.World, ids)
+						// a failure is the whole's budget, not the stage's: another stage may have spent it, so the stage
+						// must come to rest without it, as without its inputs
+						in = in || s2.Faults > fs.Faults && planted != plantedOwnBudget
 						labs, inputs = append(labs, slices.Clone(ids)), append(inputs, in)
 					}
 					return len(out) > 0
@@ -747,9 +751,9 @@ func explore[W any](o Whole, sys *System[W], st *stage[W]) (WholeReport, []*Inte
 	ends = nil
 
 	// comes to rest: backwards from every settled state, over the expanded nodes' edges (in a stage, without the
-	// stage before's events: it comes to rest on its own once they stop, compose.go). Spilled, by passes over the
-	// records instead (restByPasses): the predecessors, four bytes an edge read at random, are past the page cache of
-	// a world of billions of edges
+	// stage before's events and without spending a failure: it comes to rest on its own once they stop, whatever the
+	// other stages spent, compose.go). Spilled, by passes over the records instead (restByPasses): the predecessors, four
+	// bytes an edge read at random, are past the page cache of a world of billions of edges
 	if rep.Complete && sp.on() {
 		rest := restByPasses(n, nodes, recs)
 		settled, stuck, stuckN := restStuck(n, nodes, workers, func(i int) bool { return rest[i/64]&(1<<(i%64)) != 0 })
