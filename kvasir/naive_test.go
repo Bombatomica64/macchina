@@ -166,6 +166,9 @@ func (m rmember) member() Member[rworld] {
 		}
 		return w
 	}
+	if !slices.ContainsFunc(slices.Concat(m.prog[0], m.prog[1]), func(op rop) bool { return op.kind == "lock" }) { // a host with nothing to release
+		return Join(m.consumer(), load, effect)
+	}
 	return JoinEnd(m.consumer(), load, effect, end)
 }
 
@@ -361,7 +364,7 @@ func rstage(seed uint64) Stage[rworld] {
 	if r.IntN(3) == 0 {
 		st.Ignores = append(st.Ignores, Msg{Type: "nobody's", ID: "other"})
 	}
-	if r.IntN(3) == 0 {
+	if r.IntN(3) == 0 && st.Obs == nil { // the last stage's only
 		st.Harmless = func(before, after rworld) bool { return after.V[2] >= before.V[2] && after.V[3] == before.V[3] }
 	}
 	if r.IntN(2) == 0 {
@@ -615,7 +618,7 @@ func TestTheSecondCheckerSeesAPlantedMistake(t *testing.T) {
 		plantedReplayLeaves} {
 		planted = p
 		caught := -1
-		for seed := range uint64(200) {
+		for seed := range uint64(2000) {
 			var err error
 			var complete bool
 			if !small(rsystem(seed)) || !small(rstage(seed).Sys) {

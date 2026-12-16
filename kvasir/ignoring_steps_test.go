@@ -143,7 +143,7 @@ func TestIgnoresWhatKillsAHarmlessEvent(t *testing.T) {
 	dead := gmember("dead", []string{DeadType}, func(gaps) []Out { return []Out{Do("note", nil)} }, nil,
 		func(w gapw, _ gaps, _ Out) gapw { w.Bad = true; return w }, nil)
 	sys := System[gapw]{Name: "a harmless event dead", Members: []Member[gapw]{page, dead}, Initial: []gapw{{}},
-		Invariants: invBad, BoundFaults: true}
+		Invariants: invBad, BoundFaults: true, IdleCrash: true}
 	harmless := func(_, after gapw) bool { return !after.Bad }
 	s, w := stageAndWhole(t, sys, []Msg{{Type: "x", ID: "x"}}, harmless)
 	refused(t, s, w)

@@ -20,7 +20,7 @@ func BenchmarkStageIgnores(b *testing.B) {
 			continue
 		}
 		st.Ignores = otherIgnores(st)
-		if seed%2 == 0 && st.Harmless == nil {
+		if seed%2 == 0 && st.Obs == nil && st.Harmless == nil {
 			st.Harmless = func(before, after rworld) bool { return after.V[2] >= before.V[2] && after.V[3] == before.V[3] }
 		}
 		stages = append(stages, st)

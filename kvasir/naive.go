@@ -453,9 +453,6 @@ func (nv *naive[W]) ignored(w W, m Msg) error {
 	s := nstate[W]{World: w, Queues: map[string][]queued{}, Running: map[string]nrun{}}
 	var out []sent[W]
 	nv.carry(&s, m, &out)
-	if nv.st.Harmless != nil {
-		return nv.ignoredHarmlessly(w, s, 0)
-	}
 	if jsonKey(s.World) != jsonKey(w) {
 		return errors.New("it changes the world as it is carried")
 	}
@@ -473,40 +470,6 @@ func (nv *naive[W]) ignored(w W, m Msg) error {
 			case jsonKey(n.World) != jsonKey(w):
 				return fmt.Errorf("%s's run of it changes the world", mb.name)
 			}
-		}
-	}
-	return nil
-}
-
-// ignoredHarmlessly runs an ignored event's runs every way they may go, the crashes too, each world on the
-// way left as it was or changed harmlessly.
-func (nv *naive[W]) ignoredHarmlessly(w W, s nstate[W], depth int) error {
-	if depth > 1000 {
-		return errors.New("a run of it doesn't end")
-	}
-	if jsonKey(s.World) != jsonKey(w) && !nv.st.Harmless(w, s.World) {
-		return errors.New("it changes the world")
-	}
-	ms := nv.moves(s, true)
-	if len(ms) == 0 {
-		if len(s.Running) > 0 {
-			return errors.New("a run of it is stuck")
-		}
-		return nil
-	}
-	if len(s.Running) > 0 && s.Crashes < max(nv.st.IgnoredCrashes, 1) {
-		ms = append(ms, nmove{kind: "crash"})
-	}
-	for _, m := range ms {
-		st := nv.take(s, m)
-		if st.err != nil {
-			return st.err
-		}
-		if len(st.sent) > 0 {
-			return fmt.Errorf("a run of it published %s", st.sent[0].msg.Type)
-		}
-		if err := nv.ignoredHarmlessly(w, st.next, depth+1); err != nil {
-			return err
 		}
 	}
 	return nil
@@ -544,6 +507,10 @@ func (nv *naive[W]) explore(o Naive) naiveResult {
 	res := naiveResult{labels: map[string]bool{}, published: map[string]bool{}, obs: map[string]bool{}}
 	maxStates := cmp.Or(o.MaxStates, 500_000)
 	broken := map[string]bool{}
+	var h *harm[W]
+	if nv.st != nil && nv.st.Harmless != nil {
+		h = newHarm(nv.st)
+	}
 	var classes []*nclass[W]
 	classOf := map[string]int{}
 	rawOf := map[string]bool{}
@@ -665,8 +632,13 @@ func (nv *naive[W]) explore(o Naive) naiveResult {
 		if nv.st == nil {
 			continue
 		}
+		if h != nil && len(nv.st.Ignores) > 0 { // the explorer's own check: this one has none of its own
+			if h.check(c.s.sysState()) != nil {
+				broken["ignores harmlessly"] = true
+			}
+		}
 		for _, m := range nv.st.Ignores {
-			if nv.ignored(w, m) != nil {
+			if h == nil && nv.ignored(w, m) != nil {
 				broken["ignores "+m.Type+" "+m.ID] = true
 			}
 		}

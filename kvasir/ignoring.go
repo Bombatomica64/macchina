@@ -48,6 +48,12 @@ func (e *Explored[W]) CheckIgnores(o Whole, ignores []Msg) (WholeReport, error) 
 		return WholeReport{}, err
 	}
 	defer release(e.sp, off)
+	var h *harm[W]
+	if e.stage.Harmless != nil {
+		st := e.stage
+		st.Ignores = ignores
+		h = newHarm(&st)
+	}
 	// by chunks of nodes at once: a parent's count and its next place taken atomically (its children may be in
 	// several chunks), then each parent's children sorted, so they are in the order of their ids as one pass makes them
 	parallelRange(n, workers, func(lo, hi int) {
@@ -170,9 +176,13 @@ func (e *Explored[W]) CheckIgnores(o Whole, ignores []Msg) (WholeReport, error) 
 					fs := f.s.unpack()
 					sc.wb = sc.worldBytes(sc.wb, fs.World)
 					fp := fingerprint{maphash.Bytes(s1, sc.wb), maphash.Bytes(s2, sc.wb) | 1}
-					if _, isNew, _ := worlds[fp[0]%seenShards].lookup(fp, func() uint32 { return 0 }); isNew {
+					if h != nil {
+						if err := h.check(fs); err != nil {
+							report("ignores harmlessly", err.Error(), f.id)
+						}
+					} else if _, isNew, _ := worlds[fp[0]%seenShards].lookup(fp, func() uint32 { return 0 }); isNew {
 						for _, m := range ignores {
-							if err := sys.ignores(fs.World, sc, m, e.stage.Harmless, e.stage.IgnoredCrashes); err != nil {
+							if err := sys.ignores(fs.World, sc, m); err != nil {
 								report("ignores "+m.Type+" "+m.ID, err.Error(), f.id)
 							}
 						}
