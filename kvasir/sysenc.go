@@ -62,7 +62,17 @@ func (e *sysEncoder[W]) append(b []byte, s *SysState[W], keys *[]string) []byte 
 		}
 	}
 	b = binary.AppendVarint(b, int64(s.Crashes))
-	return binary.AppendVarint(b, int64(s.Faults))
+	b = binary.AppendVarint(b, int64(s.Faults))
+	b = binary.AppendVarint(b, int64(s.Lost))
+	if len(s.Sent) == 0 { // omitempty
+		return append(b, 0)
+	}
+	b = append(b, 1)
+	b = binary.AppendUvarint(b, uint64(len(s.Sent)))
+	for _, k := range s.Sent {
+		b = appendString(b, k)
+	}
+	return b
 }
 
 // appendRun writes a run (an any) as the reflected encoder writes an interface: its dynamic type's id, then its value.

@@ -295,6 +295,12 @@ func explore[W any](o Whole, sys *System[W], st *stage[W]) (WholeReport, []*Inte
 	if len(sys.Initial) > 1<<16 {
 		return WholeReport{}, nil, fmt.Errorf("kvasir: %d initial worlds: at most %d", len(sys.Initial), 1<<16)
 	}
+	if err := sys.busOK(st != nil); err != nil {
+		return WholeReport{}, nil, err
+	}
+	if o.Reduce && !sys.busPlain() {
+		return WholeReport{}, nil, fmt.Errorf("kvasir: %s: Reduce doesn't know Drops nor LostAcks", sys.Name)
+	}
 	maxStates := cmp.Or(o.MaxStates, 50_000_000)
 	workers := cmp.Or(o.Workers, runtime.GOMAXPROCS(0))
 	s1, s2 := maphash.MakeSeed(), maphash.MakeSeed()

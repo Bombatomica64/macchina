@@ -66,6 +66,17 @@ type System[W any] struct {
 	// the code itself makes it fail (a command with errors only). Crashes stay: the pods are ours. For the intents
 	// (GUIDE.md, intents), what the system must do when nothing outside it breaks.
 	Reliable bool
+	// Drops lets the bus drop a member's publish of an event published before (the same Type and ID), telling it that it
+	// was published: JetStream's duplicate window, for a publisher that doesn't read the answer's Duplicate. The model
+	// has no time, so a drop may come at any moment after the first: what holds so holds with any window; what breaks
+	// may need a publish again within the window, which the timings may rule out (its path says which two publishes).
+	// The state keeps what was published (its Type and ID), so states that differ only by it are apart. Not for a stage:
+	// it doesn't see every event the others published.
+	Drops bool
+	// LostAcks is how many times, anywhere, the ack of a run that ended well may be lost: all the run did is done, and
+	// its event comes back with a delivery more. Without it a run's end and its ack are one step, and no crash falls
+	// between them. Each counts as a delivery: with MaxDeliver at most Crashes + LostAcks, they alone kill an event.
+	LostAcks int
 	// Fault, if set, says which facts besides an error are the outside failing (a download cut short, a store's fault
 	// a command reports in its fact): each is a failure as an error is, counted and bounded by Faults where they are,
 	// and none where Reliable (unless the command can't come out otherwise). nil: only errors.
@@ -252,6 +263,11 @@ type SysState[W any] struct {
 	Running map[string]*running `json:"running,omitempty"`
 	Crashes int                 `json:"crashes,omitempty"`
 	Faults  int                 `json:"faults,omitempty"` // the failures so far, where they are bounded
+	Lost    int                 `json:"lost,omitempty"`   // the acks lost so far (System.LostAcks)
+	// Sent is what was published so far, by type and id, in order (System.Drops)
+	Sent []string `json:"sent,omitempty"`
+	// lose: the step under way loses the ack of the run it ends (not encoded: it lasts one step)
+	lose bool
 	// sent, if set, collects what a step publishes, each with the world before it was carried (compose.go)
 	sent *[]sent[W]
 }
@@ -317,6 +333,12 @@ func (sys *System[W]) publish(s *SysState[W], m Msg) {
 	if s.sent != nil {
 		*s.sent = append(*s.sent, sent[W]{before: s.World, msg: m})
 	}
+	if sys.Drops {
+		k := sentKey(m.Type, m.ID)
+		if i, ok := slices.BinarySearch(s.Sent, k); !ok {
+			s.Sent = slices.Insert(slices.Clone(s.Sent), i, k)
+		}
+	}
 	if sys.Carried != nil {
 		s.World = sys.Carried(s.World, m)
 	}
@@ -326,6 +348,20 @@ func (sys *System[W]) publish(s *SysState[W], m Msg) {
 		}
 	}
 }
+
+// sentKey is an event in SysState.Sent.
+func sentKey(typ, id string) string { return typ + " " + id }
+
+// busOK says the bus's options fit the system; stage: it is one stage of a composition.
+func (sys *System[W]) busOK(stage bool) error {
+	if sys.Drops && stage {
+		return fmt.Errorf("kvasir: %s: Drops is not for a stage, which doesn't see every event published", sys.Name)
+	}
+	return nil
+}
+
+// busPlain says the bus is the plain one: neither Drops nor LostAcks.
+func (sys *System[W]) busPlain() bool { return !sys.Drops && sys.LostAcks == 0 }
 
 func (sys *System[W]) maxDeliver() int { return cmp.Or(sys.MaxDeliver, 2) }
 
@@ -343,11 +379,14 @@ func (sys *System[W]) finish(s *SysState[W], name string, e Ended) {
 	if mb.end != nil {
 		s.World = mb.end(s.World, r.Run, e)
 	}
-	if !e.Failed {
+	if !e.Failed && !s.lose {
 		return
 	}
 	qn := mb.qname()
 	q := r.Msg
+	if !e.Failed { // ended well, its ack lost: back with a delivery more
+		s.Lost++
+	}
 	if e.Waited && !e.Crashed {
 		s.Queues[qn] = append(s.Queues[qn], q)
 		return
@@ -419,6 +458,11 @@ func (sys *System[W]) eventsIn(s SysState[W], env []EnvEvent[W]) []SysEvent {
 			if faults {
 				evs = append(evs, SysEvent{Kind: "answer", Member: mb.name, Index: 1, Name: Error + ":" + t})
 			}
+			if arg, _ := cmd.Payload.(PublishArg); sys.Drops {
+				if _, ok := slices.BinarySearch(s.Sent, sentKey(t, arg.ID)); ok {
+					evs = append(evs, SysEvent{Kind: "answer", Member: mb.name, Index: 2, Name: "dropped:" + t})
+				}
+			}
 			continue
 		}
 		outs := mb.effect(s.World, r.Run, cmd)
@@ -432,6 +476,16 @@ func (sys *System[W]) eventsIn(s SysState[W], env []EnvEvent[W]) []SysEvent {
 				continue
 			}
 			evs = append(evs, SysEvent{Kind: "answer", Member: mb.name, Index: i, Name: cmd.Name + ":" + o.Fact.Name})
+		}
+	}
+	if s.Lost < sys.LostAcks { // each step that may end a run, its ack lost: kept only where it does (moveIn)
+		for _, e := range slices.Clone(evs) {
+			if e.Kind == "deliver" || e.Kind == "answer" {
+				e.Kind, e.Name = lostAck+e.Kind, e.Name+", its ack lost"
+				if sys.move(s, e).Lost > s.Lost {
+					evs = append(evs, e)
+				}
+			}
 		}
 	}
 	if s.Crashes < cmp.Or(sys.Crashes, 1) && (len(s.Running) > 0 || sys.IdleCrash) {
@@ -466,10 +520,19 @@ func (sys *System[W]) step(s SysState[W], e SysEvent) (SysState[W], []Out) {
 	return s, out
 }
 
+// lostAck begins the kind of a step whose run ends and loses its ack (System.LostAcks).
+const lostAck = "lost ack: "
+
 func (sys *System[W]) move(s SysState[W], e SysEvent) SysState[W] { return sys.moveIn(s, e, nil) }
 
 // moveIn is move, with env the outside's events in s (envOf), or nil to compute them.
 func (sys *System[W]) moveIn(s SysState[W], e SysEvent, env []EnvEvent[W]) SysState[W] {
+	if k, ok := strings.CutPrefix(e.Kind, lostAck); ok {
+		e.Kind, s.lose = k, true
+		s = sys.moveIn(s, e, env)
+		s.lose = false
+		return s
+	}
 	s = s.clone()
 	switch e.Kind {
 	case "env":
@@ -511,6 +574,8 @@ func (sys *System[W]) moveIn(s SysState[W], e SysEvent, env []EnvEvent[W]) SysSt
 			if e.Index == 0 {
 				arg, _ := cmd.Payload.(PublishArg)
 				sys.publish(&s, Msg{Type: t, ID: arg.ID, Data: arg.Data})
+				fact = Fact(Published, nil)
+			} else if e.Index == 2 { // dropped as a duplicate, and the publisher told it is published
 				fact = Fact(Published, nil)
 			} else {
 				fact = Fact(Error, "publish failed")
@@ -605,6 +670,9 @@ func (sys *System[W]) Check() (SysReport, error) {
 			return SysReport{}, fmt.Errorf("kvasir: %s: two members named %s", sys.Name, mb.name)
 		}
 		names[mb.name] = true
+	}
+	if err := sys.busOK(false); err != nil {
+		return SysReport{}, err
 	}
 	for _, mb := range sys.Members {
 		if o := sys.member(mb.shares); mb.shares != "" && (o == nil || o.shares != "" || !slices.Equal(o.takes, mb.takes)) {

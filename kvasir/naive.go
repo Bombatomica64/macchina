@@ -851,6 +851,9 @@ func joinDisagree(name string, errs []string) error {
 // can't come to rest, completeness) or where the multiset reduction isn't sound (Naive.Raw).
 func ConfirmWhole[W any](n Naive, o Whole, sys *System[W]) (WholeReport, NaiveReport, error) {
 	rep, err := CheckWhole(o, sys)
+	if !sys.busPlain() {
+		return rep, NaiveReport{}, errors.Join(err, fmt.Errorf("kvasir: %s: the second checker has neither Drops nor LostAcks", sys.Name))
+	}
 	nv := &naive[W]{sys: sys}
 	res := nv.explore(n)
 	if d := compareReports(sys, rep, res.rep); d != nil {
@@ -879,6 +882,9 @@ func ConfirmStageKept[W any](n Naive, o Whole, s Stage[W]) (WholeReport, []*Inte
 func confirmStage[W any](n Naive, o Whole, s Stage[W], keep bool) (WholeReport, []*Interface[W], NaiveReport,
 	*Explored[W], error) {
 	rep, ifaces, kept, err := checkStage(o, s, keep)
+	if !s.Sys.busPlain() {
+		return rep, ifaces, NaiveReport{}, kept, errors.Join(err, fmt.Errorf("kvasir: %s: the second checker has neither Drops nor LostAcks", s.Sys.Name))
+	}
 	nv := &naive[W]{sys: s.Sys, st: &s}
 	res := nv.explore(n)
 	var errs []string
