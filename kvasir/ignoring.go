@@ -153,7 +153,7 @@ func (e *Explored[W]) CheckIgnores(o Whole, ignores []Msg) (WholeReport, error) 
 		stack = append(stack, wframe[W]{s: packedState[W]{s: SysState[W]{World: sys.Initial[nodes.at(r).root]}}, id: r})
 	}
 	// the worlds checked: the checks read only the world, and many states share one (their queues, their runs apart)
-	var worlds [seenShards]seenShard
+	worlds := newSeenTable(0)
 	s1, s2 := maphash.MakeSeed(), maphash.MakeSeed()
 	var wg sync.WaitGroup
 	for range workers {
@@ -192,7 +192,7 @@ func (e *Explored[W]) CheckIgnores(o Whole, ignores []Msg) (WholeReport, error) 
 						if err := h.check(fs); err != nil {
 							report("ignores harmlessly", err.Error(), f.id)
 						}
-					} else if _, isNew, _ := worlds[fp[0]%seenShards].lookup(fp, func() uint32 { return 0 }); isNew {
+					} else if _, isNew, _ := worlds.lookup(fp, func() uint32 { return 0 }); isNew {
 						for _, m := range ignores {
 							if err := sys.ignores(fs.World, sc, m); err != nil {
 								report("ignores "+m.Type+" "+m.ID, err.Error(), f.id)
@@ -251,14 +251,17 @@ func (e *Explored[W]) CheckIgnores(o Whole, ignores []Msg) (WholeReport, error) 
 }
 
 // checkedWorlds are the worlds whose ignored events a stage's exploration checked, by fingerprint (a state's check
-// reads only its world, stage.visit), in shards as the explorer's seen states (seenShard), with its memory bounded: a
+// reads only its world, stage.visit), in shards as the explorer's seen states (seenTable) but each with a lock, with its memory bounded: a
 // shard full forgets what it had and starts again, and a world forgotten is only checked again, to the same verdict
 // (the models' steps are pure). At most checkedMax fingerprints, 16 bytes each, in all.
 type checkedWorlds struct {
-	shards [seenShards]checkedShard
+	shards [checkedShards]checkedShard
 }
 
-const checkedMax = 1 << 22 // 64 MB
+const (
+	checkedMax    = 1 << 22 // 64 MB
+	checkedShards = 256
+)
 
 type checkedShard struct {
 	mu   sync.Mutex
@@ -269,12 +272,12 @@ type checkedShard struct {
 
 // add says f is new, adding it.
 func (c *checkedWorlds) add(f fingerprint) bool {
-	sh := &c.shards[f[0]%seenShards]
+	sh := &c.shards[f[0]%checkedShards]
 	sh.mu.Lock()
 	defer sh.mu.Unlock()
 	if 4*(sh.used+1) > 3*len(sh.fps) {
 		n := max(2*len(sh.fps), 64)
-		if n > checkedMax/seenShards { // full: forget
+		if n > checkedMax/checkedShards { // full: forget
 			n = len(sh.fps)
 			clear(sh.fps)
 			sh.used = 0

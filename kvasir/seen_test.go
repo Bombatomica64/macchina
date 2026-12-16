@@ -1,14 +1,20 @@
 package kvasir
 
 import (
+	"cmp"
+	"encoding/binary"
 	"math/bits"
 	"math/rand/v2"
+	"os"
+	"runtime"
+	"strconv"
 	"sync"
+	"sync/atomic"
 	"testing"
 )
 
 // wholeShard is the table the explorer had: every bit of the fingerprint in the slot (16 bytes) and the id apart (4),
-// grown by a quarter at four fifths full. Kept here as what the compact table (seenShard) must answer like.
+// grown by a quarter at four fifths full. Kept here as what the compact table (seenTable) must answer like.
 type wholeShard struct {
 	mu   sync.Mutex
 	fps  []fingerprint
@@ -83,152 +89,363 @@ func seenFingerprints(n int, seed uint64) []fingerprint {
 	return fps[:n]
 }
 
-// The compact table gives every fingerprint the answer the table of whole fingerprints gave: new or seen, and the id
-// it was added with. The fingerprints here differ in a part the slot keeps (its key, its tag, its shard); two that
-// differ only in the 24 bits it drops are one to it, the chance the collision bound counts (GUIDE.md).
+// The table gives every fingerprint the answer the table of whole fingerprints gave: new or seen, and the id it was
+// added with. The fingerprints here differ in a part the slot keeps (its key, its tag, its shard); two that differ only
+// in the 20 bits it drops are one to it, the chance the collision bound counts (GUIDE.md).
 func TestTheCompactTableAnswersAsTheTableOfWholeFingerprints(t *testing.T) {
 	n := 2_000_000
 	if testing.Short() || raceOn { // the race detector's lookups take twenty times as long
 		n = 200_000
 	}
-	for _, limit := range []int{0, n / seenShards * 5 / 4} { // without a limit, and one the fingerprints nearly fill
-		whole := make([]wholeShard, seenShards)
-		seen := make([]seenShard, seenShards)
-		for i := range seen {
-			seen[i].first, seen[i].limit = 1024+i, limit
-		}
+	for _, maxHeap := range []uint64{0, uint64(n) * seenSlot * 5 / 4 * 16 / 15} { // no limit, and one the fingerprints nearly fill
+		whole := make([]wholeShard, 256)
+		seen := newSeenTable(maxHeap)
 		var nextWhole, nextSeen uint32
-		for k, f := range seenFingerprints(n, uint64(limit)) {
-			id, isNew := whole[f[0]%seenShards].lookup(f, func() uint32 { nextWhole++; return nextWhole - 1 })
-			got, gotNew, ok := seen[f[0]%seenShards].lookup(f, func() uint32 { nextSeen++; return nextSeen - 1 })
+		for k, f := range seenFingerprints(n, maxHeap) {
+			got, gotNew, ok := seen.lookup(f, func() uint32 { nextSeen++; return nextSeen - 1 })
 			if !ok {
-				if limit == 0 {
+				if maxHeap == 0 {
 					t.Fatalf("fingerprint %d: the table without a limit is full", k)
 				}
 				break // full at its limit: every answer before it was the same
 			}
+			id, isNew := whole[f[0]%256].lookup(f, func() uint32 { nextWhole++; return nextWhole - 1 })
 			if got != id || gotNew != isNew {
 				t.Fatalf("limit %d, fingerprint %d (%x): id %d new %v, the table of whole fingerprints said id %d new %v",
-					limit, k, f, got, gotNew, id, isNew)
+					maxHeap, k, f, got, gotNew, id, isNew)
 			}
 		}
-		slots, used := 0, 0
-		for i := range seen {
-			slots, used = slots+len(seen[i].tab)/seenSlot, used+seen[i].used
-			if limit > 0 && len(seen[i].tab)/seenSlot > limit {
-				t.Errorf("shard %d has %d slots, past its limit of %d", i, len(seen[i].tab)/seenSlot, limit)
-			}
+		slots, used := seen.size()
+		if maxHeap > 0 && slots*seenSlot > int(maxHeap) {
+			t.Errorf("%d slots, past %d bytes", slots, maxHeap)
 		}
 		if used != int(nextSeen) {
-			t.Errorf("limit %d: %d slots used for %d fingerprints", limit, used, nextSeen)
+			t.Errorf("limit %d: %d slots used for %d fingerprints", maxHeap, used, nextSeen)
 		}
-		t.Logf("limit %d: %d fingerprints in %d slots", limit, used, slots)
+		t.Logf("limit %d: %d fingerprints in %d slots", maxHeap, used, slots)
 	}
 }
 
-// A shard at its limit takes fingerprints until it is seven eighths full, then refuses: it neither grows past the
-// limit nor searches a full table for ever. What it took it still finds, each with its id.
+// A shard at its limit takes fingerprints until it is seven eighths full, then refuses a new one: it neither grows past
+// the limit nor searches a full table for ever. What it took it still finds, each with its id.
 func TestAShardAtItsLimitRefuses(t *testing.T) {
-	for _, limit := range []int{1024, 2000, 5000, 100_000} {
+	for _, limit := range []int{64, 1024, 2000, 5000, 100_000} {
 		sh := seenShard{limit: limit}
 		fps := seenFingerprints(2*limit, uint64(limit))
 		for i := range fps {
-			fps[i][0] &^= 0xff // one shard's
+			fps[i][0] &^= seenShards - 1 // one shard's
 		}
 		ids := map[fingerprint]uint32{}
+		refused := false
 		for _, f := range fps {
 			id, isNew, ok := sh.lookup(f, func() uint32 { return uint32(len(ids)) })
 			if !ok {
-				break
+				refused = true
+				if _, was := ids[f]; was {
+					t.Fatalf("limit %d: full, and it doesn't find what it has", limit)
+				}
+				continue
 			}
 			if isNew {
+				if refused {
+					t.Fatalf("limit %d: it took a fingerprint after it refused one", limit)
+				}
 				ids[f] = id
 			}
 		}
-		if slots := len(sh.tab) / seenSlot; slots != limit || len(ids) != sh.room || 8*sh.room > 7*limit ||
-			8*(sh.room+8) < 7*limit {
-			t.Errorf("limit %d: %d slots, %d taken, room for %d", limit, slots, len(ids), sh.room)
+		tab := sh.tab.Load()
+		if int(tab.n) != limit || len(ids) != int(tab.room) || 8*int(tab.room) > 7*limit || 8*(int(tab.room)+8) < 7*limit {
+			t.Errorf("limit %d: %d slots, %d taken, room for %d", limit, tab.n, len(ids), tab.room)
 		}
 		for f, id := range ids {
-			if got, isNew, ok := sh.lookup(f, nil); ok && (isNew || got != id) {
+			if got, isNew, ok := sh.lookup(f, nil); !ok || isNew || got != id {
 				t.Fatalf("limit %d: %x has id %d new %v, added with %d", limit, f, got, isNew, id)
 			}
 		}
 	}
 }
 
-// BenchmarkSeen is the two tables under an exploration's lookups (each state added, then eight seen ones looked up at
-// random, by four workers): the time of a lookup, and the table's bytes a state when it ends.
+// Many workers at once on the same fingerprints, few shards, so they meet on a slot, on a state being numbered (the
+// numbering, between a slot's two writes, stops its worker at random) and on growths: each fingerprint is numbered once,
+// every worker gets its one id, and the ids are the first integers. With a limit, the same for what the table took.
+// Under the race detector too.
+func TestTheTableByManyWorkersAtOnce(t *testing.T) {
+	n, rounds, workers := 60_000, 12, 8
+	if testing.Short() || raceOn {
+		n, rounds = 15_000, 6
+	}
+	for round := range rounds {
+		seen := newSeenTable(0)
+		shards := uint64(1) << (round % 4) // one to eight
+		for i := range seen.shards {
+			seen.shards[i].first = 8 + round // many growths
+			if round%3 == 2 {
+				seen.shards[i].limit = n / int(shards) / 3
+			}
+		}
+		fps := seenFingerprints(n, uint64(round))
+		for i := range fps {
+			fps[i][0] = fps[i][0]&^(seenShards-1) | fps[i][0]%shards
+		}
+		distinct := map[fingerprint]bool{}
+		for _, f := range fps {
+			f[0] &= 1<<(seenShardBits+32) - 1 // what a slot keeps
+			distinct[f] = true
+		}
+		var count atomic.Uint32
+		var added atomic.Int64
+		got := make([][]int64, workers)
+		var wg sync.WaitGroup
+		for w := range workers {
+			got[w] = make([]int64, n)
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				r := rand.New(rand.NewPCG(uint64(w), uint64(round)))
+				next := func() uint32 {
+					if r.IntN(64) == 0 {
+						runtime.Gosched()
+					}
+					return count.Add(1) - 1
+				}
+				at := r.IntN(n)
+				if w%2 == 0 {
+					at = 0 // half of them side by side, the others apart
+				}
+				for k := range n {
+					i := (at + k) % n
+					seen.touch(fps[i])
+					id, isNew, ok := seen.lookup(fps[i], next)
+					if isNew {
+						added.Add(1)
+					}
+					got[w][i] = int64(id)
+					if !ok {
+						got[w][i] = -1
+					}
+				}
+			}()
+		}
+		wg.Wait()
+		slots, used := seen.size()
+		if int(count.Load()) != used || int(added.Load()) != used || used > slots {
+			t.Fatalf("round %d: %d numbered, %d said new, %d used of %d slots", round, count.Load(), added.Load(), used, slots)
+		}
+		limited := round%3 == 2
+		if !limited && used != len(distinct) {
+			t.Fatalf("round %d: %d fingerprints in the table, %d distinct", round, used, len(distinct))
+		}
+		ids := make([]fingerprint, used)
+		for i, f := range fps {
+			f[0] &= 1<<(seenShardBits+32) - 1
+			id, isNew, ok := seen.lookup(f, func() uint32 { t.Fatal("numbered after the end"); return 0 })
+			if !ok && limited {
+				continue
+			}
+			if !ok || isNew || int(id) >= used || ids[id] != (fingerprint{}) && ids[id] != f {
+				t.Fatalf("round %d: %x has id %d (new %v, ok %v), which is %x's", round, f, id, isNew, ok, ids[id])
+			}
+			ids[id] = f
+			for w := range workers {
+				if g := got[w][i]; g != int64(id) && !(limited && g == -1) {
+					t.Fatalf("round %d: worker %d got id %d for %x, it is %d", round, w, g, f, id)
+				}
+			}
+		}
+		for id, f := range ids {
+			if f == (fingerprint{}) {
+				t.Fatalf("round %d: no fingerprint has id %d", round, id)
+			}
+		}
+	}
+}
+
+// lockedShard is the table the explorer had until this one: the same slots, each shard (256) with a lock. Kept for
+// BenchmarkSeen.
+const lockedShards = 256
+
+const lockedSlot = 16 // the key (8), the id (4), the tag (4)
+
+type lockedShard struct {
+	mu    sync.Mutex
+	tab   []byte
+	used  int
+	room  int                    // the slots it may use before it grows
+	first int                    // its first size, in slots (0: 1024)
+	limit int                    // the most slots it may have (0: no limit)
+	view  atomic.Pointer[[]byte] // tab as it is now, for touch: set at each growth
+}
+
+// touch reads, without the lock, the slot where f's search starts, so the table's memory a lookup reads is in the
+// cache when it does: a worker touches each of a state's successors' slots first, then looks them up, and the reads,
+// independent, overlap (a lookup alone waits for its read: the table is gigabytes, read at random). The word read is
+// only returned, never used: a growth (view is the table before it, kept until no touch holds it) or a write under the
+// lock at the same time only reads something stale. Not under the race detector, where it is a read the detector
+// would report (raceOn).
+func (sh *lockedShard) touch(f fingerprint) uint64 {
+	if raceOn {
+		return 0
+	}
+	v := sh.view.Load()
+	if v == nil {
+		return 0
+	}
+	t := *v
+	return uint64(t[slot(f[1], uint64(len(t)/lockedSlot))*lockedSlot])
+}
+
+// lookup finds f, or adds it with the id next gives, under the shard's lock; not ok: the shard is at its limit and
+// full.
+func (sh *lockedShard) lookup(f fingerprint, next func() uint32) (id uint32, isNew, ok bool) {
+	key, tag := f[1], uint32(f[0]>>8)
+	sh.mu.Lock()
+	defer sh.mu.Unlock()
+	if sh.used >= sh.room && !sh.grow() {
+		return 0, false, false
+	}
+	t := sh.tab
+	for i := slot(key, uint64(len(t)/lockedSlot)) * lockedSlot; ; {
+		s := t[i : i+lockedSlot : i+lockedSlot]
+		switch k := binary.LittleEndian.Uint64(s); {
+		case k == key && binary.LittleEndian.Uint32(s[12:]) == tag:
+			return binary.LittleEndian.Uint32(s[8:]), false, true
+		case k == 0:
+			id := next()
+			binary.LittleEndian.PutUint64(s, key)
+			binary.LittleEndian.PutUint32(s[8:], id)
+			binary.LittleEndian.PutUint32(s[12:], tag)
+			sh.used++
+			return id, true, true
+		}
+		if i += lockedSlot; i == uint64(len(t)) {
+			i = 0
+		}
+	}
+}
+
+// grow makes room for one more, or says there is none (the shard is at its limit, seven eighths full).
+func (sh *lockedShard) grow() bool {
+	old := sh.tab
+	was := len(old) / lockedSlot
+	n := max(was+was/4, cmp.Or(sh.first, 1024))
+	sh.room = n / 5 * 4
+	if sh.limit > 0 && n >= sh.limit {
+		n = max(sh.limit, was)
+		sh.room = n / 8 * 7
+		if sh.used >= sh.room {
+			return false
+		}
+		if n == was {
+			return true
+		}
+	}
+	t := make([]byte, n*lockedSlot)
+	for o := 0; o < len(old); o += lockedSlot {
+		s := old[o : o+lockedSlot : o+lockedSlot]
+		k := binary.LittleEndian.Uint64(s)
+		if k == 0 {
+			continue
+		}
+		i := slot(k, uint64(n)) * lockedSlot
+		for binary.LittleEndian.Uint64(t[i:]) != 0 {
+			if i += lockedSlot; i == uint64(len(t)) {
+				i = 0
+			}
+		}
+		copy(t[i:i+lockedSlot], s)
+	}
+	sh.tab = t
+	sh.view.Store(&t)
+	return true
+}
+
+// BenchmarkSeen is the two tables under an exploration's lookups: each state added, then SEEN_HITS (11) seen ones looked up
+// at random, touched first as the explorer does, a state's successors at once; by GOMAXPROCS workers, SEEN_STATES (20M)
+// states. The time of a lookup on each worker, and the table's bytes a state when it ends.
 //
 //	go test -run '^$' -bench Seen -benchtime 1x ./kvasir/
 func BenchmarkSeen(b *testing.B) {
-	const n, hits, workers = 40_000_000, 8, 4
-	fp := func(k uint64) fingerprint {
-		r := rand.New(rand.NewPCG(k, 7))
-		return fingerprint{r.Uint64(), r.Uint64() | 1}
+	env := func(name string, or int) int {
+		if v, err := strconv.Atoi(os.Getenv(name)); err == nil {
+			return v
+		}
+		return or
 	}
-	run := func(b *testing.B, look func(f fingerprint, id uint32) uint32, size func() int) {
+	n, hits, workers := env("SEEN_STATES", 20_000_000), env("SEEN_HITS", 11), runtime.GOMAXPROCS(0)
+	mix := func(k uint64) uint64 { // a bijection, so the states are distinct
+		k = (k ^ k>>30) * 0xbf58476d1ce4e5b9
+		k = (k ^ k>>27) * 0x94d049bb133111eb
+		return k ^ k>>31
+	}
+	fp := func(k uint64) fingerprint { return fingerprint{mix(k + 1), mix(k+1<<60) | 1} }
+	run := func(b *testing.B, look func(f fingerprint, next func() uint32) uint32, touch func(f fingerprint) uint64, size func() int) {
 		for range b.N {
+			var count atomic.Uint32
 			var wg sync.WaitGroup
 			for w := range workers {
 				wg.Add(1)
 				go func() {
 					defer wg.Done()
-					for k := uint64(w); k < n; k += workers {
-						if got := look(fp(k), uint32(k)); got != uint32(k) {
-							b.Errorf("new %d got id %d", k, got)
-							return
+					next := func() uint32 { return count.Add(1) - 1 }
+					fs := make([]fingerprint, hits+1)
+					sum := uint64(0)
+					for k := w; k < n; k += workers {
+						fs[0] = fp(uint64(k))
+						for h := range hits {
+							j := mix(uint64(k)<<8|uint64(h)) % uint64(k/workers+1)
+							fs[h+1] = fp(j*uint64(workers) + uint64(w))
 						}
-						r := rand.New(rand.NewPCG(k, 9))
-						for range hits {
-							j := r.Uint64N(k/workers+1)*workers + uint64(w)
-							if got := look(fp(j), ^uint32(0)); got != uint32(j) {
-								b.Errorf("seen %d got id %d", j, got)
-								return
-							}
+						for _, f := range fs {
+							sum += touch(f)
+						}
+						for _, f := range fs {
+							sum += uint64(look(f, next))
 						}
 					}
+					touchedSink.Add(sum)
 				}()
 			}
 			wg.Wait()
+			if int(count.Load()) != n {
+				b.Errorf("%d states, %d numbered", n, count.Load())
+			}
 		}
-		b.ReportMetric(float64(b.Elapsed().Nanoseconds())*workers/float64(b.N*n*(hits+1)), "ns/lookup")
-		b.ReportMetric(float64(size())/n, "bytes/state")
+		b.ReportMetric(float64(b.Elapsed().Nanoseconds())*float64(workers)/float64(b.N*n*(hits+1)), "ns/lookup")
+		b.ReportMetric(float64(size())/float64(n), "bytes/state")
 	}
-	b.Run("whole", func(b *testing.B) {
-		whole := make([]wholeShard, seenShards)
-		run(b, func(f fingerprint, id uint32) uint32 {
-			got, _ := whole[f[0]%seenShards].lookup(f, func() uint32 { return id })
-			return got
-		}, func() (size int) {
-			for i := range whole {
-				size += 20 * len(whole[i].fps)
-			}
-			return size
-		})
-	})
-	for _, limit := range []int{0, n / seenShards * 8 / 7 * 101 / 100} {
-		name := "compact"
+	heap := uint64(n) * 16 * 8 / 7 * 106 / 100 * 16 / 15
+	for _, limit := range []uint64{0, heap} {
+		name := ""
 		if limit > 0 {
-			name = "compact-at-its-limit"
+			name = "-at-its-limit"
 		}
-		b.Run(name, func(b *testing.B) {
-			seen := make([]seenShard, seenShards)
+		b.Run("locked"+name, func(b *testing.B) {
+			seen := make([]lockedShard, lockedShards)
 			for i := range seen {
-				seen[i].first, seen[i].limit = 1024+i, limit
+				seen[i].first, seen[i].limit = 1024+i, int(limit/16*15/(lockedShards*lockedSlot))
 			}
-			run(b, func(f fingerprint, id uint32) uint32 {
-				got, _, ok := seen[f[0]%seenShards].lookup(f, func() uint32 { return id })
+			run(b, func(f fingerprint, next func() uint32) uint32 {
+				got, _, ok := seen[f[0]%lockedShards].lookup(f, next)
 				if !ok {
 					b.Errorf("full")
 				}
 				return got
-			}, func() (size int) {
+			}, func(f fingerprint) uint64 { return seen[f[0]%lockedShards].touch(f) }, func() (size int) {
 				for i := range seen {
 					size += len(seen[i].tab)
 				}
 				return size
 			})
+		})
+		b.Run("lockless"+name, func(b *testing.B) {
+			seen := newSeenTable(limit)
+			run(b, func(f fingerprint, next func() uint32) uint32 {
+				got, _, ok := seen.lookup(f, next)
+				if !ok {
+					b.Errorf("full")
+				}
+				return got
+			}, seen.touch, func() int { slots, _ := seen.size(); return slots * seenSlot })
 		})
 	}
 }

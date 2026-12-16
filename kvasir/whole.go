@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"hash/maphash"
-	"math/bits"
 	"runtime"
 	"runtime/debug"
 	"runtime/metrics"
@@ -28,13 +27,13 @@ import (
 // stepping again from the initial world, so it is the code's own path (with several workers, not always the same one).
 //
 // A fingerprint is 128 bits of the state's bytes (fingerprint.go; two maphash seeds), of which the table of the states
-// seen keeps 103 (seenShards): two states taken for one is a chance of at most n²/2¹⁰⁴, 1.2·10⁻¹⁶ at fifty million
-// states, 2·10⁻¹³ at two billion (GUIDE.md, "Is the explorer right?").
+// seen keeps 107 (seenTable): two states taken for one is a chance of at most n²/2¹⁰⁸, 7.7·10⁻¹⁸ at fifty million
+// states, 1.2·10⁻¹⁴ at two billion (GUIDE.md, "Is the explorer right?").
 type Whole struct {
 	// MaxStates stops the exploration (the report says it is incomplete). Default 50,000,000.
 	MaxStates int
 	// MaxHeap stops it when the Go heap passes it, in bytes (0: no limit). The table of the states seen is sized to
-	// it: its last growth is to fifteen sixteenths of MaxHeap, where it fills (seenShards), so the exploration stops
+	// it: its last growth is to fifteen sixteenths of MaxHeap, where it fills (seenTable), so the exploration stops
 	// with the memory used, not at a growth that would pass it.
 	MaxHeap uint64
 	// Workers expand states at once. Default GOMAXPROCS.
@@ -147,121 +146,6 @@ func (n *wnodes) at(id uint32) *wnode {
 	return &c[id&(1<<chunkBits-1)]
 }
 
-// seenShards are the fingerprints seen, by shard, each with its own lock: an open-addressing table of seenSlot (16)
-// bytes a slot, the slots side by side in one array of bytes (a lookup reads one cache line, the id with the key).
-//
-// A slot keeps 103 of the fingerprint's 127 bits: its second word whole (the key, 63 bits that count: it chooses the
-// slot too, so a table is rehashed from what it holds), 32 bits of the first (the tag) and, by the shard it is in, 8
-// more. Two states taken for one: at most n²/2¹⁰⁴, 2·10⁻¹³ at two billion states (a 16-bit tag, 14 bytes a slot,
-// would be 1.3·10⁻⁸: not taken).
-//
-// It grows by a quarter at four fifths full, each shard from a first size of its own, so the shards don't all grow at
-// the same state count (they did: the heap rose by a quarter at once). With a limit (the slots a shard may have, from
-// MaxHeap), the last growth is to the limit, and the shard then fills to seven eighths: the table ends in the memory
-// given, not a growth short of it. A key is never zero (its last bit is set), so a zero slot is empty.
-const seenShards = 256
-
-const seenSlot = 16 // the key (8), the id (4), the tag (4)
-
-type seenShard struct {
-	mu    sync.Mutex
-	tab   []byte
-	used  int
-	room  int                    // the slots it may use before it grows
-	first int                    // its first size, in slots (0: 1024)
-	limit int                    // the most slots it may have (0: no limit)
-	view  atomic.Pointer[[]byte] // tab as it is now, for touch: set at each growth
-}
-
-// touch reads, without the lock, the slot where f's search starts, so the table's memory a lookup reads is in the
-// cache when it does: a worker touches each of a state's successors' slots first, then looks them up, and the reads,
-// independent, overlap (a lookup alone waits for its read: the table is gigabytes, read at random). The word read is
-// only returned, never used: a growth (view is the table before it, kept until no touch holds it) or a write under the
-// lock at the same time only reads something stale. Not under the race detector, where it is a read the detector
-// would report (raceOn).
-func (sh *seenShard) touch(f fingerprint) uint64 {
-	if raceOn {
-		return 0
-	}
-	v := sh.view.Load()
-	if v == nil {
-		return 0
-	}
-	t := *v
-	return uint64(t[slot(f[1], uint64(len(t)/seenSlot))*seenSlot])
-}
-
-// lookup finds f, or adds it with the id next gives, under the shard's lock; not ok: the shard is at its limit and
-// full.
-func (sh *seenShard) lookup(f fingerprint, next func() uint32) (id uint32, isNew, ok bool) {
-	key, tag := f[1], uint32(f[0]>>8)
-	sh.mu.Lock()
-	defer sh.mu.Unlock()
-	if sh.used >= sh.room && !sh.grow() {
-		return 0, false, false
-	}
-	t := sh.tab
-	for i := slot(key, uint64(len(t)/seenSlot)) * seenSlot; ; {
-		s := t[i : i+seenSlot : i+seenSlot]
-		switch k := binary.LittleEndian.Uint64(s); {
-		case k == key && binary.LittleEndian.Uint32(s[12:]) == tag:
-			return binary.LittleEndian.Uint32(s[8:]), false, true
-		case k == 0:
-			id := next()
-			binary.LittleEndian.PutUint64(s, key)
-			binary.LittleEndian.PutUint32(s[8:], id)
-			binary.LittleEndian.PutUint32(s[12:], tag)
-			sh.used++
-			return id, true, true
-		}
-		if i += seenSlot; i == uint64(len(t)) {
-			i = 0
-		}
-	}
-}
-
-// grow makes room for one more, or says there is none (the shard is at its limit, seven eighths full).
-func (sh *seenShard) grow() bool {
-	old := sh.tab
-	was := len(old) / seenSlot
-	n := max(was+was/4, cmp.Or(sh.first, 1024))
-	sh.room = n / 5 * 4
-	if sh.limit > 0 && n >= sh.limit {
-		n = max(sh.limit, was)
-		sh.room = n / 8 * 7
-		if sh.used >= sh.room {
-			return false
-		}
-		if n == was {
-			return true
-		}
-	}
-	t := make([]byte, n*seenSlot)
-	for o := 0; o < len(old); o += seenSlot {
-		s := old[o : o+seenSlot : o+seenSlot]
-		k := binary.LittleEndian.Uint64(s)
-		if k == 0 {
-			continue
-		}
-		i := slot(k, uint64(n)) * seenSlot
-		for binary.LittleEndian.Uint64(t[i:]) != 0 {
-			if i += seenSlot; i == uint64(len(t)) {
-				i = 0
-			}
-		}
-		copy(t[i:i+seenSlot], s)
-	}
-	sh.tab = t
-	sh.view.Store(&t)
-	return true
-}
-
-// slot is a key's first slot in a table of n: the key's high bits times n.
-func slot(key, n uint64) uint64 {
-	hi, _ := bits.Mul64(key, n)
-	return hi
-}
-
 // wframe is a state on the stack, packed (packed.go: its queues' runs once each, or the stack's memory is quadratic
 // in the states where queues grow with the depth).
 // successor is a state a worker reached, its fingerprint and the event that reached it (its index among the state's).
@@ -274,7 +158,7 @@ type successor[W any] struct {
 	still bool
 }
 
-// touchedSink takes the words seenShard.touch read, so the compiler keeps the reads.
+// touchedSink takes the words seenTable.touch read, so the compiler keeps the reads.
 var touchedSink atomic.Uint64
 
 type wframe[W any] struct {
@@ -319,7 +203,7 @@ func explore[W any](o Whole, sys *System[W], st *stage[W]) (WholeReport, []*Inte
 		rep      WholeReport
 		nodes    = &wnodes{}
 		count    atomic.Uint32 // the nodes so far: the next one's id
-		seen     [seenShards]seenShard
+		seen     = newSeenTable(o.MaxHeap)
 		maxDepth atomic.Int32
 		deepest  atomic.Uint32
 		stop     atomic.Bool
@@ -349,13 +233,6 @@ func explore[W any](o Whole, sys *System[W], st *stage[W]) (WholeReport, []*Inte
 		}
 	} else {
 		nodes.chunks = make([]atomic.Pointer[[1 << chunkBits]wnode], capacity>>chunkBits)
-	}
-	for i := range seen {
-		// each shard's sizes its own, a quarter apart in all; with MaxHeap, fifteen sixteenths of it are the table's
-		seen[i].first = 1024 + i
-		if o.MaxHeap > 0 {
-			seen[i].limit = max(int(o.MaxHeap/16*15/(seenShards*seenSlot)), 1024)
-		}
 	}
 	for w := range logs {
 		var err error
@@ -435,7 +312,7 @@ func explore[W any](o Whole, sys *System[W], st *stage[W]) (WholeReport, []*Inte
 	}
 	// insert records s, of fingerprint f, reached from node from by its idx-th step, unless it was seen
 	insert := func(f fingerprint, s SysState[W], from uint32, idx, d, r, w int) (uint32, bool) {
-		id, isNew, ok := seen[f[0]%seenShards].lookup(f, func() uint32 { return count.Add(1) - 1 })
+		id, isNew, ok := seen.lookup(f, func() uint32 { return count.Add(1) - 1 })
 		if !ok {
 			halt(fmt.Sprintf("MaxHeap (%d MB): the fingerprints' table is full", o.MaxHeap>>20))
 			return 0, false
@@ -570,7 +447,7 @@ func explore[W any](o Whole, sys *System[W], st *stage[W]) (WholeReport, []*Inte
 				d := nodes.at(f.id).depth() + 1
 				r := int(nodes.at(f.id).root)
 				succ, labs, inputs = succ[:0], labs[:0], inputs[:0]
-				// first every successor and its fingerprint, each one's slot touched (seenShard.touch), then their lookups:
+				// first every successor and its fingerprint, each one's slot touched (seenTable.touch), then their lookups:
 				// the table's reads overlap
 				next = next[:0]
 				// succeed computes the i-th step's successor, its fingerprint and, in a stage, its labels; it says
@@ -589,7 +466,7 @@ func explore[W any](o Whole, sys *System[W], st *stage[W]) (WholeReport, []*Inte
 					}
 					s2.sent = nil
 					fp := fingerprintOf(&buf, box, &keys, s2)
-					touched ^= seen[fp[0]%seenShards].touch(fp)
+					touched ^= seen.touch(fp)
 					still := e.Kind == "answer" && s2.Running[e.Member] != nil && len(s2.Running) == len(fs.Running) &&
 						queuedCount(s2) == queuedCount(fs)
 					next = append(next, successor[W]{s: s2, f: fp, idx: i, still: still})
@@ -736,10 +613,7 @@ func explore[W any](o Whole, sys *System[W], st *stage[W]) (WholeReport, []*Inte
 	rep.Edges, rep.Reduced = int(nedges.Load()), int(reduced.Load())
 
 	// the fingerprints are done with: the backward pass's arrays take their place, not their place and theirs
-	for i := range seen {
-		seen[i].tab = nil
-		seen[i].view.Store(nil)
-	}
+	seen = nil
 	runtime.GC()
 	if sp.on() {
 		// and their memory back to the system now, not when the runtime's limit asks: the passes after the exploration
