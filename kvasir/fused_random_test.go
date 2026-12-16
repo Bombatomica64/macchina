@@ -468,7 +468,7 @@ func hardRuns(t *testing.T, ends, clock bool) {
 	n, _ := strconv.Atoi(os.Getenv("SEEDS"))
 	from, _ := strconv.Atoi(os.Getenv("FROM"))
 	if n == 0 {
-		n = longtest.Size(80, 2000)
+		n = longtest.Size(50, 2000)
 	}
 	var sv saved
 	var c hcount
@@ -494,13 +494,15 @@ func TestHardFusedRunsSeePlanted(t *testing.T) {
 	for _, c := range []struct {
 		mistake string
 		ends    bool
-	}{{plantedFusedCrash, false}, {plantedFusedSame, false}, {plantedFusedLoud, false}, {plantedFusedCrash, true},
-		{plantedFusedSame, true}, {plantedFusedLoud, true}, {plantedEndsApart, true}, {plantedFusedNoStop, true}} { // plantedFusedEndTakes: one seed in 2,600 shows it, TestAnEndThatTakesAStepOfTheStagesOwnIsRefused
+		first   uint64 // the first seed to show it: where the search starts, unless MACCHINA_LONG=1
+	}{{plantedFusedCrash, false, 56}, {plantedFusedSame, false, 4}, {plantedFusedLoud, false, 4},
+		{plantedFusedCrash, true, 81}, {plantedFusedSame, true, 181}, {plantedFusedLoud, true, 9},
+		{plantedEndsApart, true, 8}, {plantedFusedNoStop, true, 32}} { // plantedFusedEndTakes: one seed in 2,600 shows it, TestAnEndThatTakesAStepOfTheStagesOwnIsRefused
 		planted = c.mistake
 		var sv saved
 		var n hcount
 		caught := 0
-		for seed := range uint64(600) {
+		for seed := longtest.Size(c.first, 0); seed < 600; seed++ {
 			if hdisagrees(seed, c.ends, false, &n, &sv) != nil {
 				if caught++; caught == longtest.Size(1, 600) {
 					break

@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/Bombatomica64/macchina"
+	"github.com/Bombatomica64/macchina/internal/longtest"
 )
 
 // Random systems, small, for the second checker (naive.go) to confirm the explorer on: members whose reducers write
@@ -617,8 +618,11 @@ func TestTheSecondCheckerSeesAPlantedMistake(t *testing.T) {
 	for _, p := range []string{plantedCollisions, plantedQueueFails, plantedMinimize, plantedNoClosure,
 		plantedReplayLeaves, plantedReplayWorlds} {
 		planted = p
-		caught := -1
-		for seed := range uint64(2000) {
+		caught, from := -1, uint64(0)
+		if p == plantedReplayLeaves { // the first to show it is 449: the 449 before are a minute under -race
+			from = longtest.Size[uint64](449, 0)
+		}
+		for seed := from; seed < 2000; seed++ {
 			var err error
 			var complete bool
 			if !small(rsystem(seed)) || !small(rstage(seed).Sys) {

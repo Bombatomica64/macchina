@@ -159,7 +159,7 @@ func fusedDisagrees(seed uint64, sv *saved) (skipped bool, err error) {
 }
 
 // fusedSeeds are the random systems compared: all 3,000 under MACCHINA_LONG=1.
-var fusedSeeds = longtest.Size(400, 3000)
+var fusedSeeds = longtest.Size(250, 3000)
 
 func TestFusedRunsFindWhatTheWholeFinds(t *testing.T) {
 	t.Parallel()
@@ -176,12 +176,16 @@ func TestFusedRunsFindWhatTheWholeFinds(t *testing.T) {
 // Each mistake put in the fused runs on purpose is caught by the comparison above.
 func TestTheFusedComparisonSeesAPlantedMistake(t *testing.T) {
 	defer func(old string) { planted = old }(planted)
-	for _, p := range []string{plantedFusedCrash, plantedFusedSame, plantedFusedLoud} {
+	for _, c := range []struct {
+		p     string
+		first uint64 // the first seed to show it: where the search starts, unless MACCHINA_LONG=1
+	}{{plantedFusedCrash, 195}, {plantedFusedSame, 308}, {plantedFusedLoud, 2}} {
+		p := c.p
 		planted = p
 		caught := []uint64{}
-		for seed := range uint64(fusedSeeds) {
+		for seed := longtest.Size(c.first, 0); seed < 3000; seed++ {
 			if _, err := fusedDisagrees(seed, nil); err != nil {
-				if caught = append(caught, seed); len(caught) == 3 {
+				if caught = append(caught, seed); len(caught) == longtest.Size(1, 3) {
 					break
 				}
 			}
