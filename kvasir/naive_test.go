@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/Bombatomica64/macchina"
+	"github.com/Bombatomica64/macchina/internal/longtest"
 )
 
 // Random systems, small, for the second checker (naive.go) to confirm the explorer on: members whose reducers write
@@ -165,6 +166,9 @@ func (m rmember) member() Member[rworld] {
 			w.V[3] = 0
 		}
 		return w
+	}
+	if !slices.ContainsFunc(slices.Concat(m.prog[0], m.prog[1]), func(op rop) bool { return op.kind == "lock" }) { // a host with nothing to release
+		return Join(m.consumer(), load, effect)
 	}
 	return JoinEnd(m.consumer(), load, effect, end)
 }
@@ -361,7 +365,7 @@ func rstage(seed uint64) Stage[rworld] {
 	if r.IntN(3) == 0 {
 		st.Ignores = append(st.Ignores, Msg{Type: "nobody's", ID: "other"})
 	}
-	if r.IntN(3) == 0 {
+	if r.IntN(3) == 0 && st.Obs == nil { // the last stage's only
 		st.Harmless = func(before, after rworld) bool { return after.V[2] >= before.V[2] && after.V[3] == before.V[3] }
 	}
 	if r.IntN(2) == 0 {
@@ -612,10 +616,13 @@ func TestTheIgnoringPassIsTheExplorationAgain(t *testing.T) {
 func TestTheSecondCheckerSeesAPlantedMistake(t *testing.T) {
 	defer func() { planted = "" }()
 	for _, p := range []string{plantedCollisions, plantedQueueFails, plantedMinimize, plantedNoClosure,
-		plantedReplayLeaves} {
+		plantedReplayLeaves, plantedReplayWorlds} {
 		planted = p
-		caught := -1
-		for seed := range uint64(200) {
+		caught, from := -1, uint64(0)
+		if p == plantedReplayLeaves { // the first to show it is 449: the 449 before are a minute under -race
+			from = longtest.Size[uint64](449, 0)
+		}
+		for seed := from; seed < 2000; seed++ {
 			var err error
 			var complete bool
 			if !small(rsystem(seed)) || !small(rstage(seed).Sys) {
@@ -630,7 +637,7 @@ func TestTheSecondCheckerSeesAPlantedMistake(t *testing.T) {
 					rep, _, err = ConfirmIgnores(Naive{Raw: true, MaxStates: 20 * rmax}, o, kept, otherIgnores(st))
 				}
 				complete = rep.Complete
-			} else if p == plantedMinimize || p == plantedNoClosure {
+			} else if p == plantedMinimize || p == plantedNoClosure || p == plantedReplayWorlds {
 				var rep WholeReport
 				rep, _, _, err = ConfirmStageTo(Naive{Raw: true, MaxStates: 20 * rmax}, Whole{Workers: 1, MaxStates: rmax},
 					rstage(seed))

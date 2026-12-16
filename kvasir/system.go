@@ -66,6 +66,28 @@ type System[W any] struct {
 	// the code itself makes it fail (a command with errors only). Crashes stay: the pods are ours. For the intents
 	// (GUIDE.md, intents), what the system must do when nothing outside it breaks.
 	Reliable bool
+	// Drops lets the bus drop a member's publish of an event published before (the same Type and ID), telling it that it
+	// was published: JetStream's duplicate window, for a publisher that doesn't read the answer's Duplicate. The model
+	// has no time, so a drop may come at any moment after the first: what holds so holds with any window; what breaks
+	// may need a publish again within the window, which the timings may rule out (its path says which two publishes).
+	// The state keeps what was published (its Type and ID), so states that differ only by it are apart. Not for a stage:
+	// it doesn't see every event the others published.
+	Drops bool
+	// Copies are the types whose events' copies the bus tells apart (Msg.Copy): an event published again, its Type and ID
+	// the same, is another message, for a consumer that names what it publishes by the message and not by the event's id
+	// alone. The number is of the copies kept, so it is the same on every path that published as many: a stream's
+	// sequence but for its value. The state keeps what was published of those types, so it costs states where one is
+	// published again. A stage must hear every publish of a type it names here, and ignore none.
+	Copies []string
+	// OnePlace are the members (by name, a queue's owner) whose bus hands out one event at a time until its ack
+	// (JetStream's MaxAckPending 1): an event given back (a failure, a wait, a crash) comes again before any other of the
+	// queue. Elsewhere the rest of the queue may overtake it. It holds where one broker serves the consumer and no second
+	// process of it acks late.
+	OnePlace []string
+	// LostAcks is how many times, anywhere, the ack of a run that ended well may be lost: all the run did is done, and
+	// its event comes back with a delivery more. Without it a run's end and its ack are one step, and no crash falls
+	// between them. Each counts as a delivery: with MaxDeliver at most Crashes + LostAcks, they alone kill an event.
+	LostAcks int
 	// Fault, if set, says which facts besides an error are the outside failing (a download cut short, a store's fault
 	// a command reports in its fact): each is a failure as an error is, counted and bounded by Faults where they are,
 	// and none where Reliable (unless the command can't come out otherwise). nil: only errors.
@@ -78,8 +100,23 @@ type System[W any] struct {
 	// moment it is on the bus: what was announced, for the conditions, without a member to hear it (whose runs would
 	// interleave with all the others). nil: nothing recorded.
 	Carried func(W, Msg) W
+	// EveryOrder checks that the order in which one step does several things at once says nothing: the runs a crash cuts
+	// (each one's end, and its dead event if it gives up) and the events an outside's step carries are done in every
+	// order, and a step that leaves the world different by it, or tells a stage's audiences something else (Shows), is
+	// one the model can't take. A composition by stages takes it for granted (compose.go): a stage does its own and then
+	// the label's, where the whole does them in its own order. It finds no new state: a step alone pays for it, and only
+	// one with two things or more.
+	EveryOrder bool
+	told       func(before W, m Msg) []byte // what a stage's audiences are told of m (explore)
 	// Footprints, if set, declares what each step reads and writes, for Whole.Reduce (por.go). nil: nothing reduced.
 	Footprints *Footprints[W]
+	// Fused, if set, makes the runs of the system's one member atomic in CheckWhole and CheckStage (fused.go).
+	Fused *Fused[W]
+
+	// loud says a step shows a label to a later stage (a stage's, set from its audiences): it ends a fused step.
+	loud func(before, after *W, out []sent[W]) bool
+	// label is the step's labels, encoded (a stage's).
+	label func(before, after *W, out []sent[W]) string
 }
 
 // DeadType is the event a member's give-up publishes (the bus's give-up). A member that takes it takes every
@@ -125,6 +162,11 @@ type EnvEvent[W any] struct {
 	More  []Msg
 	Crash bool
 	Input bool
+	// Last marks the end a stage before comes to: it publishes nothing, changes only that stage's place, and leaves that
+	// stage no step; it is an Input, and so is every step it takes away. Fused takes it only at rest (fused.go); the exploration step by step, like any other. Stop marks
+	// that stage stopping with its end not chosen yet, where it has another step: a place that leads to its Last steps
+	// alone, the same ones. Only Fused knows it: without it, it adds that place and nothing else.
+	Last, Stop bool
 }
 
 // Msg is an event on the bus: its type, its id and its abstract data (what the member's Load reads of it).
@@ -132,6 +174,9 @@ type Msg struct {
 	Type string `json:"type"`
 	ID   string `json:"id"`
 	Data any    `json:"data,omitempty"`
+	// Copy is which of the event's copies on the bus this one is, the bus's own number as a stream's sequence is (0: the
+	// first, or a type System.Copies doesn't name). A redelivery keeps it.
+	Copy int `json:"copy,omitempty"`
 }
 
 // Outcome is one way a command may come out: the fact it answers and the world after it. A failed command
@@ -219,6 +264,8 @@ func JoinEnd[S, W any](c *Consumer[S], load func(W, Msg) (S, In), effect func(W,
 type queued struct {
 	Msg   Msg `json:"msg"`
 	Fails int `json:"fails,omitempty"`
+	// Held: given back by a run, it holds its consumer's one place until it is delivered again (System.OnePlace)
+	Held bool `json:"held,omitempty"`
 	// enc is its bytes (appendQueued), set where it is made (publish, a failure counted: withBytes), so a queue's
 	// events are compared without encoding them again on every step (canonical, eventsIn: 8% of an exploration's CPU);
 	// "" where it was made elsewhere, encoded when asked. Not encoded itself (unexported), nor in the JSON.
@@ -252,6 +299,11 @@ type SysState[W any] struct {
 	Running map[string]*running `json:"running,omitempty"`
 	Crashes int                 `json:"crashes,omitempty"`
 	Faults  int                 `json:"faults,omitempty"` // the failures so far, where they are bounded
+	Lost    int                 `json:"lost,omitempty"`   // the acks lost so far (System.LostAcks)
+	// Sent is what was published so far, by type and id, in order (System.Drops), once for each copy of Copies' types
+	Sent []string `json:"sent,omitempty"`
+	// lose: the step under way loses the ack of the run it ends (not encoded: it lasts one step)
+	lose bool
 	// sent, if set, collects what a step publishes, each with the world before it was carried (compose.go)
 	sent *[]sent[W]
 }
@@ -288,34 +340,61 @@ func (sys *System[W]) member(name string) *Member[W] {
 	return nil
 }
 
-// clone is s with maps of its own, sharing its queues and runs until a step writes them: each queue clipped to its
-// length (an append to it makes a new one: publish, finish), a delivery's removal made on a copy (moveIn), a run
-// copied before it is written (ownRun). A step changes a queue or two and a run, and the state it leaves is expanded
-// for each of its events: copying every queue and run each time was 8% of an exploration's CPU.
-func (s SysState[W]) clone() SysState[W] {
-	q := make(map[string][]queued, len(s.Queues))
-	for k, v := range s.Queues {
-		q[k] = v[:len(v):len(v)]
-	}
-	r := make(map[string]*running, len(s.Running))
-	for k, v := range s.Running {
-		r[k] = v
-	}
-	s.Queues, s.Running = q, r
-	return s
+// workState is a state a step writes (moveTo), used again for another once nobody holds it: its maps, and the world's
+// own memory, made once. A step shares the queues and the runs of the state it starts from until it writes them: each
+// queue clipped to its length (an append to it makes a new one: publish, finish), a delivery's removal made on a copy
+// (moveTo), a run never written but replaced (advance).
+type workState[W any] struct {
+	s       SysState[W]
+	queues  map[string][]queued
+	running map[string]*running
+	held    bool // a frame's (fuser.release)
 }
 
-// ownRun is s's run of name, copied first: the run s.clone shares with the state it came from is never written.
-func (s *SysState[W]) ownRun(name string) *running {
-	c := *s.Running[name]
-	s.Running[name] = &c
-	return &c
+// from makes t the state s but its world.
+func (t *workState[W]) from(s *SysState[W], sent *[]sent[W]) {
+	if t.queues == nil {
+		t.queues, t.running = make(map[string][]queued, len(s.Queues)), make(map[string]*running, len(s.Running))
+	} else {
+		clear(t.queues)
+		clear(t.running)
+	}
+	for k, v := range s.Queues {
+		t.queues[k] = v[:len(v):len(v)]
+	}
+	for k, v := range s.Running {
+		t.running[k] = v
+	}
+	t.s.Queues, t.s.Running, t.s.Crashes, t.s.Faults, t.s.sent = t.queues, t.running, s.Crashes, s.Faults, sent
+	t.s.Lost, t.s.Sent, t.s.lose = s.Lost, s.Sent, s.lose
+}
+
+// expansion is what eventsIn found of a state's running members' commands, for the steps that answer them (moveTo):
+// an effect lists every outcome at once, and asking it again for each was as much work as asking it for the events. Its
+// buffers are used again from one state to the next.
+type expansion[W any] struct {
+	evs  []SysEvent
+	cmds []Out          // by member
+	outs [][]Outcome[W] // by member
 }
 
 // publish puts m in the queue of every member that takes it (Taken).
 func (sys *System[W]) publish(s *SysState[W], m Msg) {
 	if s.sent != nil {
 		*s.sent = append(*s.sent, sent[W]{before: s.World, msg: m})
+	}
+	m.Copy = 0
+	if copies := slices.Contains(sys.Copies, m.Type); copies || sys.Drops {
+		k := sentKey(m.Type, m.ID)
+		i, sent := slices.BinarySearch(s.Sent, k)
+		if copies {
+			for j := i; j < len(s.Sent) && s.Sent[j] == k; j++ {
+				m.Copy++
+			}
+		}
+		if copies || !sent {
+			s.Sent = slices.Insert(slices.Clone(s.Sent), i, k)
+		}
 	}
 	if sys.Carried != nil {
 		s.World = sys.Carried(s.World, m)
@@ -325,6 +404,22 @@ func (sys *System[W]) publish(s *SysState[W], m Msg) {
 			s.Queues[mb.name] = append(s.Queues[mb.name], queued{Msg: m}.withBytes())
 		}
 	}
+}
+
+// sentKey is an event in SysState.Sent.
+func sentKey(typ, id string) string { return typ + " " + id }
+
+// busOK says the bus's options fit the system; stage: it is one stage of a composition.
+func (sys *System[W]) busOK(stage bool) error {
+	if sys.Drops && stage {
+		return fmt.Errorf("kvasir: %s: Drops is not for a stage, which doesn't see every event published", sys.Name)
+	}
+	return nil
+}
+
+// busPlain says the bus is the plain one: no Drops, LostAcks, Copies, OnePlace.
+func (sys *System[W]) busPlain() bool {
+	return !sys.Drops && sys.LostAcks == 0 && len(sys.Copies) == 0 && len(sys.OnePlace) == 0
 }
 
 func (sys *System[W]) maxDeliver() int { return cmp.Or(sys.MaxDeliver, 2) }
@@ -343,13 +438,17 @@ func (sys *System[W]) finish(s *SysState[W], name string, e Ended) {
 	if mb.end != nil {
 		s.World = mb.end(s.World, r.Run, e)
 	}
-	if !e.Failed {
+	if !e.Failed && !s.lose {
 		return
 	}
 	qn := mb.qname()
 	q := r.Msg
+	q.Held = slices.Contains(sys.OnePlace, qn)
+	if !e.Failed { // ended well, its ack lost: back with a delivery more
+		s.Lost++
+	}
 	if e.Waited && !e.Crashed {
-		s.Queues[qn] = append(s.Queues[qn], q)
+		s.Queues[qn] = append(s.Queues[qn], q.withBytes())
 		return
 	}
 	q.Fails++
@@ -364,13 +463,11 @@ func (sys *System[W]) finish(s *SysState[W], name string, e Ended) {
 	}
 }
 
-// advance records a run's new state and finishes it when it has ended.
-func (sys *System[W]) advance(s *SysState[W], name string, run any) {
-	mb := sys.member(name)
-	r := s.ownRun(name)
-	r.Run = run
-	if ended, failed, waited := mb.ended(run); ended {
-		sys.finish(s, name, Ended{Failed: failed, Waited: waited || failed && r.interrupted})
+// advance makes r the run of mb, and finishes it when it has ended.
+func (sys *System[W]) advance(s *SysState[W], mb *Member[W], r *running) {
+	s.Running[mb.name] = r
+	if ended, failed, waited := mb.ended(r.Run); ended {
+		sys.finish(s, mb.name, Ended{Failed: failed, Waited: waited || failed && r.interrupted})
 	}
 }
 
@@ -387,19 +484,39 @@ func (sys *System[W]) envOf(s SysState[W]) []EnvEvent[W] {
 // eventsIn is events, with env the outside's events in s (envOf): an exploration computes them once a state, for its
 // events and each of its outside's steps (a stage's outside, the interface before it, is most of its steps).
 func (sys *System[W]) eventsIn(s SysState[W], env []EnvEvent[W]) []SysEvent {
-	evs := make([]SysEvent, 0, len(env)+len(sys.Members)+1)
-	for i, e := range env {
-		evs = append(evs, SysEvent{Kind: "env", Index: i, Name: e.Msg.Type})
+	return sys.expand(&s, env, nil)
+}
+
+// expand is eventsIn, keeping in x (nil: not kept) the members' commands and their outcomes for the steps from s; the
+// events are x's then, until its next use, the answers without their names (made of two strings for each, for the
+// steps' descriptions alone).
+func (sys *System[W]) expand(s *SysState[W], env []EnvEvent[W], x *expansion[W]) []SysEvent {
+	var evs []SysEvent
+	if x == nil {
+		evs = make([]SysEvent, 0, len(env)+len(sys.Members)+1)
+	} else {
+		if x.cmds == nil {
+			x.cmds, x.outs = make([]Out, len(sys.Members)), make([][]Outcome[W], len(sys.Members))
+		}
+		evs = x.evs[:0]
+	}
+	for i := range env {
+		evs = append(evs, SysEvent{Kind: "env", Index: i, Name: env[i].Msg.Type})
 	}
 	var keys [2][]byte // a queue's events' bytes
 	var qb queueBytes
-	for _, mb := range sys.Members {
+	for k := range sys.Members {
+		mb := &sys.Members[k]
 		r := s.Running[mb.name]
 		if r == nil {
 			// a queue is canonical: an event the same as the one before it (a duplicate, its failures too) would only
 			// lead to the same state
 			q := s.Queues[mb.qname()]
+			held := slices.ContainsFunc(q, func(e queued) bool { return e.Held })
 			for i := range q {
+				if held && !q[i].Held {
+					continue
+				}
 				if planted == plantedQueueFails && len(q) > 1 { // keys[i%2] the event's bytes, keys[1-i%2] the one's before it
 					keys[i%2] = appendOf(keys[i%2][:0], &q[i].Msg)
 					if i > 0 && bytes.Equal(keys[i%2], keys[1-i%2]) {
@@ -413,11 +530,27 @@ func (sys *System[W]) eventsIn(s SysState[W], env []EnvEvent[W]) []SysEvent {
 			continue
 		}
 		cmd := mb.queue(r.Run)[0]
+		if x != nil {
+			x.cmds[k] = cmd
+		}
 		faults := !sys.Reliable && (!sys.counts() || s.Faults < cmp.Or(sys.Faults, 1))
 		if t, ok := PublishType(cmd); ok {
-			evs = append(evs, SysEvent{Kind: "answer", Member: mb.name, Index: 0, Name: Published + ":" + t})
+			e := SysEvent{Kind: "answer", Member: mb.name}
+			if x == nil {
+				e.Name = Published + ":" + t
+			}
+			evs = append(evs, e)
 			if faults {
-				evs = append(evs, SysEvent{Kind: "answer", Member: mb.name, Index: 1, Name: Error + ":" + t})
+				e = SysEvent{Kind: "answer", Member: mb.name, Index: 1}
+				if x == nil {
+					e.Name = Error + ":" + t
+				}
+				evs = append(evs, e)
+			}
+			if arg, _ := cmd.Payload.(PublishArg); sys.Drops {
+				if _, ok := slices.BinarySearch(s.Sent, sentKey(t, arg.ID)); ok {
+					evs = append(evs, SysEvent{Kind: "answer", Member: mb.name, Index: 2, Name: "dropped:" + t})
+				}
 			}
 			continue
 		}
@@ -425,19 +558,49 @@ func (sys *System[W]) eventsIn(s SysState[W], env []EnvEvent[W]) []SysEvent {
 		if len(outs) == 0 {
 			panic(fmt.Sprintf("kvasir: %s: %s's command %s has no outcome in its Effect", sys.Name, mb.name, cmd.Name))
 		}
+		if x != nil {
+			x.outs[k] = outs
+		}
 		// past Faults an outcome is no failure, unless the command can't come out otherwise (forced, not the outside's)
-		onlyFaults := !slices.ContainsFunc(outs, func(o Outcome[W]) bool { return !sys.fault(o.Fact) })
-		for i, o := range outs {
-			if sys.fault(o.Fact) && !faults && !onlyFaults {
+		all := faults || sys.onlyFaults(outs)
+		for i := range outs {
+			if !all && sys.fault(outs[i].Fact) {
 				continue
 			}
-			evs = append(evs, SysEvent{Kind: "answer", Member: mb.name, Index: i, Name: cmd.Name + ":" + o.Fact.Name})
+			e := SysEvent{Kind: "answer", Member: mb.name, Index: i}
+			if x == nil {
+				e.Name = cmd.Name + ":" + outs[i].Fact.Name
+			}
+			evs = append(evs, e)
+		}
+	}
+	if s.Lost < sys.LostAcks { // each step that may end a run, its ack lost: kept only where it does (moveIn)
+		for _, e := range slices.Clone(evs) {
+			if e.Kind == "deliver" || e.Kind == "answer" {
+				e.Kind, e.Name = lostAck+e.Kind, e.Name+", its ack lost"
+				if sys.move(*s, e).Lost > s.Lost {
+					evs = append(evs, e)
+				}
+			}
 		}
 	}
 	if s.Crashes < cmp.Or(sys.Crashes, 1) && (len(s.Running) > 0 || sys.IdleCrash) {
 		evs = append(evs, SysEvent{Kind: "crash"})
 	}
+	if x != nil {
+		x.evs = evs
+	}
 	return evs
+}
+
+// onlyFaults says a command can't come out but failing.
+func (sys *System[W]) onlyFaults(outs []Outcome[W]) bool {
+	for i := range outs {
+		if !sys.fault(outs[i].Fact) {
+			return false
+		}
+	}
+	return true
 }
 
 // step takes e. In the liveness exploration it also asks for the bus's fairness (Answers): each event put in a
@@ -466,72 +629,120 @@ func (sys *System[W]) step(s SysState[W], e SysEvent) (SysState[W], []Out) {
 	return s, out
 }
 
+// lostAck begins the kind of a step whose run ends and loses its ack (System.LostAcks).
+const lostAck = "lost ack: "
+
 func (sys *System[W]) move(s SysState[W], e SysEvent) SysState[W] { return sys.moveIn(s, e, nil) }
 
 // moveIn is move, with env the outside's events in s (envOf), or nil to compute them.
 func (sys *System[W]) moveIn(s SysState[W], e SysEvent, env []EnvEvent[W]) SysState[W] {
-	s = s.clone()
+	t := new(workState[W])
+	sys.moveTo(t, &s, e, env, nil, s.sent)
+	return t.s
+}
+
+// moveTo makes t the state e leads to from s, which it doesn't write. env are the outside's events in s, or nil to
+// compute them; x what expand kept of s, or nil; what the step publishes goes in out, if it is set.
+func (sys *System[W]) moveTo(t *workState[W], from *SysState[W], e SysEvent, env []EnvEvent[W], x *expansion[W], out *[]sent[W]) {
+	if k, ok := strings.CutPrefix(e.Kind, lostAck); ok {
+		e.Kind = k
+		l := *from
+		l.lose = true
+		sys.moveTo(t, &l, e, env, x, out)
+		t.s.lose = false
+		return
+	}
+	t.from(from, out)
+	s := &t.s
 	switch e.Kind {
 	case "env":
 		if env == nil {
-			env = sys.Env(s.World)
+			env = sys.Env(from.World)
 		}
-		ev := env[e.Index]
+		ev := &env[e.Index]
 		// its world first (computed before the crash), then the crash: what the crash leaves (a host's end, a dead
 		// event's Carried) is kept
+		if sys.EveryOrder {
+			sys.orders(from, ev)
+		}
 		s.World = ev.World
 		if ev.Crash {
-			sys.crash(&s)
+			sys.crash(s)
 		}
 		if ev.Msg.Type != "" {
-			sys.publish(&s, ev.Msg)
+			sys.publish(s, ev.Msg)
 		}
 		for _, m := range ev.More {
-			sys.publish(&s, m)
+			sys.publish(s, m)
 		}
 	case "deliver":
+		s.World = from.World
 		mb := sys.member(e.Member)
 		qn := mb.qname()
-		q := s.Queues[qn][e.Index]
 		old := s.Queues[qn] // shared with the state before: removed from on a copy
-		s.Queues[qn] = append(old[:e.Index:e.Index], old[e.Index+1:]...)
-		if len(s.Queues[qn]) == 0 {
+		q := old[e.Index]
+		if len(old) == 1 {
 			delete(s.Queues, qn)
+		} else {
+			s.Queues[qn] = append(old[:e.Index:e.Index], old[e.Index+1:]...)
 		}
 		run := mb.start(s.World, q.Msg)
-		s.Running[e.Member] = &running{Msg: q}
-		sys.advance(&s, e.Member, run)
+		sys.notByItself(mb, run)
+		sys.advance(s, mb, &running{Msg: q, Run: run})
 	case "answer":
-		mb := sys.member(e.Member)
+		k := 0
+		for sys.Members[k].name != e.Member {
+			k++
+		}
+		mb := &sys.Members[k]
 		r := s.Running[e.Member]
-		cmd := mb.queue(r.Run)[0]
+		var cmd Out
+		if x != nil {
+			cmd = x.cmds[k]
+		} else {
+			cmd = mb.queue(r.Run)[0]
+		}
 		var fact In
-		forced := false // a failure the command can't avoid: the code's, not the outside's
+		var outs []Outcome[W]
 		if t, ok := PublishType(cmd); ok {
+			s.World = from.World
 			if e.Index == 0 {
 				arg, _ := cmd.Payload.(PublishArg)
-				sys.publish(&s, Msg{Type: t, ID: arg.ID, Data: arg.Data})
+				sys.publish(s, Msg{Type: t, ID: arg.ID, Data: arg.Data})
+				fact = Fact(Published, nil)
+			} else if e.Index == 2 { // dropped as a duplicate, and the publisher told it is published
 				fact = Fact(Published, nil)
 			} else {
 				fact = Fact(Error, "publish failed")
 			}
 		} else {
-			outs := mb.effect(s.World, r.Run, cmd)
-			o := outs[e.Index]
+			if x != nil {
+				outs = x.outs[k]
+			} else {
+				outs = mb.effect(from.World, r.Run, cmd)
+			}
+			o := &outs[e.Index]
 			s.World, fact = o.World, o.Fact
-			forced = !slices.ContainsFunc(outs, func(o Outcome[W]) bool { return !sys.fault(o.Fact) })
 		}
 		interrupted := fact.Name == Error && fact.Data == Interrupted
-		if sys.fault(fact) && sys.counts() && !interrupted && !forced {
+		// counted, but a failure the command can't avoid: the code's, not the outside's
+		if sys.counts() && !interrupted && sys.fault(fact) && (outs == nil || !sys.onlyFaults(outs)) {
 			s.Faults++
 		}
-		s.ownRun(e.Member).interrupted = interrupted
 		run, _ := mb.step(r.Run, fact)
-		sys.advance(&s, e.Member, run)
+		if sys.Fused != nil && !interrupted && (!sys.fault(fact) || outs != nil && sys.onlyFaults(outs)) {
+			sys.notByItself(mb, run)
+		}
+		sys.advance(s, mb, &running{Msg: r.Msg, Run: run, interrupted: interrupted})
 	case "crash":
+		if sys.EveryOrder {
+			sys.orders(from, &EnvEvent[W]{World: from.World, Crash: true})
+		}
+		s.World = from.World
 		s.Crashes++
-		sys.crash(&s)
+		sys.crash(s)
 	}
+	sys.forget(s)
 	for name, q := range s.Queues {
 		if len(q) > 1 {
 			s.Queues[name] = canonical(q)
@@ -543,7 +754,6 @@ func (sys *System[W]) moveIn(s SysState[W], e SysEvent, env []EnvEvent[W]) SysSt
 	if len(s.Running) == 0 {
 		s.Running = nil
 	}
-	return s
 }
 
 // canonical is a queue in the order of its events' bytes: any queued event may come next, so two queues with the same
@@ -605,6 +815,9 @@ func (sys *System[W]) Check() (SysReport, error) {
 			return SysReport{}, fmt.Errorf("kvasir: %s: two members named %s", sys.Name, mb.name)
 		}
 		names[mb.name] = true
+	}
+	if err := sys.busOK(false); err != nil {
+		return SysReport{}, err
 	}
 	for _, mb := range sys.Members {
 		if o := sys.member(mb.shares); mb.shares != "" && (o == nil || o.shares != "" || !slices.Equal(o.takes, mb.takes)) {

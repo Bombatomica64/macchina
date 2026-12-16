@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"hash/maphash"
-	"math/bits"
 	"runtime"
 	"runtime/debug"
 	"runtime/metrics"
@@ -28,13 +27,13 @@ import (
 // stepping again from the initial world, so it is the code's own path (with several workers, not always the same one).
 //
 // A fingerprint is 128 bits of the state's bytes (fingerprint.go; two maphash seeds), of which the table of the states
-// seen keeps 103 (seenShards): two states taken for one is a chance of at most n²/2¹⁰⁴, 1.2·10⁻¹⁶ at fifty million
-// states, 2·10⁻¹³ at two billion (GUIDE.md, "Is the explorer right?").
+// seen keeps 107 (seenTable): two states taken for one is a chance of at most n²/2¹⁰⁸, 7.7·10⁻¹⁸ at fifty million
+// states, 1.2·10⁻¹⁴ at two billion (GUIDE.md, "Is the explorer right?").
 type Whole struct {
 	// MaxStates stops the exploration (the report says it is incomplete). Default 50,000,000.
 	MaxStates int
 	// MaxHeap stops it when the Go heap passes it, in bytes (0: no limit). The table of the states seen is sized to
-	// it: its last growth is to fifteen sixteenths of MaxHeap, where it fills (seenShards), so the exploration stops
+	// it: its last growth is to fifteen sixteenths of MaxHeap, where it fills (seenTable), so the exploration stops
 	// with the memory used, not at a growth that would pass it.
 	MaxHeap uint64
 	// Workers expand states at once. Default GOMAXPROCS.
@@ -61,7 +60,9 @@ type Whole struct {
 type WholeReport struct {
 	States, Edges, Settled int
 	// Reduced are the states expanded with one member's answers alone (Whole.Reduce).
-	Reduced  int
+	Reduced int
+	// RunSteps are the steps taken inside fused runs (System.Fused).
+	RunSteps int
 	MaxDepth int
 	Complete bool
 	Stopped  string // why it stopped early
@@ -79,23 +80,38 @@ type WholeReport struct {
 
 type fingerprint [2]uint64
 
+// writesBefore is the name of the violation of a model that isn't pure (deltaEncoder.unchanged).
+const writesBefore = "a step writes the state it starts from"
+
 // planted is a mistake put in the explorer on purpose, for the second checker's test to see ("": none).
 var planted string
 
 const (
-	plantedCollisions = "fingerprints of 12 bits"
-	plantedQueueFails = "a delivery skipped as a duplicate by its event, whatever its failures"
-	plantedMinimize   = "the interface refined once"
-	plantedNoClosure  = "the interface's subsets without their internal steps"
+	plantedCollisions  = "fingerprints of 12 bits"
+	plantedQueueFails  = "a delivery skipped as a duplicate by its event, whatever its failures"
+	plantedMinimize    = "the interface refined once"
+	plantedNoClosure   = "the interface's subsets without their internal steps"
+	plantedOwnBudget   = "a stage comes to rest by a failure another stage may have spent"
+	plantedDeadIsInput = "a run's dead event is the input's whose crash killed it"
 	// in the ignoring pass (ignoring.go)
-	plantedReplayLeaves = "the ignoring pass's states without the leaves of the exploration's tree"
+	plantedNoCrashIgnored = "no crash cuts an ignored event's run"
+	plantedReplayLeaves   = "the ignoring pass's states without the leaves of the exploration's tree"
+	plantedReplayWorlds   = "a world taken for seen by the first quarter of its bytes"
 	// in the stage games (game_stages.go)
 	plantedNoStop          = "the stage before never stops"
 	plantedOutsideCycles   = "the outside's cycles allowed under every fairness"
 	plantedNoIgnoring      = "the pipeline without its ignoring pass"
 	plantedOwnEventsExempt = "the ignoring pass exempting every event a stage publishes itself"
 	// in the partial-order reduction (por.go)
+	// in the fused runs (fused.go)
+	plantedFusedCrash      = "a crash cuts a run at its first point alone"
+	plantedFusedSame       = "an event that changes nothing at the run's start taken to commute with it"
+	plantedFusedLoud       = "a run's label doesn't end its step"
+	plantedFusedHarmless   = "harmless events with the states inside the runs unasked"
+	plantedFusedNoStop     = "the outside first where a stage before may stop, without its stopping"
+	plantedFusedEndTakes   = "a stage before's end taking away a step of the stage's own"
 	plantedPORNoFootprints = "the reduction taking any running member's answers alone, its footprint unread"
+	plantedPORLabelUnread  = "the reduction taking alone a publish whose label another step may still write"
 	plantedPORNoProviso    = "the reduction without its cycle proviso"
 )
 
@@ -107,14 +123,20 @@ type wnode struct {
 	parent uint32 // itself for an initial state
 	via    uint16 // < 1<<16: a state with more events halts the exploration
 	root   uint16 // < 1<<16: more initial worlds are an error
-	depthS uint32 // the depth, and wnodeSettled
+	depthS uint32 // the depth, wnodeSettled, wnodeWorld and wnodeInside
 }
 
-// wnodeSettled is the bit of wnode.depthS that says the state is at rest; the depth is the bits below it.
-const wnodeSettled = 1 << 31
+// wnodeSettled is the bit of wnode.depthS that says the state is at rest, wnodeWorld the one that says no state before
+// it had its world, in a stage (stage.visit), wnodeInside the one
+// that says a world first met inside the fused runs from it is (System.Fused); the depth is the bits below them.
+const (
+	wnodeSettled = 1 << 31
+	wnodeWorld   = 1 << 30
+	wnodeInside  = 1 << 29
+)
 
 // depth is the node's distance from its initial world, in steps.
-func (n *wnode) depth() int { return int(n.depthS &^ wnodeSettled) }
+func (n *wnode) depth() int { return int(n.depthS &^ (wnodeSettled | wnodeWorld | wnodeInside)) }
 
 // settled says whether the node's state is at rest.
 func (n *wnode) settled() bool { return n.depthS&wnodeSettled != 0 }
@@ -144,126 +166,9 @@ func (n *wnodes) at(id uint32) *wnode {
 	return &c[id&(1<<chunkBits-1)]
 }
 
-// seenShards are the fingerprints seen, by shard, each with its own lock: an open-addressing table of seenSlot (16)
-// bytes a slot, the slots side by side in one array of bytes (a lookup reads one cache line, the id with the key).
-//
-// A slot keeps 103 of the fingerprint's 127 bits: its second word whole (the key, 63 bits that count: it chooses the
-// slot too, so a table is rehashed from what it holds), 32 bits of the first (the tag) and, by the shard it is in, 8
-// more. Two states taken for one: at most n²/2¹⁰⁴, 2·10⁻¹³ at two billion states (a 16-bit tag, 14 bytes a slot,
-// would be 1.3·10⁻⁸: not taken).
-//
-// It grows by a quarter at four fifths full, each shard from a first size of its own, so the shards don't all grow at
-// the same state count (they did: the heap rose by a quarter at once). With a limit (the slots a shard may have, from
-// MaxHeap), the last growth is to the limit, and the shard then fills to seven eighths: the table ends in the memory
-// given, not a growth short of it. A key is never zero (its last bit is set), so a zero slot is empty.
-const seenShards = 256
-
-const seenSlot = 16 // the key (8), the id (4), the tag (4)
-
-type seenShard struct {
-	mu    sync.Mutex
-	tab   []byte
-	used  int
-	room  int                    // the slots it may use before it grows
-	first int                    // its first size, in slots (0: 1024)
-	limit int                    // the most slots it may have (0: no limit)
-	view  atomic.Pointer[[]byte] // tab as it is now, for touch: set at each growth
-}
-
-// touch reads, without the lock, the slot where f's search starts, so the table's memory a lookup reads is in the
-// cache when it does: a worker touches each of a state's successors' slots first, then looks them up, and the reads,
-// independent, overlap (a lookup alone waits for its read: the table is gigabytes, read at random). The word read is
-// only returned, never used: a growth (view is the table before it, kept until no touch holds it) or a write under the
-// lock at the same time only reads something stale. Not under the race detector, where it is a read the detector
-// would report (raceOn).
-func (sh *seenShard) touch(f fingerprint) uint64 {
-	if raceOn {
-		return 0
-	}
-	v := sh.view.Load()
-	if v == nil {
-		return 0
-	}
-	t := *v
-	return uint64(t[slot(f[1], uint64(len(t)/seenSlot))*seenSlot])
-}
-
-// lookup finds f, or adds it with the id next gives, under the shard's lock; not ok: the shard is at its limit and
-// full.
-func (sh *seenShard) lookup(f fingerprint, next func() uint32) (id uint32, isNew, ok bool) {
-	key, tag := f[1], uint32(f[0]>>8)
-	sh.mu.Lock()
-	defer sh.mu.Unlock()
-	if sh.used >= sh.room && !sh.grow() {
-		return 0, false, false
-	}
-	t := sh.tab
-	for i := slot(key, uint64(len(t)/seenSlot)) * seenSlot; ; {
-		s := t[i : i+seenSlot : i+seenSlot]
-		switch k := binary.LittleEndian.Uint64(s); {
-		case k == key && binary.LittleEndian.Uint32(s[12:]) == tag:
-			return binary.LittleEndian.Uint32(s[8:]), false, true
-		case k == 0:
-			id := next()
-			binary.LittleEndian.PutUint64(s, key)
-			binary.LittleEndian.PutUint32(s[8:], id)
-			binary.LittleEndian.PutUint32(s[12:], tag)
-			sh.used++
-			return id, true, true
-		}
-		if i += seenSlot; i == uint64(len(t)) {
-			i = 0
-		}
-	}
-}
-
-// grow makes room for one more, or says there is none (the shard is at its limit, seven eighths full).
-func (sh *seenShard) grow() bool {
-	old := sh.tab
-	was := len(old) / seenSlot
-	n := max(was+was/4, cmp.Or(sh.first, 1024))
-	sh.room = n / 5 * 4
-	if sh.limit > 0 && n >= sh.limit {
-		n = max(sh.limit, was)
-		sh.room = n / 8 * 7
-		if sh.used >= sh.room {
-			return false
-		}
-		if n == was {
-			return true
-		}
-	}
-	t := make([]byte, n*seenSlot)
-	for o := 0; o < len(old); o += seenSlot {
-		s := old[o : o+seenSlot : o+seenSlot]
-		k := binary.LittleEndian.Uint64(s)
-		if k == 0 {
-			continue
-		}
-		i := slot(k, uint64(n)) * seenSlot
-		for binary.LittleEndian.Uint64(t[i:]) != 0 {
-			if i += seenSlot; i == uint64(len(t)) {
-				i = 0
-			}
-		}
-		copy(t[i:i+seenSlot], s)
-	}
-	sh.tab = t
-	sh.view.Store(&t)
-	return true
-}
-
-// slot is a key's first slot in a table of n: the key's high bits times n.
-func slot(key, n uint64) uint64 {
-	hi, _ := bits.Mul64(key, n)
-	return hi
-}
-
-// wframe is a state on the stack, packed (packed.go: its queues' runs once each, or the stack's memory is quadratic
-// in the states where queues grow with the depth).
 // successor is a state a worker reached, its fingerprint and the event that reached it (its index among the state's).
 type successor[W any] struct {
-	s   SysState[W]
+	t   *workState[W]
 	f   fingerprint
 	idx int
 	// still: an answer that left every queue and run as they were but its own run's state, which it left running: the
@@ -271,13 +176,8 @@ type successor[W any] struct {
 	still bool
 }
 
-// touchedSink takes the words seenShard.touch read, so the compiler keeps the reads.
+// touchedSink takes the words seenTable.touch read, so the compiler keeps the reads.
 var touchedSink atomic.Uint64
-
-type wframe[W any] struct {
-	s  packedState[W]
-	id uint32
-}
 
 // CheckWhole explores sys with the options o (a function: Go has no generic methods).
 func CheckWhole[W any](o Whole, sys *System[W]) (WholeReport, error) {
@@ -288,9 +188,24 @@ func CheckWhole[W any](o Whole, sys *System[W]) (WholeReport, error) {
 // explore is CheckWhole, and with st a stage's exploration (compose.go): each edge's label kept, the states where the
 // stage is at rest with what it leaves, the other stages' events checked ignored, and the interface built.
 func explore[W any](o Whole, sys *System[W], st *stage[W]) (WholeReport, []*Interface[W], error) {
+	if st != nil && sys.EveryOrder { // the stage's own copy: what its audiences are told is part of the check
+		own := *sys
+		own.told, sys = st.tellings, &own
+	}
 	start := time.Now()
 	if len(sys.Initial) > 1<<16 {
 		return WholeReport{}, nil, fmt.Errorf("kvasir: %d initial worlds: at most %d", len(sys.Initial), 1<<16)
+	}
+	if err := sys.busOK(st != nil); err != nil {
+		return WholeReport{}, nil, err
+	}
+	if o.Reduce && !sys.busPlain() {
+		return WholeReport{}, nil, fmt.Errorf("kvasir: %s: Reduce doesn't know Drops, LostAcks, Copies nor OnePlace", sys.Name)
+	}
+	if sys.Fused != nil {
+		if why := sys.fusable(st != nil && st.Harmless != nil); why != "" || o.Reduce {
+			return WholeReport{}, nil, fmt.Errorf("kvasir: %s: %s", sys.Name, cmp.Or(why, "Fused and Reduce together"))
+		}
 	}
 	maxStates := cmp.Or(o.MaxStates, 50_000_000)
 	workers := cmp.Or(o.Workers, runtime.GOMAXPROCS(0))
@@ -310,7 +225,7 @@ func explore[W any](o Whole, sys *System[W], st *stage[W]) (WholeReport, []*Inte
 		rep      WholeReport
 		nodes    = &wnodes{}
 		count    atomic.Uint32 // the nodes so far: the next one's id
-		seen     [seenShards]seenShard
+		seen     = newSeenTable(o.MaxHeap)
 		maxDepth atomic.Int32
 		deepest  atomic.Uint32
 		stop     atomic.Bool
@@ -341,13 +256,6 @@ func explore[W any](o Whole, sys *System[W], st *stage[W]) (WholeReport, []*Inte
 	} else {
 		nodes.chunks = make([]atomic.Pointer[[1 << chunkBits]wnode], capacity>>chunkBits)
 	}
-	for i := range seen {
-		// each shard's sizes its own, a quarter apart in all; with MaxHeap, fifteen sixteenths of it are the table's
-		seen[i].first = 1024 + i
-		if o.MaxHeap > 0 {
-			seen[i].limit = max(int(o.MaxHeap/16*15/(seenShards*seenSlot)), 1024)
-		}
-	}
 	for w := range logs {
 		var err error
 		if logs[w], err = newEdgeLog(sp); err != nil {
@@ -373,13 +281,13 @@ func explore[W any](o Whole, sys *System[W], st *stage[W]) (WholeReport, []*Inte
 	}
 	report := func(name, why string, id uint32) { record(name, why, id, false) }
 	reportIgnores := func(name, why string, id uint32) { record(name, why, id, true) }
-	check := func(s SysState[W], id uint32, w int) {
-		if st != nil {
-			st.visit(s, id, &ends[w], reportIgnores)
-		}
-		for _, inv := range sys.Invariants {
-			if err := inv.Check(s.World); err != nil {
-				report(inv.Name, err.Error(), id)
+	check := func(s *SysState[W], id uint32, w int, d *deltaEncoder[W]) {
+		// the invariants read only the world: a stage, which knows the worlds it has seen, asks them once a world
+		if st == nil || st.visit(s, id, nodes.at(id), &ends[w], reportIgnores, d) {
+			for _, inv := range sys.Invariants {
+				if err := inv.Check(s.World); err != nil {
+					report(inv.Name, err.Error(), id)
+				}
 			}
 		}
 		if s.Settled() {
@@ -387,6 +295,21 @@ func explore[W any](o Whole, sys *System[W], st *stage[W]) (WholeReport, []*Inte
 				if err := inv.Check(s.World); err != nil {
 					report("settled: "+inv.Name, err.Error(), id)
 				}
+			}
+		}
+	}
+	// checkMid checks a world inside a fused run, of a state not kept: from is the kept one it started at
+	var ownSteps atomic.Int64
+	checkMid := func(mw *W, from uint32, d *deltaEncoder[W]) {
+		if st != nil {
+			if !st.visitWorld(mw, from, reportIgnores, d) {
+				return
+			}
+			nodes.at(from).depthS |= wnodeInside
+		}
+		for _, inv := range sys.Invariants {
+			if err := inv.Check(*mw); err != nil {
+				report(inv.Name, "inside a run from the state shown: "+err.Error(), from)
 			}
 		}
 	}
@@ -410,14 +333,10 @@ func explore[W any](o Whole, sys *System[W], st *stage[W]) (WholeReport, []*Inte
 		vmu.Unlock()
 		stop.Store(true)
 	}
-	// add records s, reached from node from by its idx-th step, unless it was seen; buf and box are the worker's (box
-	// a state's place on the heap, to read its bytes without boxing it: appendOf)
 	stateEnc := newSysEncoder[W]() // appendOf's bytes
-	// fingerprintOf is s's fingerprint, buf and box the worker's
-	fingerprintOf := func(buf *[]byte, box *SysState[W], keys *[]string, s SysState[W]) fingerprint {
-		*box = s
-		*buf = stateEnc.append((*buf)[:0], box, keys)
-		*box = SysState[W]{}
+	// fingerprintOf is s's fingerprint, d and buf the worker's
+	fingerprintOf := func(d *deltaEncoder[W], buf *[]byte, s *SysState[W]) fingerprint {
+		*buf = d.append((*buf)[:0], s)
 		f := fingerprint{maphash.Bytes(s1, *buf), maphash.Bytes(s2, *buf) | 1}
 		if planted == plantedCollisions {
 			f = fingerprint{f[0] & 0xfff, 1}
@@ -425,8 +344,8 @@ func explore[W any](o Whole, sys *System[W], st *stage[W]) (WholeReport, []*Inte
 		return f
 	}
 	// insert records s, of fingerprint f, reached from node from by its idx-th step, unless it was seen
-	insert := func(f fingerprint, s SysState[W], from uint32, idx, d, r, w int) (uint32, bool) {
-		id, isNew, ok := seen[f[0]%seenShards].lookup(f, func() uint32 { return count.Add(1) - 1 })
+	insert := func(f fingerprint, s *SysState[W], from uint32, idx, d, r, w int, enc *deltaEncoder[W]) (uint32, bool) {
+		id, isNew, ok := seen.lookup(f, func() uint32 { return count.Add(1) - 1 })
 		if !ok {
 			halt(fmt.Sprintf("MaxHeap (%d MB): the fingerprints' table is full", o.MaxHeap>>20))
 			return 0, false
@@ -448,7 +367,7 @@ func explore[W any](o Whole, sys *System[W], st *stage[W]) (WholeReport, []*Inte
 				break
 			}
 		}
-		check(s, id, w)
+		check(s, id, w, enc)
 		n := int(id) + 1
 		if n >= maxStates {
 			halt(fmt.Sprintf("MaxStates (%d)", maxStates))
@@ -463,11 +382,6 @@ func explore[W any](o Whole, sys *System[W], st *stage[W]) (WholeReport, []*Inte
 		}
 		return id, true
 	}
-	add := func(buf *[]byte, box *SysState[W], s SysState[W], from uint32, idx, d, r, w int) (uint32, bool) {
-		var keys []string
-		return insert(fingerprintOf(buf, box, &keys, s), s, from, idx, d, r, w)
-	}
-
 	// the frames to expand: each worker has a stack of its own, and gives the older half of it (the larger subtrees) to
 	// the shared one when another waits there with nothing to do. One stack for all makes every state take its lock
 	// twice: at 32 workers, a third of their time. active counts the workers with frames of their own, which may still
@@ -482,12 +396,17 @@ func explore[W any](o Whole, sys *System[W], st *stage[W]) (WholeReport, []*Inte
 	)
 	var buf0 []byte
 	var qb0 queueBytes
-	box0 := new(SysState[W])
+	enc0 := &deltaEncoder[W]{e: stateEnc}
 	for r, w := range sys.Initial {
-		s := SysState[W]{World: w}
-		if id, isNew := add(&buf0, box0, s, ^uint32(0), 0, 0, r, 0); isNew {
-			stack = append(stack, wframe[W]{s: pack(s, &qb0), id: id})
+		t := new(workState[W])
+		t.s.World = w
+		if id, isNew := insert(fingerprintOf(enc0, &buf0, &t.s), &t.s, ^uint32(0), 0, 0, r, 0, enc0); isNew {
+			stack = append(stack, frameOf(t, id, &qb0))
 		}
+	}
+	na := 0
+	if st != nil {
+		na = len(st.audiences())
 	}
 	var wg sync.WaitGroup
 	for w := range workers {
@@ -496,16 +415,19 @@ func explore[W any](o Whole, sys *System[W], st *stage[W]) (WholeReport, []*Inte
 			defer wg.Done()
 			var buf []byte
 			var qb queueBytes
-			box := new(SysState[W])
+			enc := &deltaEncoder[W]{e: stateEnc}
+			var free workStates[W]
+			var x expansion[W]
+			var kn known
+			fu := newFuser(sys, &free, enc)
+			defer func() { ownSteps.Add(int64(fu.own)) }()
 			var out []sent[W] // what a step published, for a stage's labels
 			var fresh []wframe[W]
 			var succ []uint32
-			var labs [][]uint64
+			var labs []uint64 // the labels of each, one an audience (na)
 			var inputs []bool
-			var ids []uint64
 			var rec []byte // a node's record in the edges
 			var next []successor[W]
-			var keys []string  // a state's maps' keys, encoding it
 			var touched uint64 // the words touch read: kept, so the reads are made
 			defer func() { touchedSink.Add(touched) }()
 			var own []wframe[W]
@@ -550,8 +472,18 @@ func explore[W any](o Whole, sys *System[W], st *stage[W]) (WholeReport, []*Inte
 				own = own[:len(own)-1]
 
 				fresh = fresh[:0]
-				fs := f.s.unpack()
-				evs, env, err := safeEvents(sys, fs)
+				fs := f.state()
+				enc.begin(fs)
+				var evs []SysEvent
+				var env []EnvEvent[W]
+				var err error
+				var fused []fstep[W]
+				var outside bool // only the outside's steps are taken here (Fused.OutsideFirst)
+				if sys.Fused != nil {
+					fused, env, outside, err = fu.safely(fs, func(mw *W) { checkMid(mw, f.id, enc) })
+				} else {
+					evs, env, err = expandState(sys, fs, &x)
+				}
 				if err != nil {
 					report("a state the model can't step from", err.Error(), f.id)
 				}
@@ -561,33 +493,33 @@ func explore[W any](o Whole, sys *System[W], st *stage[W]) (WholeReport, []*Inte
 				d := nodes.at(f.id).depth() + 1
 				r := int(nodes.at(f.id).root)
 				succ, labs, inputs = succ[:0], labs[:0], inputs[:0]
-				// first every successor and its fingerprint, each one's slot touched (seenShard.touch), then their lookups:
+				// first every successor and its fingerprint, each one's slot touched (seenTable.touch), then their lookups:
 				// the table's reads overlap
 				next = next[:0]
 				// succeed computes the i-th step's successor, its fingerprint and, in a stage, its labels; it says
 				// whether the step published anything
 				succeed := func(i int) (published bool) {
 					e := evs[i]
-					from := fs
-					if st != nil || rd != nil {
-						out = out[:0]
-						from.sent = &out
-					}
-					s2, err := safeMove(sys, from, e, env)
-					if err != nil { // a model that can't take the step: its path, and the step
+					t := free.take()
+					out = out[:0]
+					if err := takeStep(sys, t, fs, e, env, &x, &out, st != nil || rd != nil); err != nil { // a model that can't take the step: its path, and the step
+						free.give(t)
 						report("a step the model can't take", fmt.Sprintf("%s: %v", e.EventName(), err), f.id)
 						return false
 					}
-					s2.sent = nil
-					fp := fingerprintOf(&buf, box, &keys, s2)
-					touched ^= seen[fp[0]%seenShards].touch(fp)
+					s2 := &t.s
+					fp := fingerprintOf(enc, &buf, s2)
+					touched ^= seen.touch(fp)
 					still := e.Kind == "answer" && s2.Running[e.Member] != nil && len(s2.Running) == len(fs.Running) &&
 						queuedCount(s2) == queuedCount(fs)
-					next = append(next, successor[W]{s: s2, f: fp, idx: i, still: still})
+					next = append(next, successor[W]{t: t, f: fp, idx: i, still: still})
 					if st != nil {
 						var in bool
-						ids, in = st.edge(e, env, out, fs.World, s2.World, ids)
-						labs, inputs = append(labs, slices.Clone(ids)), append(inputs, in)
+						labs, in = st.edge(e, env, out, &fs.World, &s2.World, labs, &kn)
+						// a failure is the whole's budget, not the stage's: another stage may have spent it, so the stage
+						// must come to rest without it, as without its inputs
+						in = in || s2.Faults > fs.Faults && planted != plantedOwnBudget
+						inputs = append(inputs, in)
 					}
 					return len(out) > 0
 				}
@@ -595,7 +527,7 @@ func explore[W any](o Whole, sys *System[W], st *stage[W]) (WholeReport, []*Inte
 				// may not and none shows a label (an invisible step)
 				var alone []int
 				if rd != nil {
-					cands, err := rd.candidates(sys, fs, env)
+					cands, err := rd.candidates(sys, *fs, env)
 					if err != nil {
 						report("footprints", err.Error(), f.id)
 					}
@@ -616,12 +548,16 @@ func explore[W any](o Whole, sys *System[W], st *stage[W]) (WholeReport, []*Inte
 							}
 						}
 						for k := range next {
-							if !ok || st != nil && (inputs[k] || slices.ContainsFunc(labs[k], func(l uint64) bool { return l != 0 })) {
+							if !ok || st != nil && (inputs[k] || slices.ContainsFunc(labs[k*na:(k+1)*na], func(l uint64) bool { return l != 0 })) {
 								ok = false
 							}
 						}
 						if ok && len(next) == len(alone) {
 							break
+						}
+						for k := range next {
+							free.give(next[k].t)
+							next[k] = successor[W]{}
 						}
 						alone, next, labs, inputs = alone[:0], next[:0], labs[:0], inputs[:0]
 					}
@@ -631,15 +567,47 @@ func explore[W any](o Whole, sys *System[W], st *stage[W]) (WholeReport, []*Inte
 						succeed(i)
 					}
 				}
+				for i := range fused {
+					y := &fused[i]
+					fp := fingerprintOf(enc, &buf, &y.t.s)
+					had := len(labs)
+					var in bool
+					if st != nil {
+						st.publishes(y.own, false, &kn)
+						labs, in = st.edge(y.ev, env, y.out, y.before, &y.t.s.World, labs, &kn)
+						// a failure in the run is the whole's budget, as a step's above
+						in = in && !outside || y.t.s.Faults > fs.Faults && planted != plantedOwnBudget
+					}
+					// the same step again (a crash at two points of a run between which it wrote nothing) is one edge
+					if slices.ContainsFunc(next, func(n successor[W]) bool { return n.f == fp }) {
+						dup := false
+						for k := range next {
+							dup = dup || next[k].f == fp && (st == nil || inputs[k] == in && slices.Equal(labs[k*na:(k+1)*na], labs[had:]))
+						}
+						if dup {
+							labs = labs[:had]
+							continue
+						}
+					}
+					touched ^= seen.touch(fp)
+					next = append(next, successor[W]{t: y.t, f: fp, idx: i})
+					if st != nil {
+						inputs = append(inputs, in)
+					}
+				}
 				insertAll := func(from int) (old bool) {
 					for k := from; k < len(next); k++ {
 						x := &next[k]
-						id, isNew := insert(x.f, x.s, f.id, x.idx, d, r, w)
+						id, isNew := insert(x.f, &x.t.s, f.id, x.idx, d, r, w, enc)
 						succ = append(succ, id)
 						if isNew {
-							fresh = append(fresh, wframe[W]{s: pack(x.s, &qb), id: id})
-						} else if x.still {
-							old = true
+							x.t.held = true
+							fresh = append(fresh, frameOf(x.t, id, &qb))
+						} else {
+							old = old || x.still
+							if sys.Fused == nil {
+								free.give(x.t)
+							}
 						}
 						*x = successor[W]{}
 					}
@@ -658,7 +626,7 @@ func explore[W any](o Whole, sys *System[W], st *stage[W]) (WholeReport, []*Inte
 						}
 					}
 					insertAll(n)
-				} else if len(alone) > 0 {
+				} else if len(alone) > 0 || outside {
 					reduced.Add(1)
 				}
 				rec = binary.AppendUvarint(rec[:0], uint64(f.id))
@@ -671,7 +639,7 @@ func explore[W any](o Whole, sys *System[W], st *stage[W]) (WholeReport, []*Inte
 							in = 1
 						}
 						rec = binary.AppendUvarint(rec, in)
-						for _, id := range labs[k] {
+						for _, id := range labs[k*na : (k+1)*na] {
 							rec = binary.AppendUvarint(rec, id)
 						}
 					}
@@ -683,6 +651,12 @@ func explore[W any](o Whole, sys *System[W], st *stage[W]) (WholeReport, []*Inte
 				}
 				nedges.Add(int64(len(succ)))
 
+				if !enc.unchanged() {
+					report(writesBefore,
+						"the loads and the effects must be pure: the world a step returns a copy where it differs", f.id)
+				}
+				fu.release()
+				free.give(f.t)
 				own = append(own, fresh...)
 				switch {
 				case len(own) == 0:
@@ -721,13 +695,10 @@ func explore[W any](o Whole, sys *System[W], st *stage[W]) (WholeReport, []*Inte
 	if st != nil {
 		recs.audiences = len(st.audiences())
 	}
-	rep.Edges, rep.Reduced = int(nedges.Load()), int(reduced.Load())
+	rep.Edges, rep.Reduced, rep.RunSteps = int(nedges.Load()), int(reduced.Load()), int(ownSteps.Load())
 
 	// the fingerprints are done with: the backward pass's arrays take their place, not their place and theirs
-	for i := range seen {
-		seen[i].tab = nil
-		seen[i].view.Store(nil)
-	}
+	seen = nil
 	runtime.GC()
 	if sp.on() {
 		// and their memory back to the system now, not when the runtime's limit asks: the passes after the exploration
@@ -747,9 +718,9 @@ func explore[W any](o Whole, sys *System[W], st *stage[W]) (WholeReport, []*Inte
 	ends = nil
 
 	// comes to rest: backwards from every settled state, over the expanded nodes' edges (in a stage, without the
-	// stage before's events: it comes to rest on its own once they stop, compose.go). Spilled, by passes over the
-	// records instead (restByPasses): the predecessors, four bytes an edge read at random, are past the page cache of
-	// a world of billions of edges
+	// stage before's events and without spending a failure: it comes to rest on its own once they stop, whatever the
+	// other stages spent, compose.go). Spilled, by passes over the records instead (restByPasses): the predecessors, four
+	// bytes an edge read at random, are past the page cache of a world of billions of edges
 	if rep.Complete && sp.on() {
 		rest := restByPasses(n, nodes, recs)
 		settled, stuck, stuckN := restStuck(n, nodes, workers, func(i int) bool { return rest[i/64]&(1<<(i%64)) != 0 })
@@ -978,12 +949,41 @@ func verdict[W any](sys *System[W], rep WholeReport, violations []violation) (Wh
 }
 
 // queuedCount is how many events s has queued.
-func queuedCount[W any](s SysState[W]) int {
+func queuedCount[W any](s *SysState[W]) int {
 	n := 0
 	for _, q := range s.Queues {
 		n += len(q)
 	}
 	return n
+}
+
+// takeStep is sys.moveTo, a panic of a model's load or effect an error; out is asked
+// what the step publishes if keep.
+func takeStep[W any](sys *System[W], t *workState[W], s *SysState[W], e SysEvent, env []EnvEvent[W], x *expansion[W],
+	out *[]sent[W], keep bool) (err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			err = fmt.Errorf("panic: %v", r)
+		}
+	}()
+	if !keep {
+		out = nil
+	}
+	sys.moveTo(t, s, e, env, x, out)
+	t.s.sent = nil
+	return nil
+}
+
+// expandState is sys.expand, with the outside's events it read (each of the state's steps reuses them), a panic of a
+// model's load or effect an error.
+func expandState[W any](sys *System[W], s *SysState[W], x *expansion[W]) (evs []SysEvent, env []EnvEvent[W], err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			err = fmt.Errorf("panic: %v", r)
+		}
+	}()
+	env = sys.envOf(*s)
+	return sys.expand(s, env, x), env, nil
 }
 
 // safeMove is sys.moveIn, a panic of a model's load or effect (an index its world doesn't have) an error.
@@ -997,7 +997,7 @@ func safeMove[W any](sys *System[W], s SysState[W], e SysEvent, env []EnvEvent[W
 }
 
 // safeEvents is sys.events, with the outside's events it read (each of the state's steps reuses them), a panic of a
-// model's effect (events asks each running member's next outcomes) or of the outside an error.
+// model's load or effect an error.
 func safeEvents[W any](sys *System[W], s SysState[W]) (evs []SysEvent, env []EnvEvent[W], err error) {
 	defer func() {
 		if r := recover(); r != nil {
@@ -1019,6 +1019,16 @@ func wholePath[W any](sys *System[W], nodes *wnodes, id uint32) string {
 	s := SysState[W]{World: sys.Initial[nodes.at(id).root]}
 	var b strings.Builder
 	for n, i := range idx {
+		if sys.Fused != nil {
+			enc := &deltaEncoder[W]{e: newSysEncoder[W]()}
+			enc.begin(&s)
+			fu := newFuser(sys, new(workStates[W]), enc)
+			fu.named = true
+			steps, _ := fu.steps(&s, sys.envOf(s), nil)
+			fmt.Fprintf(&b, "  %d. %s\n", n+1, steps[i].name)
+			s = steps[i].t.s
+			continue
+		}
 		e := sys.events(s)[i]
 		fmt.Fprintf(&b, "  %d. %s", n+1, e.EventName())
 		if e.Name != "" && e.Kind != "env" {

@@ -31,6 +31,8 @@ import (
 // its own world with every earlier stage's part taken from the sink.
 //
 // This is the whole system's exploration, without its product, when:
+//   - what one step does at once (the runs a crash cuts, the events a label carries) does the same in any order
+//     (System.EveryOrder checks it);
 //   - the stages are acyclic: an event a stage publishes reaches a member of an earlier stage, or its Carried, only to
 //     do nothing (each stage checks every event another stage published that it never hears from the stage before, in
 //     every one of its states: Stage.Ignores; that it publishes the same event itself exempts nothing, as the other
@@ -41,7 +43,9 @@ import (
 //     crashes only on that label (Crashes negative).
 //
 // "Comes to rest" is checked per stage without the stage before's events (Input): once they stop, the stage reaches
-// rest on its own; the stage before always stops (its own check), so every state of the whole can reach rest.
+// rest on its own; the stage before always stops (its own check), so every state of the whole can reach rest. And
+// without spending a failure (Faults, BoundFaults): the budget is the whole's and each stage has a copy of it, so a
+// stage that reaches rest only by failing is stuck where another stage failed first.
 
 // Stage is a stage of a compositional proof.
 type Stage[W any] struct {
@@ -61,10 +65,13 @@ type Stage[W any] struct {
 	// publishes the same event itself or not): each must change nothing here, in every
 	// state (Carried leaves the world as it is, a member that takes it ends its run at once, doing nothing).
 	Ignores []Msg
-	// Harmless says whether an ignored event's change to the world (before → after) is one the conditions can't tell
-	// from none: a change only ever toward what they require (in the reference system, Saga writing its page again on an event
-	// it takes only to write it). nil: an ignored event must change nothing.
+	// Harmless says whether an ignored event may change the world so (before → after): a change nothing in the stage can
+	// tell from none, checked in every state (harmless.go). The last stage's only. nil: an ignored event must change
+	// nothing.
 	Harmless func(before, after W) bool
+	// IgnoredCrashes is how many crashes may cut an ignored event's run (0: one), the whole's: a stage whose crash comes
+	// with a label (Crashes negative) doesn't know it. Read with Harmless alone: without it no such run can be cut.
+	IgnoredCrashes int
 	// Weight is how many states of the stages before a state of this one stands for (nil: one): with the stage
 	// before's Interface.Weight of its place in it, the stages so far bound how many states the whole would have,
 	// explored at once (StageReport's Whole).
@@ -144,7 +151,44 @@ func CheckStageKept[W any](o Whole, s Stage[W]) (WholeReport, []*Interface[W], *
 
 func checkStage[W any](o Whole, s Stage[W], keep bool) (WholeReport, []*Interface[W], *Explored[W], error) {
 	st := &stage[W]{Stage: s, labels: map[string]int{"": 0}, labelList: []Label{{}}, obs: map[string]int{},
-		published: map[string]Msg{}, produced: map[string]Msg{}, inputs: map[string]Msg{}, keep: keep, seeds: [2]maphash.Seed{maphash.MakeSeed(), maphash.MakeSeed()}}
+		published: map[string]Msg{}, produced: map[string]Msg{}, inputs: map[string]Msg{}, keep: keep, alone: [1]Audience[W]{{Shows: s.Shows, Signals: s.Signals}}, seeds: [2]maphash.Seed{maphash.MakeSeed(), maphash.MakeSeed()}}
+	if s.Harmless != nil {
+		if s.Obs != nil {
+			return WholeReport{}, nil, nil, fmt.Errorf("kvasir: %s: Harmless is the last stage's: a later one could tell the change", s.Sys.Name)
+		}
+		st.harm = newHarm(&s)
+	}
+	if s.Sys.Fused != nil && slices.ContainsFunc(st.audiences(), func(a Audience[W]) bool { return a.Shows != nil || a.Signals != nil }) {
+		sys := *s.Sys
+		// what a step shows an audience: its events, its signals
+		shows := func(a *Audience[W], before, after *W, out []sent[W]) (ms []Msg) {
+			if a.Shows != nil {
+				for k := range out {
+					if m, ok := a.Shows(out[k].before, out[k].msg); ok {
+						ms = append(ms, m)
+					}
+				}
+			}
+			if a.Signals != nil {
+				ms = append(ms, a.Signals(*before, *after)...)
+			}
+			return ms
+		}
+		auds := st.audiences()
+		sys.loud = func(before, after *W, out []sent[W]) bool {
+			return planted != plantedFusedLoud && slices.ContainsFunc(auds, func(a Audience[W]) bool { return len(shows(&a, before, after, out)) > 0 })
+		}
+		sys.label = func(before, after *W, out []sent[W]) string { // "": nothing shown
+			var b []byte
+			for i := range auds {
+				if ms := shows(&auds[i], before, after, out); len(ms) > 0 {
+					b = appendState(binary.AppendUvarint(b, uint64(i)), ms)
+				}
+			}
+			return string(b)
+		}
+		s.Sys, st.Stage.Sys = &sys, &sys
+	}
 	rep, ifaces, err := explore(o, s.Sys, st)
 	return rep, ifaces, st.kept, err
 }
@@ -154,12 +198,13 @@ func (st *stage[W]) audiences() []Audience[W] {
 	if len(st.To) > 0 {
 		return st.To
 	}
-	return []Audience[W]{{Shows: st.Shows, Signals: st.Signals}}
+	return st.alone[:]
 }
 
 type stage[W any] struct {
 	Stage[W]
-	weights   []float64 // by node, when Weight is set
+	alone     [1]Audience[W] // the one of Shows and Signals, without To
+	weights   []float64      // by node, when Weight is set
 	whole     float64
 	mu        sync.Mutex
 	labels    map[string]int
@@ -172,15 +217,17 @@ type stage[W any] struct {
 	keep      bool           // keep what CheckStageKept returns
 	kept      *Explored[W]   // and it, once explored
 	checked   checkedWorlds
+	harm      *harm[W]        // the ignored events' check, with Harmless
 	scratch   sync.Pool       // of *scratch[W], for the ignored events' checks
 	seeds     [2]maphash.Seed // of the worlds' fingerprints in checked
 }
 
-// visit checks a new state of the stage: the events it must ignore, and, at rest, what it leaves.
-func (st *stage[W]) visit(s SysState[W], id uint32, ends *[]byte, report func(name, why string, id uint32)) {
+// visit checks a new state of the stage: the events it must ignore, and, at rest, what it leaves; d is the worker's. It
+// says whether its world is new too.
+func (st *stage[W]) visit(s *SysState[W], id uint32, node *wnode, ends *[]byte, report func(name, why string, id uint32), d *deltaEncoder[W]) bool {
 	wt := 1.0
 	if st.Weight != nil {
-		wt = st.Weight(s)
+		wt = st.Weight(*s)
 	}
 	st.mu.Lock()
 	st.whole += wt
@@ -191,23 +238,60 @@ func (st *stage[W]) visit(s SysState[W], id uint32, ends *[]byte, report func(na
 		st.weights[id] = wt
 	}
 	st.mu.Unlock()
-	if len(st.Ignores) > 0 {
-		// the checks read only the world, and many states share one (their queues and runs apart): each world once
-		sc, _ := st.scratch.Get().(*scratch[W])
-		if sc == nil {
-			sc = new(scratch[W])
+	if len(st.Ignores) > 0 && st.Harmless != nil { // reads the whole state: every one
+		if err := st.harm.check(*s); err != nil {
+			report("ignores harmlessly", err.Error(), id)
 		}
-		sc.wb = sc.worldBytes(sc.wb, s.World) // the world's bytes, once for every ignored event
-		if st.checked.add(fingerprint{maphash.Bytes(st.seeds[0], sc.wb), maphash.Bytes(st.seeds[1], sc.wb) | 1}) {
-			for _, m := range st.Ignores {
-				if err := st.Sys.ignores(s.World, sc, m, st.Harmless); err != nil {
-					report("ignores "+m.Type+" "+m.ID, err.Error(), id)
-				}
-			}
-		}
-		st.scratch.Put(sc)
 	}
-	if st.Obs == nil || !s.Settled() || st.Sys.Env != nil && len(st.Sys.Env(s.World)) > 0 {
+	isNew := st.visitWorld(&s.World, id, report, d)
+	if isNew {
+		node.depthS |= wnodeWorld // for the ignoring pass (Explored.CheckIgnores)
+	}
+	st.atRest(s, id, ends)
+	return isNew
+}
+
+// visitWorld says whether w, the world of the state id, is new, and then checks that it ignores the events it must (without
+// Harmless). The checks read only the world, and many states share one (their queues and runs apart), so each world is checked once.
+func (st *stage[W]) visitWorld(w *W, id uint32, report func(name, why string, id uint32), d *deltaEncoder[W]) bool {
+	sc, _ := st.scratch.Get().(*scratch[W])
+	if sc == nil {
+		sc = new(scratch[W])
+	}
+	defer st.scratch.Put(sc)
+	sc.wb = d.appendWorld(sc.wb[:0], w) // the world's bytes, once for every ignored event
+	key := sc.wb
+	if planted == plantedReplayWorlds {
+		key = key[:len(key)/4]
+	}
+	if !st.checked.add(fingerprint{maphash.Bytes(st.seeds[0], key), maphash.Bytes(st.seeds[1], key) | 1}) {
+		return false
+	}
+	if st.Harmless != nil {
+		return true
+	}
+	for _, m := range st.Ignores {
+		if err := st.Sys.ignores(*w, sc, m); err != nil {
+			report("ignores "+m.Type+" "+m.ID, err.Error(), id)
+		}
+	}
+	return true
+}
+
+// outsideDone says the outside has nothing left in w. One that panics has not: the state is reported when its steps are
+// asked (safeEvents), where here it would stop the process.
+func (st *stage[W]) outsideDone(w W) (done bool) {
+	defer func() {
+		if recover() != nil {
+			done = false
+		}
+	}()
+	return st.Sys.Env == nil || len(st.Sys.Env(w)) == 0
+}
+
+// atRest records what the stage leaves in the state id, if it is at rest there for good.
+func (st *stage[W]) atRest(s *SysState[W], id uint32, ends *[]byte) {
+	if st.Obs == nil || !s.Settled() || !st.outsideDone(s.World) {
 		return
 	}
 	key := string(appendState(nil, st.Obs(s.World)))
@@ -223,9 +307,58 @@ func (st *stage[W]) visit(s SysState[W], id uint32, ends *[]byte, report func(na
 	*ends = binary.AppendUvarint(*ends, uint64(o))
 }
 
+// died says m is the dead event of a member of sys: its own even where the crash that killed it came with an input (the
+// stage before's label), for no other stage publishes it.
+func (sys *System[W]) died(m Msg) bool {
+	if m.Type != DeadType || planted == plantedDeadIsInput {
+		return false
+	}
+	d, _ := m.Data.(map[string]any)
+	consumer, _ := d["consumer"].(string)
+	return consumer != "" && slices.ContainsFunc(sys.Members, func(mb Member[W]) bool { return mb.qname() == consumer })
+}
+
+// known is what a worker has put already in the stage's sets of events and labels, so it takes the stage's lock only for
+// the first of each: the events and the labels are few, the steps that publish them nearly every one.
+type known struct {
+	events [2]map[string]bool // those published, by the stage's own steps and by its inputs
+	labels map[string]uint64
+	key    []byte
+}
+
+// publishes records the events a step published, an input or the stage's own.
+func (st *stage[W]) publishes(out []sent[W], input bool, kn *known) {
+	set := &kn.events[0]
+	if input {
+		set = &kn.events[1]
+	}
+	for k := range out {
+		kn.key = appendOf(kn.key[:0], &out[k].msg)
+		if (*set)[string(kn.key)] {
+			continue
+		}
+		key, by := string(kn.key), st.produced
+		if input && !st.Sys.died(out[k].msg) {
+			by = st.inputs
+		}
+		st.mu.Lock()
+		if _, ok := st.published[key]; !ok {
+			st.published[key] = out[k].msg
+		}
+		if _, ok := by[key]; !ok {
+			by[key] = out[k].msg
+		}
+		st.mu.Unlock()
+		if *set == nil {
+			*set = map[string]bool{}
+		}
+		(*set)[key] = true
+	}
+}
+
 // edge is the label of the step e for each audience (env: the state's outside's events; out: what the step
-// published), each its index, and whether the step is an input.
-func (st *stage[W]) edge(e SysEvent, env []EnvEvent[W], out []sent[W], before, after W, ids []uint64) ([]uint64, bool) {
+// published), its index, appended to ids, and whether the step is an input; kn is the worker's.
+func (st *stage[W]) edge(e SysEvent, env []EnvEvent[W], out []sent[W], before, after *W, ids []uint64, kn *known) ([]uint64, bool) {
 	var base Label
 	var input bool
 	var tick *Msg
@@ -233,36 +366,21 @@ func (st *stage[W]) edge(e SysEvent, env []EnvEvent[W], out []sent[W], before, a
 	case "crash":
 		base.Crash = true
 	case "env":
-		ev := env[e.Index]
+		ev := &env[e.Index]
 		base.Crash, input = ev.Crash, ev.Input
 		if st.Shared != nil && ev.Msg.Type != "" && st.Shared(ev.Msg) {
 			base.Env, tick = ev.Msg.Type, &env[e.Index].Msg
 		}
 	}
-	var key []byte
-	for k := range out {
-		key = appendOf(key[:0], &out[k].msg)
-		st.mu.Lock()
-		if _, ok := st.published[string(key)]; !ok {
-			st.published[string(key)] = out[k].msg
-		}
-		by := st.produced
-		if input {
-			by = st.inputs
-		}
-		if _, ok := by[string(key)]; !ok {
-			by[string(key)] = out[k].msg
-		}
-		st.mu.Unlock()
-	}
-	ids = ids[:0]
+	st.publishes(out, input, kn)
 	for _, a := range st.audiences() {
 		l := base
-		for _, p := range out {
+		for k := range out {
+			p := &out[k]
 			if tick != nil && p.msg.Type == tick.Type && p.msg.ID == tick.ID {
 				continue
 			}
-			if a.Shows == nil || a.Own && input {
+			if a.Shows == nil || a.Own && input && !st.Sys.died(p.msg) {
 				continue
 			}
 			if m, ok := a.Shows(p.before, p.msg); ok {
@@ -270,24 +388,37 @@ func (st *stage[W]) edge(e SysEvent, env []EnvEvent[W], out []sent[W], before, a
 			}
 		}
 		if a.Signals != nil {
-			l.Msgs = append(l.Msgs, a.Signals(before, after)...)
+			l.Msgs = append(l.Msgs, a.Signals(*before, *after)...)
 		}
 		if !l.Crash && l.Env == "" && len(l.Msgs) == 0 {
 			ids = append(ids, 0)
 			continue
 		}
-		key := string(appendState(nil, l))
-		st.mu.Lock()
-		id, ok := st.labels[key]
+		kn.key = appendState(kn.key[:0], l)
+		id, ok := kn.labels[string(kn.key)]
 		if !ok {
-			id = len(st.labelList)
-			st.labels[key] = id
-			st.labelList = append(st.labelList, l)
+			id = st.labelOf(string(kn.key), l)
+			if kn.labels == nil {
+				kn.labels = map[string]uint64{}
+			}
+			kn.labels[string(kn.key)] = id
 		}
-		st.mu.Unlock()
-		ids = append(ids, uint64(id))
+		ids = append(ids, id)
 	}
 	return ids, input
+}
+
+// labelOf is the index of the label l, of the bytes key.
+func (st *stage[W]) labelOf(key string, l Label) uint64 {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	id, ok := st.labels[key]
+	if !ok {
+		id = len(st.labelList)
+		st.labels[key] = id
+		st.labelList = append(st.labelList, l)
+	}
+	return uint64(id)
 }
 
 // build makes the stage's Interface from its n nodes, their labelled edges and its states at rest.
@@ -739,10 +870,19 @@ func minimize(start int, next [][]Edge, end []int) (int, [][]Edge, []int, []int)
 }
 
 // ignores says m, another stage's event, changes nothing in w: Carried leaves w as it is, and every member that takes
-// it ends its run at once, publishing nothing and leaving w as it is. With harmless, a member's run of it may go on
-// (its commands, every answer each may get) as long as it publishes nothing and every way it ends leaves w as it is or
-// changed harmlessly. sc.wb is w's bytes (sc.worldBytes); the rest of sc it reuses.
-func (sys *System[W]) ignores(w W, sc *scratch[W], m Msg, harmless func(before, after W) bool) error {
+// it, each pod of a queue that is shared (Shares), ends its run at once and well, publishing nothing and leaving w as
+// it is. Each of these is a step of the whole on its own, so each is compared with w on its own: a change that a later
+// step undoes is seen in between by every other member and every condition. sc.wb is w's bytes (sc.worldBytes); the rest
+// of sc it reuses. With Harmless: harm (harmless.go).
+func (sys *System[W]) ignores(w W, sc *scratch[W], m Msg) error {
+	if slices.Contains(sys.Copies, m.Type) {
+		return fmt.Errorf("its copies are numbered here (Copies)")
+	}
+	if sys.Fused != nil { // its runs here step by step, and what Fused counts on isn't asked of them
+		plain := *sys
+		plain.Fused = nil
+		sys = &plain
+	}
 	sc.out = sc.out[:0]
 	clear(sc.queues)
 	clear(sc.running)
@@ -751,72 +891,29 @@ func (sys *System[W]) ignores(w W, sc *scratch[W], m Msg, harmless func(before, 
 	}
 	s := SysState[W]{World: w, Queues: sc.queues, Running: sc.running, sent: &sc.out}
 	sys.publish(&s, m)
-	if harmless != nil {
-		return sys.ignoresHarmlessly(w, sc, s, harmless, 0)
+	changed := func(after W) bool {
+		sc.buf = sc.worldBytes(sc.buf, after)
+		return !bytes.Equal(sc.buf, sc.wb)
 	}
-	for n := 0; len(s.Queues) > 0; n++ {
-		if n > 1000 { // a run of it that waits: its event comes back without counting, for ever
-			return fmt.Errorf("a run of it doesn't end")
-		}
-		first := true
-		var name string // the first queue by name
-		for q := range s.Queues {
-			if first || q < name {
-				name, first = q, false
-			}
-		}
-		s = sys.move(s, SysEvent{Kind: "deliver", Member: name})
-		if len(s.Running) > 0 {
-			return fmt.Errorf("%s's run of it goes on", name)
-		}
-		if s.Queues == nil {
-			s.Queues, s.Running = map[string][]queued{}, map[string]*running{}
-		}
+	if sys.Carried != nil && changed(s.World) {
+		return fmt.Errorf("it changes the world as it is carried")
 	}
-	if len(sc.out) > 1 {
-		return fmt.Errorf("a run of it published %s", sc.out[1].msg.Type)
-	}
-	if sc.buf = sc.worldBytes(sc.buf, s.World); !bytes.Equal(sc.buf, sc.wb) {
-		return fmt.Errorf("it changes the world")
-	}
-	return nil
-}
-
-// ignoresHarmlessly runs the members' runs of an ignored event every way they may go (deliveries, every answer, no
-// outside event, no crash: a crash cuts them as it cuts any run) and checks each end.
-func (sys *System[W]) ignoresHarmlessly(w W, sc *scratch[W], s SysState[W], harmless func(before, after W) bool,
-	depth int) error {
-	if depth > 1000 {
-		return fmt.Errorf("a run of it doesn't end")
-	}
-	var evs []SysEvent
-	for _, e := range sys.eventsIn(s, nil) { // no outside: its events are not taken
-		if e.Kind == "deliver" || e.Kind == "answer" {
-			evs = append(evs, e)
+	for _, mb := range sys.Members {
+		q := s.Queues[mb.qname()]
+		if len(q) == 0 { // its queue doesn't take it
+			continue
 		}
-	}
-	if len(evs) == 0 {
-		if len(s.Running) > 0 {
-			return fmt.Errorf("a run of it is stuck")
-		}
-		if sc.buf = sc.worldBytes(sc.buf, s.World); !bytes.Equal(sc.buf, sc.wb) && !harmless(w, s.World) {
-			return fmt.Errorf("it changes the world")
-		}
-		return nil
-	}
-	for _, e := range evs {
-		n := sys.move(s, e)
-		if len(sc.out) > 1 {
+		one := SysState[W]{World: w, Queues: map[string][]queued{mb.qname(): q}, Running: map[string]*running{}, sent: &sc.out}
+		n := sys.move(one, SysEvent{Kind: "deliver", Member: mb.name})
+		switch {
+		case len(sc.out) > 1:
 			return fmt.Errorf("a run of it published %s", sc.out[1].msg.Type)
-		}
-		if n.Queues == nil {
-			n.Queues = map[string][]queued{}
-		}
-		if n.Running == nil {
-			n.Running = map[string]*running{}
-		}
-		if err := sys.ignoresHarmlessly(w, sc, n, harmless, depth+1); err != nil {
-			return err
+		case len(n.Running) > 0:
+			return fmt.Errorf("%s's run of it goes on", mb.name)
+		case len(n.Queues) > 0: // it waits or fails: back in the queue
+			return fmt.Errorf("%s's run of it doesn't end well: the event comes back", mb.name)
+		case changed(n.World):
+			return fmt.Errorf("%s's run of it changes the world", mb.name)
 		}
 	}
 	return nil

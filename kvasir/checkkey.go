@@ -18,7 +18,7 @@ import (
 // the JSON, a type's own marshaler included: the same bytes are the same JSON), then two groups next to each other with the same JSON are one run (the
 // bytes may be finer, an interface's dynamic type: 1 as an int and as a float64).
 func checkKey[W any](s SysState[W]) string {
-	k := keyForm[W]{World: s.World, Running: s.Running, Crashes: s.Crashes, Faults: s.Faults}
+	k := keyForm[W]{World: s.World, Running: s.Running, Crashes: s.Crashes, Faults: s.Faults, Lost: s.Lost, Sent: s.Sent}
 	if s.Queues != nil {
 		k.Queues = make(map[string][]keyRun, len(s.Queues))
 		var qb queueBytes
@@ -56,6 +56,8 @@ type keyForm[W any] struct {
 	Running map[string]*running `json:"running,omitempty"`
 	Crashes int                 `json:"crashes,omitempty"`
 	Faults  int                 `json:"faults,omitempty"`
+	Lost    int                 `json:"lost,omitempty"`
+	Sent    []string            `json:"sent,omitempty"`
 }
 
 // keyRun is a run of a queue's events with the same JSON: that JSON, and how many.

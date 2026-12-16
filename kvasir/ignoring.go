@@ -17,11 +17,12 @@ import (
 // Ignores only adds a check on each state's world (Stage.Ignores, stage.visit), it changes no step, no state, no
 // label. So what the first exploration keeps is the tree it reached its states by (each state's parent and the index
 // of the step from it, the nodes it keeps anyway for its counterexamples, about 12 bytes a state), and the pass steps
-// along it again from the initial worlds: one step a state, not the exploration's every edge, no fingerprint, no
-// interface, no backward pass. Each state is the one the exploration first reached (the models' steps are pure, as
-// the counterexamples' paths already rely on), so every state the exploration checked, the pass checks. The checks
-// read only the state's world, and many states share one (their queues and runs apart): each world is checked once,
-// by its fingerprint (128 bits, as the explorer's states: 20 bytes a world while the pass runs).
+// along it again from the initial worlds: no fingerprint of a state, no interface, no backward pass. Each state is the
+// one the exploration first reached (the models' steps are pure, as the counterexamples' paths already rely on). The
+// checks read only the state's world, and many states share one (their queues and runs apart: a hundred states a world in
+// a stage of many consumers): the exploration marks the first state of each world it meets (a bit of its node), and the pass makes
+// again those states and the ones on their way, no other. With Harmless the check reads the whole state: every one is
+// made again.
 
 // Explored is a stage's exploration kept for its ignoring pass (CheckStageKept).
 type Explored[W any] struct {
@@ -48,11 +49,34 @@ func (e *Explored[W]) CheckIgnores(o Whole, ignores []Msg) (WholeReport, error) 
 		return WholeReport{}, err
 	}
 	defer release(e.sp, off)
+	var h *harm[W]
+	if e.stage.Harmless != nil {
+		st := e.stage
+		st.Ignores = ignores
+		h = newHarm(&st)
+	}
+	// The states to make again: one of each world and those on its way from an initial one. The others' worlds are among
+	// them, and an ignored event's check reads nothing else. With Harmless it reads the whole state: every one.
+	// Each worker climbs from the marked states of its own range, up to a state there already: its way is there, or the
+	// worker that put it is climbing it.
+	need := make([]uint64, n/64+1)
+	if h == nil {
+		parallelRange(n, workers, func(lo, hi int) {
+			for i := uint32(lo); i < uint32(hi); i++ {
+				if nodes.at(i).depthS&(wnodeWorld|wnodeInside) == 0 {
+					continue
+				}
+				for v := i; atomic.OrUint64(&need[v/64], 1<<(v%64))>>(v%64)&1 == 0; v = nodes.at(v).parent {
+				}
+			}
+		})
+	}
+	needed := func(i uint32) bool { return h != nil || need[i/64]>>(i%64)&1 == 1 }
 	// by chunks of nodes at once: a parent's count and its next place taken atomically (its children may be in
 	// several chunks), then each parent's children sorted, so they are in the order of their ids as one pass makes them
 	parallelRange(n, workers, func(lo, hi int) {
 		for i := uint32(lo); i < uint32(hi); i++ {
-			if p := nodes.at(i).parent; p != i {
+			if p := nodes.at(i).parent; p != i && needed(i) {
 				atomic.AddUint32(&off[p+1], 1)
 			}
 		}
@@ -70,7 +94,7 @@ func (e *Explored[W]) CheckIgnores(o Whole, ignores []Msg) (WholeReport, error) 
 	copy(fill, off[:n])
 	parallelRange(n, workers, func(lo, hi int) {
 		for i := uint32(lo); i < uint32(hi); i++ {
-			if p := nodes.at(i).parent; p != i {
+			if p := nodes.at(i).parent; p != i && needed(i) {
 				kids[atomic.AddUint32(&fill[p], 1)-1] = i
 			}
 		}
@@ -132,10 +156,12 @@ func (e *Explored[W]) CheckIgnores(o Whole, ignores []Msg) (WholeReport, error) 
 		done    atomic.Int64
 	)
 	for _, r := range roots {
-		stack = append(stack, wframe[W]{s: packedState[W]{s: SysState[W]{World: sys.Initial[nodes.at(r).root]}}, id: r})
+		t := new(workState[W])
+		t.s.World = sys.Initial[nodes.at(r).root]
+		stack = append(stack, wframe[W]{t: t, id: r})
 	}
 	// the worlds checked: the checks read only the world, and many states share one (their queues, their runs apart)
-	var worlds [seenShards]seenShard
+	worlds := newSeenTable(0)
 	s1, s2 := maphash.MakeSeed(), maphash.MakeSeed()
 	var wg sync.WaitGroup
 	for range workers {
@@ -145,6 +171,10 @@ func (e *Explored[W]) CheckIgnores(o Whole, ignores []Msg) (WholeReport, error) 
 			var local []wframe[W]
 			var qb queueBytes
 			sc := new(scratch[W])
+			var free workStates[W]
+			var x expansion[W]
+			enc := &deltaEncoder[W]{e: newSysEncoder[W]()}
+			fu := newFuser(sys, &free, enc)
 			for {
 				smu.Lock()
 				for len(stack) == 0 && active > 0 {
@@ -167,26 +197,58 @@ func (e *Explored[W]) CheckIgnores(o Whole, ignores []Msg) (WholeReport, error) 
 					f := local[len(local)-1]
 					local[len(local)-1] = wframe[W]{}
 					local = local[:len(local)-1]
-					fs := f.s.unpack()
-					sc.wb = sc.worldBytes(sc.wb, fs.World)
-					fp := fingerprint{maphash.Bytes(s1, sc.wb), maphash.Bytes(s2, sc.wb) | 1}
-					if _, isNew, _ := worlds[fp[0]%seenShards].lookup(fp, func() uint32 { return 0 }); isNew {
-						for _, m := range ignores {
-							if err := sys.ignores(fs.World, sc, m, e.stage.Harmless); err != nil {
-								report("ignores "+m.Type+" "+m.ID, err.Error(), f.id)
+					fs := f.state()
+					marks := nodes.at(f.id).depthS
+					checkWorld := func(mw *W) {
+						sc.wb = enc.appendWorld(sc.wb[:0], mw)
+						fp := fingerprint{maphash.Bytes(s1, sc.wb), maphash.Bytes(s2, sc.wb) | 1}
+						if _, isNew, _ := worlds.lookup(fp, func() uint32 { return 0 }); isNew {
+							for _, m := range ignores {
+								if err := sys.ignores(*mw, sc, m); err != nil {
+									report("ignores "+m.Type+" "+m.ID, err.Error(), f.id)
+								}
 							}
 						}
 					}
-					if ks := kids[off[f.id]:off[f.id+1]]; len(ks) > 0 {
-						env := sys.envOf(fs)
-						evs := sys.eventsIn(fs, env)
+					if h != nil {
+						if err := h.check(*fs); err != nil {
+							report("ignores harmlessly", err.Error(), f.id)
+						}
+					} else if marks&wnodeWorld != 0 {
+						checkWorld(&fs.World)
+					}
+					ks := kids[off[f.id]:off[f.id+1]]
+					if sys.Fused != nil && (len(ks) > 0 || marks&wnodeInside != 0) {
+						enc.begin(fs)
+						mid := checkWorld
+						if marks&wnodeInside == 0 {
+							mid = nil
+						}
+						if len(ks) == 0 { // the worlds inside its runs alone
+							fu.worlds(fs, sys.envOf(*fs), mid)
+						} else {
+							steps, _ := fu.steps(fs, sys.envOf(*fs), mid)
+							for _, k := range ks {
+								t := steps[nodes.at(k).via].t
+								t.held = true
+								local = append(local, frameOf(t, k, &qb))
+							}
+						}
+						fu.release()
+						enc.from = nil
+					} else if len(ks) > 0 {
+						env := sys.envOf(*fs)
+						evs := sys.expand(fs, env, &x)
 						for _, k := range ks {
 							if planted == plantedReplayLeaves && off[k] == off[k+1] {
 								continue
 							}
-							local = append(local, wframe[W]{s: pack(sys.moveIn(fs, evs[nodes.at(k).via], env), &qb), id: k})
+							t := free.take()
+							sys.moveTo(t, fs, evs[nodes.at(k).via], env, &x, nil)
+							local = append(local, frameOf(t, k, &qb))
 						}
 					}
+					free.give(f.t)
 					if d := done.Add(1); d%1_000_000 == 0 {
 						pmu.Lock()
 						heap()
@@ -229,14 +291,17 @@ func (e *Explored[W]) CheckIgnores(o Whole, ignores []Msg) (WholeReport, error) 
 }
 
 // checkedWorlds are the worlds whose ignored events a stage's exploration checked, by fingerprint (a state's check
-// reads only its world, stage.visit), in shards as the explorer's seen states (seenShard), with its memory bounded: a
+// reads only its world, stage.visit), in shards as the explorer's seen states (seenTable) but each with a lock, with its memory bounded: a
 // shard full forgets what it had and starts again, and a world forgotten is only checked again, to the same verdict
 // (the models' steps are pure). At most checkedMax fingerprints, 16 bytes each, in all.
 type checkedWorlds struct {
-	shards [seenShards]checkedShard
+	shards [checkedShards]checkedShard
 }
 
-const checkedMax = 1 << 22 // 64 MB
+const (
+	checkedMax    = 1 << 22 // 64 MB
+	checkedShards = 256
+)
 
 type checkedShard struct {
 	mu   sync.Mutex
@@ -247,12 +312,12 @@ type checkedShard struct {
 
 // add says f is new, adding it.
 func (c *checkedWorlds) add(f fingerprint) bool {
-	sh := &c.shards[f[0]%seenShards]
+	sh := &c.shards[f[0]%checkedShards]
 	sh.mu.Lock()
 	defer sh.mu.Unlock()
 	if 4*(sh.used+1) > 3*len(sh.fps) {
 		n := max(2*len(sh.fps), 64)
-		if n > checkedMax/seenShards { // full: forget
+		if n > checkedMax/checkedShards { // full: forget
 			n = len(sh.fps)
 			clear(sh.fps)
 			sh.used = 0

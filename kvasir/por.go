@@ -31,8 +31,9 @@ type Footprints[W any] struct {
 	// Env is the outside's (Env and its events' worlds), Carried the bus's record of a publish (System.Carried).
 	Env, Carried Footprint
 	// Checks are the parts read by the checks made on every state, not only at rest: the invariants, a stage's Shows
-	// and Signals, the events it ignores (Stage.Ignores, and those of every ignoring pass its Explored is kept for:
-	// their members' reads and writes, and Carried's). Settled, Obs and Weight need not be: the states at rest are all
+	// and Signals (a step that writes none of what Signals reads must signal nothing), the events it ignores
+	// (Stage.Ignores, and those of every ignoring pass its Explored is kept for: their members' reads and writes, and
+	// Carried's). Settled, Obs and Weight need not be: the states at rest are all
 	// reached, and Weight counts states.
 	Checks []string
 	// EnvCrash says whether an event of the outside may still crash (EnvEvent.Crash), from w on (nil: never). A crash
@@ -134,8 +135,12 @@ func newReducer[W any](sys *System[W]) (*reducer[W], error) {
 			return known && f.w&checks == 0 && !slices.ContainsFunc(others, func(o footprint) bool { return !f.independent(o) })
 		}
 		rd.quiet[m.name] = indep(fm)
-		// its answers publishing too: Carried twice in either order, which commutes only when it writes nothing
-		rd.loud[m.name] = carried.w == 0 && indep(fm.or(carried))
+		// its answers publishing too: Carried twice in either order, which commutes only when it writes nothing. And
+		// nothing that may come before them writes what the checks read: whether a publish is shown (Shows) may depend
+		// on the world just before it, so one internal here could be a label after another's step, and the interface
+		// would lose that word (TestTheReductionReadsWhatALabelReads)
+		rd.loud[m.name] = carried.w == 0 && indep(fm.or(carried)) && (planted == plantedPORLabelUnread ||
+			!slices.ContainsFunc(others, func(o footprint) bool { return o.w&checks != 0 }))
 	}
 	return rd, nil
 }

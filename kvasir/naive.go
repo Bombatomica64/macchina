@@ -167,6 +167,18 @@ func (nv *naive[W]) queueOf(mb *Member[W]) string {
 	return mb.name
 }
 
+// ownDead says m is what one of this system's own queues gave up, not another stage's.
+func (nv *naive[W]) ownDead(m Msg) bool {
+	if d, ok := m.Data.(map[string]any); ok && m.Type == DeadType {
+		for _, mb := range nv.sys.Members {
+			if d["consumer"] == nv.queueOf(&mb) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // carry puts m on the bus: recorded as sent, carried into the world, queued for each member of its own queue that
 // takes it.
 func (nv *naive[W]) carry(s *nstate[W], m Msg, out *[]sent[W]) {
@@ -407,7 +419,7 @@ func (nv *naive[W]) labels(before nstate[W], st nstep[W]) []string {
 			if tick != nil && p.msg.Type == tick.Type && p.msg.ID == tick.ID {
 				continue // the clock's event is the label's Env
 			}
-			if a.Shows == nil || a.Own && st.input {
+			if a.Shows == nil || a.Own && st.input && !nv.ownDead(p.msg) {
 				continue
 			}
 			if m, ok := a.Shows(p.before, p.msg); ok {
@@ -441,60 +453,23 @@ func (nv *naive[W]) ignored(w W, m Msg) error {
 	s := nstate[W]{World: w, Queues: map[string][]queued{}, Running: map[string]nrun{}}
 	var out []sent[W]
 	nv.carry(&s, m, &out)
-	if nv.st.Harmless != nil {
-		return nv.ignoredHarmlessly(w, s, 0)
-	}
-	for len(s.Queues) > 0 {
-		qn := slices.Sorted(maps.Keys(s.Queues))[0]
-		if _, _, waited := nv.member(qn).ended(nv.member(qn).start(s.World, s.Queues[qn][0].Msg)); waited {
-			return errors.New("a run of it doesn't end") // it waits: back without counting, for ever
-		}
-		ev := s.Queues[qn][0]
-		s.Queues[qn] = s.Queues[qn][1:]
-		if len(s.Queues[qn]) == 0 {
-			delete(s.Queues, qn)
-		}
-		mb := nv.member(qn)
-		s.Running[qn] = nrun{Msg: ev}
-		nv.ran(&s, qn, mb.start(s.World, ev.Msg), false, &out)
-		if _, still := s.Running[qn]; still {
-			return fmt.Errorf("%s's run of it goes on", qn)
-		}
-	}
-	if len(out) > 1 {
-		return fmt.Errorf("a run of it published %s", out[1].msg.Type)
-	}
 	if jsonKey(s.World) != jsonKey(w) {
-		return errors.New("it changes the world")
+		return errors.New("it changes the world as it is carried")
 	}
-	return nil
-}
-
-// ignoredHarmlessly runs an ignored event's runs every way they may go, each end left as it was or changed harmlessly.
-func (nv *naive[W]) ignoredHarmlessly(w W, s nstate[W], depth int) error {
-	if depth > 1000 {
-		return errors.New("a run of it doesn't end")
-	}
-	ms := nv.moves(s, true)
-	if len(ms) == 0 {
-		if len(s.Running) > 0 {
-			return errors.New("a run of it is stuck")
-		}
-		if jsonKey(s.World) != jsonKey(w) && !nv.st.Harmless(w, s.World) {
-			return errors.New("it changes the world")
-		}
-		return nil
-	}
-	for _, m := range ms {
-		st := nv.take(s, m)
-		if st.err != nil {
-			return st.err
-		}
-		if len(st.sent) > 0 {
-			return fmt.Errorf("a run of it published %s", st.sent[0].msg.Type)
-		}
-		if err := nv.ignoredHarmlessly(w, st.next, depth+1); err != nil {
-			return err
+	for _, mb := range nv.sys.Members { // each pod of each queue that takes it, on its own
+		for _, ev := range s.Queues[nv.queueOf(&mb)] {
+			n := nstate[W]{World: w, Queues: map[string][]queued{}, Running: map[string]nrun{mb.name: {Msg: ev}}}
+			nv.ran(&n, mb.name, mb.start(w, ev.Msg), false, &out)
+			switch {
+			case len(out) > 1:
+				return fmt.Errorf("a run of it published %s", out[1].msg.Type)
+			case len(n.Running) > 0:
+				return fmt.Errorf("%s's run of it goes on", mb.name)
+			case len(n.Queues) > 0:
+				return fmt.Errorf("%s's run of it doesn't end well: the event comes back", mb.name)
+			case jsonKey(n.World) != jsonKey(w):
+				return fmt.Errorf("%s's run of it changes the world", mb.name)
+			}
 		}
 	}
 	return nil
@@ -505,8 +480,8 @@ type nclass[W any] struct {
 	s     nstate[W]
 	to    []int      // the step's class
 	labs  [][]string // by step, the label for each audience
-	input []bool
-	sig   string // its steps as a set: (step, class, labels), for the bisimulation
+	input []bool     // by step, what the stage's own rest may not use: an input, a failure spent
+	sig   string     // its steps as a set: (step, class, labels), for the bisimulation
 }
 
 // a ndfa is the second checker's interface: subsets of classes, by the labels' JSON.
@@ -532,6 +507,10 @@ func (nv *naive[W]) explore(o Naive) naiveResult {
 	res := naiveResult{labels: map[string]bool{}, published: map[string]bool{}, obs: map[string]bool{}}
 	maxStates := cmp.Or(o.MaxStates, 500_000)
 	broken := map[string]bool{}
+	var h *harm[W]
+	if nv.st != nil && nv.st.Harmless != nil {
+		h = newHarm(nv.st)
+	}
 	var classes []*nclass[W]
 	classOf := map[string]int{}
 	rawOf := map[string]bool{}
@@ -606,7 +585,8 @@ func (nv *naive[W]) explore(o Naive) naiveResult {
 			sig = append(sig, fmt.Sprintf("%s %s|%d|%q|%v", m.kind, m.member+" "+m.name, to, labs, st.input))
 			if first && !seen[st.edge] {
 				seen[st.edge] = true
-				c.to, c.labs, c.input = append(c.to, to), append(c.labs, labs), append(c.input, st.input)
+				c.to, c.labs = append(c.to, to), append(c.labs, labs)
+				c.input = append(c.input, st.input || st.next.Faults > s.Faults)
 			}
 		}
 		slices.Sort(sig)
@@ -652,8 +632,13 @@ func (nv *naive[W]) explore(o Naive) naiveResult {
 		if nv.st == nil {
 			continue
 		}
+		if h != nil && len(nv.st.Ignores) > 0 { // the explorer's own check: this one has none of its own
+			if h.check(c.s.sysState()) != nil {
+				broken["ignores harmlessly"] = true
+			}
+		}
 		for _, m := range nv.st.Ignores {
-			if nv.ignored(w, m) != nil {
+			if h == nil && nv.ignored(w, m) != nil {
 				broken["ignores "+m.Type+" "+m.ID] = true
 			}
 		}
@@ -667,7 +652,7 @@ func (nv *naive[W]) explore(o Naive) naiveResult {
 			res.obs[ends[i]] = true
 		}
 	}
-	// comes to rest: a fixpoint, forward (a stage's inputs aside)
+	// comes to rest: a fixpoint, forward (a stage's inputs aside, and the failures: the whole's one budget)
 	if complete {
 		rest := make([]bool, len(classes))
 		for i, c := range classes {
@@ -838,6 +823,9 @@ func joinDisagree(name string, errs []string) error {
 // can't come to rest, completeness) or where the multiset reduction isn't sound (Naive.Raw).
 func ConfirmWhole[W any](n Naive, o Whole, sys *System[W]) (WholeReport, NaiveReport, error) {
 	rep, err := CheckWhole(o, sys)
+	if !sys.busPlain() {
+		return rep, NaiveReport{}, errors.Join(err, fmt.Errorf("kvasir: %s: the second checker has no Drops, LostAcks, Copies or OnePlace", sys.Name))
+	}
 	nv := &naive[W]{sys: sys}
 	res := nv.explore(n)
 	if d := compareReports(sys, rep, res.rep); d != nil {
@@ -866,6 +854,9 @@ func ConfirmStageKept[W any](n Naive, o Whole, s Stage[W]) (WholeReport, []*Inte
 func confirmStage[W any](n Naive, o Whole, s Stage[W], keep bool) (WholeReport, []*Interface[W], NaiveReport,
 	*Explored[W], error) {
 	rep, ifaces, kept, err := checkStage(o, s, keep)
+	if !s.Sys.busPlain() {
+		return rep, ifaces, NaiveReport{}, kept, errors.Join(err, fmt.Errorf("kvasir: %s: the second checker has no Drops, LostAcks, Copies or OnePlace", s.Sys.Name))
+	}
 	nv := &naive[W]{sys: s.Sys, st: &s}
 	res := nv.explore(n)
 	var errs []string
