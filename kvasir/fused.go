@@ -35,7 +35,8 @@ import (
 // has no step after its Last one, not even one it would take with the others (a crash, the clock), so in any path to
 // rest each can be moved after every other step, to the end, where the system is at rest: the same state, the same
 // labels. A state after one, with work left, has the part of the state before it, does the same own steps, and comes to
-// rest where that one does ("comes to rest" follows no Input step). The conditions not at rest must not read the stages'
+// rest where that one does: "comes to rest" follows no Input step, and an end takes no other away (asked at each end on
+// offer, keepsSteps). The conditions not at rest must not read the stages'
 // places.
 //
 // What is taken from the model: With and Same, the member's part of the world, as Lift's get and set (the run reads
@@ -275,6 +276,12 @@ func (f *fuser[W]) steps(s *SysState[W], env []EnvEvent[W], mid func(*W)) (steps
 			f.still = append(f.still, i)
 		}
 	}
+	for _, i := range f.last {
+		f.keepsSteps(env, i)
+	}
+	for _, i := range f.stop {
+		f.keepsSteps(env, i)
+	}
 	also := func(is []int) {
 		for _, i := range is {
 			f.out = append(f.out, f.take(s, SysEvent{Kind: "env", Index: i, Name: env[i].Msg.Type}, env, nil))
@@ -311,6 +318,60 @@ func (f *fuser[W]) steps(s *SysState[W], env []EnvEvent[W], mid func(*W)) (steps
 	}
 	f.goOn(s, nil, "", with, 0)
 	return f.out, false
+}
+
+// keepsSteps stops the exploration where env's i-th event, a stage before coming to its end (Last) or stopping (Stop),
+// does more to the outside than take away steps of the stages before (Input): a step of the stage's own must still be
+// there after it, or the stage may come to rest before it and not after ("comes to rest" follows the stage's own steps);
+// and a step there after it must be there before it too, or it was never taken where work is left. Audit asks that each
+// such step and the end, in either order, lead to the same world too.
+func (f *fuser[W]) keepsSteps(env []EnvEvent[W], i int) {
+	if planted == plantedFusedEndTakes {
+		return
+	}
+	end := &env[i]
+	if !end.Input {
+		panic("fused: a stage before comes to its end with a step that isn't an Input")
+	}
+	audit := f.sys.Fused.Audit
+	after := f.sys.Env(end.World)
+	k := 0
+	skip := func() {
+		for k < len(after) && (after[k].Last || after[k].Stop) {
+			k++
+		}
+	}
+	skip()
+	for j := range env {
+		e := &env[j]
+		if e.Last || e.Stop {
+			continue
+		}
+		if k < len(after) && sameEvents(env[j:j+1], after[k:k+1]) && (!audit || f.endsIn(e.World, end, after[k].World)) {
+			k++
+			skip()
+			continue
+		}
+		if !e.Input {
+			panic(fmt.Sprintf("fused: a stage before that stops takes away %s %s, which isn't an Input: \"comes to rest\" "+
+				"must be asked after its end too", e.Msg.Type, e.Msg.ID))
+		}
+	}
+	if k < len(after) {
+		panic(fmt.Sprintf("fused: after a stage before has stopped there is %s %s, which isn't there before it (or does "+
+			"something else)", after[k].Msg.Type, after[k].Msg.ID))
+	}
+}
+
+// endsIn says an end like end is on offer in w, and leads to want.
+func (f *fuser[W]) endsIn(w W, end *EnvEvent[W], want W) bool {
+	b := appendState(nil, want)
+	for _, e := range f.sys.Env(w) {
+		if e.Last == end.Last && e.Stop == end.Stop && bytes.Equal(appendState(nil, e.World), b) {
+			return true
+		}
+	}
+	return false
 }
 
 // worlds tells mid the worlds steps would, without the steps: a state's runs alone, with nothing asked to

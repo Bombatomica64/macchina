@@ -30,7 +30,10 @@ const plantedEndsApart = "two ends a condition tells apart made one"
 // at rest (EnvEvent.Last), the conditions at rest telling the first way from the others but never the second from the
 // third. apart is then the outside with the three ways as they are; the stage's own has the third as the second (the
 // ends projected on what a condition reads), so comparing a fused stage with one with that outside asks both.
-func hstage(seed uint64, ends bool) (st Stage[rworld], apart func(rworld) []EnvEvent[rworld]) {
+//
+// clock: the stage has events of its own too (rworld.Env counts them), there whatever the stage before did. takes: an
+// end takes away a step of the stage before that isn't marked as an Input, so Fused must refuse the stage.
+func hstage(seed uint64, ends, clock bool) (st Stage[rworld], apart func(rworld) []EnvEvent[rworld], takes bool) {
 	r := rand.New(rand.NewPCG(seed, 11))
 	m := genMember(r, "m0")
 	for p := range 2 {
@@ -81,7 +84,28 @@ func hstage(seed uint64, ends bool) (st Stage[rworld], apart func(rworld) []EnvE
 			}
 		}
 	}
-	env := func(w rworld) []EnvEvent[rworld] {
+	if !input {
+		at := make([]bool, ups)
+		at[0] = true
+		for i := range at {
+			for _, e := range auto[i] {
+				at[e.to] = at[e.to] || at[i]
+			}
+			takes = takes || at[i] && stops[i] != 0 && len(auto[i]) > 0
+		}
+	}
+	var ticks []edge
+	if clock {
+		r3 := rand.New(rand.NewPCG(seed, 13))
+		for i := range 1 + r3.IntN(2) {
+			e := edge{msgs: []Msg{{Type: rtype(r3.IntN(2)), ID: fmt.Sprintf("tick:%d", i)}}, j: r3.IntN(3)}
+			if r3.IntN(3) == 0 { // it moves the member's part
+				e.kind, e.msgs = 2, append(e.msgs, Msg{Type: mover, ID: fmt.Sprint(e.j)})
+			}
+			ticks = append(ticks, e)
+		}
+	}
+	before := func(w rworld) []EnvEvent[rworld] {
 		var evs []EnvEvent[rworld]
 		to := func(up int, last, stop bool) {
 			n := w
@@ -123,6 +147,18 @@ func hstage(seed uint64, ends bool) (st Stage[rworld], apart func(rworld) []EnvE
 					to(hStop+m, false, true)
 				}
 			}
+		}
+		return evs
+	}
+	env := func(w rworld) []EnvEvent[rworld] {
+		evs := before(w)
+		if w.Env < len(ticks) {
+			e, n := ticks[w.Env], w
+			n.Env++
+			if e.kind == 2 {
+				n.V[e.j] = (n.V[e.j] + 1) % 3
+			}
+			evs = append(evs, EnvEvent[rworld]{World: n, More: e.msgs})
 		}
 		return evs
 	}
@@ -194,13 +230,13 @@ func hstage(seed uint64, ends bool) (st Stage[rworld], apart func(rworld) []EnvE
 		v := r2.IntN(3)
 		sys.Settled = append(sys.Settled, macchina.Invariant[rworld]{Name: fmt.Sprintf("stopped the first way, v%d is not %d", a, v),
 			Check: func(w rworld) error {
-				if w.Up == hEnd && w.V[a] == v {
+				if w.Up == hEnd && w.Env == len(ticks) && w.V[a] == v {
 					return fmt.Errorf("it is")
 				}
 				return nil
 			}}, macchina.Invariant[rworld]{Name: fmt.Sprintf("stopped another way, v%d is not %d", b, v),
 			Check: func(w rworld) error {
-				if w.Up > hEnd && w.V[b] == v {
+				if w.Up > hEnd && w.Env == len(ticks) && w.V[b] == v {
 					return fmt.Errorf("it is")
 				}
 				return nil
@@ -271,14 +307,14 @@ func hstage(seed uint64, ends bool) (st Stage[rworld], apart func(rworld) []EnvE
 			return left[w.Up]
 		}
 	}
-	return st, apart
+	return st, apart, takes
 }
 
 // hcount is what the comparison exercised.
-type hcount struct{ systems, first, both, forgets, rescued, broken, crash, mid int }
+type hcount struct{ systems, refused, first, both, forgets, rescued, broken, crash, mid int }
 
-func hdisagrees(seed uint64, ends bool, c *hcount, sv *saved) error {
-	st, apart := hstage(seed, ends)
+func hdisagrees(seed uint64, ends, clock bool, c *hcount, sv *saved) error {
+	st, apart, takes := hstage(seed, ends, clock)
 	o := Whole{Workers: 1, MaxStates: 2_500}
 	plain := *st.Sys
 	plain.Fused, plain.Env = nil, apart
@@ -298,6 +334,13 @@ func hdisagrees(seed uint64, ends bool, c *hcount, sv *saved) error {
 		red, rins, rkept, rerr = CheckStageKept(o, st)
 	}
 	c.systems++
+	if refused := rerr != nil && strings.Contains(rerr.Error(), "takes away"); refused || takes && planted != plantedFusedEndTakes {
+		if !refused || !takes {
+			return fmt.Errorf("an end takes away a step that isn't an Input: %v, and refused: %v (%v)", takes, refused, rerr)
+		}
+		c.refused++
+		return nil
+	}
 	sv.add(full, red)
 	if red.Reduced > 0 {
 		c.first++
@@ -363,12 +406,35 @@ func hdisagrees(seed uint64, ends bool, c *hcount, sv *saved) error {
 	return nil
 }
 
-func TestHardFusedRuns(t *testing.T) { hardRuns(t, false) }
+func TestHardFusedRuns(t *testing.T) { hardRuns(t, false, false) }
+
+// The same with events of the stage's own beside the stage before's.
+func TestHardFusedRunsWithAClock(t *testing.T) { hardRuns(t, false, true) }
 
 // The same with a stage before that stops in several ways (hstage, ends).
-func TestHardFusedRunsWithEnds(t *testing.T) { hardRuns(t, true) }
+func TestHardFusedRunsWithEnds(t *testing.T) { hardRuns(t, true, false) }
 
-func hardRuns(t *testing.T, ends bool) {
+func TestHardFusedRunsWithEndsAndAClock(t *testing.T) { hardRuns(t, true, true) }
+
+// Seed 2673 of TestHardFusedRunsWithEnds: the stage before's steps aren't marked as inputs, so the member, stuck, comes
+// to rest by them, and an end takes them away. Taken at rest alone, the end leaves no stuck state: the fused run said
+// nothing where step by step "comes to rest" is broken. It must be refused.
+func TestAnEndThatTakesAStepOfTheStagesOwnIsRefused(t *testing.T) {
+	var c hcount
+	var sv saved
+	if err := hdisagrees(2673, true, false, &c, &sv); err != nil || c.refused != 1 {
+		t.Errorf("seed 2673: %v, %d refused, want 1", err, c.refused)
+	}
+	defer func(old string) { planted = old }(planted)
+	planted = plantedFusedEndTakes
+	if err := hdisagrees(2673, true, false, &c, &sv); err == nil {
+		t.Error("with the check off the fused run and step by step agree: the test no longer sees what the check is for")
+	} else {
+		t.Logf("the check off: %.200v", err)
+	}
+}
+
+func hardRuns(t *testing.T, ends, clock bool) {
 	n, _ := strconv.Atoi(os.Getenv("SEEDS"))
 	from, _ := strconv.Atoi(os.Getenv("FROM"))
 	if n == 0 {
@@ -379,7 +445,7 @@ func hardRuns(t *testing.T, ends bool) {
 	bad := 0
 	for seed := from; seed < from+n; seed++ {
 		at := time.Now()
-		err := hdisagrees(uint64(seed), ends, &c, &sv)
+		err := hdisagrees(uint64(seed), ends, clock, &c, &sv)
 		if d := time.Since(at); d > 5*time.Second {
 			fmt.Println("slow: seed", seed, d)
 		}
@@ -399,13 +465,14 @@ func TestHardFusedRunsSeePlanted(t *testing.T) {
 		mistake string
 		ends    bool
 	}{{plantedFusedCrash, false}, {plantedFusedSame, false}, {plantedFusedLoud, false}, {plantedFusedCrash, true},
-		{plantedFusedSame, true}, {plantedFusedLoud, true}, {plantedEndsApart, true}, {plantedFusedNoStop, true}} {
+		{plantedFusedSame, true}, {plantedFusedLoud, true}, {plantedEndsApart, true}, {plantedFusedNoStop, true},
+		{plantedFusedEndTakes, true}} {
 		planted = c.mistake
 		var sv saved
 		var n hcount
 		caught := 0
 		for seed := range uint64(600) {
-			if hdisagrees(seed, c.ends, &n, &sv) != nil {
+			if hdisagrees(seed, c.ends, false, &n, &sv) != nil {
 				caught++
 			}
 		}

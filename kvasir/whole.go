@@ -109,6 +109,7 @@ const (
 	plantedFusedLoud       = "a run's label doesn't end its step"
 	plantedFusedHarmless   = "harmless events with the states inside the runs unasked"
 	plantedFusedNoStop     = "the outside first where a stage before may stop, without its stopping"
+	plantedFusedEndTakes   = "a stage before's end taking away a step of the stage's own"
 	plantedPORNoFootprints = "the reduction taking any running member's answers alone, its footprint unread"
 	plantedPORNoProviso    = "the reduction without its cycle proviso"
 )

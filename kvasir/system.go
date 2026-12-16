@@ -155,7 +155,7 @@ type EnvEvent[W any] struct {
 	Crash bool
 	Input bool
 	// Last marks the end a stage before comes to: it publishes nothing, changes only that stage's place, and leaves that
-	// stage no step. Fused takes it only at rest (fused.go); the exploration step by step, like any other. Stop marks
+	// stage no step; it is an Input, and so is every step it takes away. Fused takes it only at rest (fused.go); the exploration step by step, like any other. Stop marks
 	// that stage stopping with its end not chosen yet, where it has another step: a place that leads to its Last steps
 	// alone, the same ones. Only Fused knows it: without it, it adds that place and nothing else.
 	Last, Stop bool
