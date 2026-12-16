@@ -257,9 +257,47 @@ func (sys *System[W]) died(m Msg) bool {
 	return consumer != "" && slices.ContainsFunc(sys.Members, func(mb Member[W]) bool { return mb.qname() == consumer })
 }
 
+// known is what a worker has put already in the stage's sets of events and labels, so it takes the stage's lock only for
+// the first of each: the events and the labels are few, the steps that publish them nearly every one.
+type known struct {
+	events [2]map[string]bool // those published, by the stage's own steps and by its inputs
+	labels map[string]uint64
+	key    []byte
+}
+
+// publishes records the events a step published, an input or the stage's own.
+func (st *stage[W]) publishes(out []sent[W], input bool, kn *known) {
+	set := &kn.events[0]
+	if input {
+		set = &kn.events[1]
+	}
+	for k := range out {
+		kn.key = appendOf(kn.key[:0], &out[k].msg)
+		if (*set)[string(kn.key)] {
+			continue
+		}
+		key, by := string(kn.key), st.produced
+		if input && !st.Sys.died(out[k].msg) {
+			by = st.inputs
+		}
+		st.mu.Lock()
+		if _, ok := st.published[key]; !ok {
+			st.published[key] = out[k].msg
+		}
+		if _, ok := by[key]; !ok {
+			by[key] = out[k].msg
+		}
+		st.mu.Unlock()
+		if *set == nil {
+			*set = map[string]bool{}
+		}
+		(*set)[key] = true
+	}
+}
+
 // edge is the label of the step e for each audience (env: the state's outside's events; out: what the step
-// published), its index, appended to ids, and whether the step is an input.
-func (st *stage[W]) edge(e SysEvent, env []EnvEvent[W], out []sent[W], before, after *W, ids []uint64) ([]uint64, bool) {
+// published), its index, appended to ids, and whether the step is an input; kn is the worker's.
+func (st *stage[W]) edge(e SysEvent, env []EnvEvent[W], out []sent[W], before, after *W, ids []uint64, kn *known) ([]uint64, bool) {
 	var base Label
 	var input bool
 	var tick *Msg
@@ -273,25 +311,11 @@ func (st *stage[W]) edge(e SysEvent, env []EnvEvent[W], out []sent[W], before, a
 			base.Env, tick = ev.Msg.Type, &env[e.Index].Msg
 		}
 	}
-	var key []byte
-	for k := range out {
-		key = appendOf(key[:0], &out[k].msg)
-		st.mu.Lock()
-		if _, ok := st.published[string(key)]; !ok {
-			st.published[string(key)] = out[k].msg
-		}
-		by := st.produced
-		if input && !st.Sys.died(out[k].msg) {
-			by = st.inputs
-		}
-		if _, ok := by[string(key)]; !ok {
-			by[string(key)] = out[k].msg
-		}
-		st.mu.Unlock()
-	}
+	st.publishes(out, input, kn)
 	for _, a := range st.audiences() {
 		l := base
-		for _, p := range out {
+		for k := range out {
+			p := &out[k]
 			if tick != nil && p.msg.Type == tick.Type && p.msg.ID == tick.ID {
 				continue
 			}
@@ -309,18 +333,31 @@ func (st *stage[W]) edge(e SysEvent, env []EnvEvent[W], out []sent[W], before, a
 			ids = append(ids, 0)
 			continue
 		}
-		key := string(appendState(nil, l))
-		st.mu.Lock()
-		id, ok := st.labels[key]
+		kn.key = appendState(kn.key[:0], l)
+		id, ok := kn.labels[string(kn.key)]
 		if !ok {
-			id = len(st.labelList)
-			st.labels[key] = id
-			st.labelList = append(st.labelList, l)
+			id = st.labelOf(string(kn.key), l)
+			if kn.labels == nil {
+				kn.labels = map[string]uint64{}
+			}
+			kn.labels[string(kn.key)] = id
 		}
-		st.mu.Unlock()
-		ids = append(ids, uint64(id))
+		ids = append(ids, id)
 	}
 	return ids, input
+}
+
+// labelOf is the index of the label l, of the bytes key.
+func (st *stage[W]) labelOf(key string, l Label) uint64 {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	id, ok := st.labels[key]
+	if !ok {
+		id = len(st.labelList)
+		st.labels[key] = id
+		st.labelList = append(st.labelList, l)
+	}
+	return uint64(id)
 }
 
 // build makes the stage's Interface from its n nodes, their labelled edges and its states at rest.

@@ -377,6 +377,7 @@ func explore[W any](o Whole, sys *System[W], st *stage[W]) (WholeReport, []*Inte
 			enc := &deltaEncoder[W]{e: stateEnc}
 			var free workStates[W]
 			var x expansion[W]
+			var kn known
 			var out []sent[W] // what a step published, for a stage's labels
 			var fresh []wframe[W]
 			var succ []uint32
@@ -462,7 +463,7 @@ func explore[W any](o Whole, sys *System[W], st *stage[W]) (WholeReport, []*Inte
 					next = append(next, successor[W]{t: t, f: fp, idx: i, still: still})
 					if st != nil {
 						var in bool
-						labs, in = st.edge(e, env, out, &fs.World, &s2.World, labs)
+						labs, in = st.edge(e, env, out, &fs.World, &s2.World, labs, &kn)
 						// a failure is the whole's budget, not the stage's: another stage may have spent it, so the stage
 						// must come to rest without it, as without its inputs
 						in = in || s2.Faults > fs.Faults && planted != plantedOwnBudget
