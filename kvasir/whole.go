@@ -89,7 +89,8 @@ const (
 	plantedNoClosure  = "the interface's subsets without their internal steps"
 	plantedOwnBudget  = "a stage comes to rest by a failure another stage may have spent"
 	// in the ignoring pass (ignoring.go)
-	plantedReplayLeaves = "the ignoring pass's states without the leaves of the exploration's tree"
+	plantedNoCrashIgnored = "no crash cuts an ignored event's run"
+	plantedReplayLeaves   = "the ignoring pass's states without the leaves of the exploration's tree"
 	// in the stage games (game_stages.go)
 	plantedNoStop          = "the stage before never stops"
 	plantedOutsideCycles   = "the outside's cycles allowed under every fairness"

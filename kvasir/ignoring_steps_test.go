@@ -129,3 +129,32 @@ func TestIgnoresEachTakerOnItsOwn(t *testing.T) {
 		Invariants: invBad}, []Msg{{Type: "x", ID: "x"}}, nil)
 	refused(t, s, w)
 }
+
+// A harmless event's run, failed once and cut by the crash: it is dead at its second delivery, and the dead event reaches
+// a consumer this stage says never hears it.
+func TestIgnoresWhatKillsAHarmlessEvent(t *testing.T) {
+	page := gmember("page", []string{"x"}, func(gaps) []Out { return []Out{Do("write", nil)} }, nil,
+		func(w gapw, _ gaps, _ Out) gapw { w.Page = true; return w }, nil)
+	write := page.effect
+	page.effect = func(w gapw, s any, o Out) []Outcome[gapw] { // or it fails
+		return append(write(w, s, o), Outcome[gapw]{Fact: In{Name: Error, Data: errors.New("down")}, World: w})
+	}
+	dead := gmember("dead", []string{DeadType}, func(gaps) []Out { return []Out{Do("note", nil)} }, nil,
+		func(w gapw, _ gaps, _ Out) gapw { w.Bad = true; return w }, nil)
+	sys := System[gapw]{Name: "a harmless event dead", Members: []Member[gapw]{page, dead}, Initial: []gapw{{}},
+		Invariants: invBad, BoundFaults: true}
+	harmless := func(_, after gapw) bool { return !after.Bad }
+	s, w := stageAndWhole(t, sys, []Msg{{Type: "x", ID: "x"}}, harmless)
+	refused(t, s, w)
+	defer func(old string) { planted = old }(planted)
+	planted = plantedNoCrashIgnored
+	alone := sys
+	if rep, _, _ := CheckStage(Whole{Workers: 1}, Stage[gapw]{Sys: &alone, Ignores: []Msg{{Type: "x", ID: "x"}}, Harmless: harmless}); len(rep.Broken) > 0 {
+		t.Errorf("planted %q: the stage breaks %q (the test no longer sees the old rule)", planted, rep.Broken)
+	}
+	planted = ""
+	sys.Reliable = true // with nothing failing, the crash alone kills nothing
+	if s, w = stageAndWhole(t, sys, []Msg{{Type: "x", ID: "x"}}, harmless); len(s)+len(w) > 0 {
+		t.Errorf("reliable: the stage breaks %q, the whole %q", s, w)
+	}
+}

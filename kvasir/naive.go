@@ -466,20 +466,24 @@ func (nv *naive[W]) ignored(w W, m Msg) error {
 	return nil
 }
 
-// ignoredHarmlessly runs an ignored event's runs every way they may go, each end left as it was or changed harmlessly.
+// ignoredHarmlessly runs an ignored event's runs every way they may go, the crashes too, each world on the
+// way left as it was or changed harmlessly.
 func (nv *naive[W]) ignoredHarmlessly(w W, s nstate[W], depth int) error {
 	if depth > 1000 {
 		return errors.New("a run of it doesn't end")
+	}
+	if jsonKey(s.World) != jsonKey(w) && !nv.st.Harmless(w, s.World) {
+		return errors.New("it changes the world")
 	}
 	ms := nv.moves(s, true)
 	if len(ms) == 0 {
 		if len(s.Running) > 0 {
 			return errors.New("a run of it is stuck")
 		}
-		if jsonKey(s.World) != jsonKey(w) && !nv.st.Harmless(w, s.World) {
-			return errors.New("it changes the world")
-		}
 		return nil
+	}
+	if len(s.Running) > 0 && s.Crashes < max(nv.st.IgnoredCrashes, 1) {
+		ms = append(ms, nmove{kind: "crash"})
 	}
 	for _, m := range ms {
 		st := nv.take(s, m)
