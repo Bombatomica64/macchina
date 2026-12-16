@@ -83,11 +83,12 @@ type fingerprint [2]uint64
 var planted string
 
 const (
-	plantedCollisions = "fingerprints of 12 bits"
-	plantedQueueFails = "a delivery skipped as a duplicate by its event, whatever its failures"
-	plantedMinimize   = "the interface refined once"
-	plantedNoClosure  = "the interface's subsets without their internal steps"
-	plantedOwnBudget  = "a stage comes to rest by a failure another stage may have spent"
+	plantedCollisions  = "fingerprints of 12 bits"
+	plantedQueueFails  = "a delivery skipped as a duplicate by its event, whatever its failures"
+	plantedMinimize    = "the interface refined once"
+	plantedNoClosure   = "the interface's subsets without their internal steps"
+	plantedOwnBudget   = "a stage comes to rest by a failure another stage may have spent"
+	plantedDeadIsInput = "a run's dead event is the input's whose crash killed it"
 	// in the ignoring pass (ignoring.go)
 	plantedNoCrashIgnored = "no crash cuts an ignored event's run"
 	plantedReplayLeaves   = "the ignoring pass's states without the leaves of the exploration's tree"

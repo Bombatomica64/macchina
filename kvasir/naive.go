@@ -167,6 +167,18 @@ func (nv *naive[W]) queueOf(mb *Member[W]) string {
 	return mb.name
 }
 
+// ownDead says m is what one of this system's own queues gave up, not another stage's.
+func (nv *naive[W]) ownDead(m Msg) bool {
+	if d, ok := m.Data.(map[string]any); ok && m.Type == DeadType {
+		for _, mb := range nv.sys.Members {
+			if d["consumer"] == nv.queueOf(&mb) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // carry puts m on the bus: recorded as sent, carried into the world, queued for each member of its own queue that
 // takes it.
 func (nv *naive[W]) carry(s *nstate[W], m Msg, out *[]sent[W]) {
@@ -407,7 +419,7 @@ func (nv *naive[W]) labels(before nstate[W], st nstep[W]) []string {
 			if tick != nil && p.msg.Type == tick.Type && p.msg.ID == tick.ID {
 				continue // the clock's event is the label's Env
 			}
-			if a.Shows == nil || a.Own && st.input {
+			if a.Shows == nil || a.Own && st.input && !nv.ownDead(p.msg) {
 				continue
 			}
 			if m, ok := a.Shows(p.before, p.msg); ok {

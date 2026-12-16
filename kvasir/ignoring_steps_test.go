@@ -5,6 +5,7 @@ package kvasir
 
 import (
 	"errors"
+	"slices"
 	"testing"
 
 	"github.com/Bombatomica64/macchina"
@@ -156,5 +157,45 @@ func TestIgnoresWhatKillsAHarmlessEvent(t *testing.T) {
 	sys.Reliable = true // with nothing failing, the crash alone kills nothing
 	if s, w = stageAndWhole(t, sys, []Msg{{Type: "x", ID: "x"}}, harmless); len(s)+len(w) > 0 {
 		t.Errorf("reliable: the stage breaks %q, the whole %q", s, w)
+	}
+}
+
+// A run of the stage's own, killed by a crash that came with the stage before's label: its dead event is this stage's, not
+// the stage before's. Another stage must hear it or ignore it (Produced), and an audience told only what is the stage's
+// Own is told.
+func TestTheDeadOfAnotherStagesCrashAreTheStagesOwn(t *testing.T) {
+	sys := System[gapw]{Name: "killed by the label", Initial: []gapw{{}}, Reliable: true, MaxDeliver: 1, Crashes: -1,
+		Members: []Member[gapw]{gmember("a", []string{"x"}, func(gaps) []Out { return []Out{Do("work", nil)} }, nil,
+			func(w gapw, _ gaps, _ Out) gapw { return w }, nil)},
+		Env: func(w gapw) []EnvEvent[gapw] {
+			var evs []EnvEvent[gapw]
+			if n := w; !w.Sent {
+				n.Sent = true
+				evs = append(evs, EnvEvent[gapw]{Msg: Msg{Type: "x", ID: "x"}, World: n})
+			}
+			if n := w; !w.Crash {
+				n.Crash = true
+				evs = append(evs, EnvEvent[gapw]{Crash: true, Input: true, World: n})
+			}
+			return evs
+		}}
+	all := func(_ gapw, m Msg) (Msg, bool) { return m, m.Type == DeadType }
+	st := Stage[gapw]{Sys: &sys, To: []Audience[gapw]{{Shows: all, Own: true}}, Obs: func(gapw) gapw { return gapw{} }}
+	dead := func(ms []Msg) bool { return slices.ContainsFunc(ms, func(m Msg) bool { return m.Type == DeadType }) }
+	find := func(ifs []*Interface[gapw]) (produced, told bool) {
+		return dead(ifs[0].Produced), slices.ContainsFunc(ifs[0].Labels, func(l Label) bool { return dead(l.Msgs) })
+	}
+	_, ifs, _, err := ConfirmStageTo(Naive{}, Whole{Workers: 1}, st) // the second checker's interface is the same
+	if err != nil {
+		t.Fatal(err)
+	}
+	if produced, told := find(ifs); !produced || !told {
+		t.Errorf("its dead event: the stage's own %v, its audience told %v", produced, told)
+	}
+	defer func(old string) { planted = old }(planted)
+	planted = plantedDeadIsInput
+	_, ifs, _ = CheckStageTo(Whole{Workers: 1}, st)
+	if produced, told := find(ifs); produced || told {
+		t.Errorf("planted %q: the stage's own %v, told %v (the test no longer sees the old rule)", planted, produced, told)
 	}
 }

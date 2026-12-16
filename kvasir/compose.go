@@ -232,6 +232,17 @@ func (st *stage[W]) visit(s SysState[W], id uint32, ends *[]byte, report func(na
 	*ends = binary.AppendUvarint(*ends, uint64(o))
 }
 
+// died says m is the dead event of a member of sys: its own even where the crash that killed it came with an input (the
+// stage before's label), for no other stage publishes it.
+func (sys *System[W]) died(m Msg) bool {
+	if m.Type != DeadType || planted == plantedDeadIsInput {
+		return false
+	}
+	d, _ := m.Data.(map[string]any)
+	consumer, _ := d["consumer"].(string)
+	return consumer != "" && slices.ContainsFunc(sys.Members, func(mb Member[W]) bool { return mb.qname() == consumer })
+}
+
 // edge is the label of the step e for each audience (env: the state's outside's events; out: what the step
 // published), each its index, and whether the step is an input.
 func (st *stage[W]) edge(e SysEvent, env []EnvEvent[W], out []sent[W], before, after W, ids []uint64) ([]uint64, bool) {
@@ -256,7 +267,7 @@ func (st *stage[W]) edge(e SysEvent, env []EnvEvent[W], out []sent[W], before, a
 			st.published[string(key)] = out[k].msg
 		}
 		by := st.produced
-		if input {
+		if input && !st.Sys.died(out[k].msg) {
 			by = st.inputs
 		}
 		if _, ok := by[string(key)]; !ok {
@@ -271,7 +282,7 @@ func (st *stage[W]) edge(e SysEvent, env []EnvEvent[W], out []sent[W], before, a
 			if tick != nil && p.msg.Type == tick.Type && p.msg.ID == tick.ID {
 				continue
 			}
-			if a.Shows == nil || a.Own && input {
+			if a.Shows == nil || a.Own && input && !st.Sys.died(p.msg) {
 				continue
 			}
 			if m, ok := a.Shows(p.before, p.msg); ok {
