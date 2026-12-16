@@ -28,13 +28,30 @@ type queuedRun struct {
 
 // pack packs s's queues, qb the caller's (its buffers reused).
 func pack[W any](s SysState[W], qb *queueBytes) packedState[W] {
-	p := packedState[W]{s: s}
+	p := packedState[W]{s: s, queues: packQueues(s.Queues, qb)}
 	p.s.Queues = nil
-	if s.Queues == nil {
-		return p
+	return p
+}
+
+// repeats says a queue holds an event more than once: packing it takes less.
+func repeats(queues map[string][]queued, qb *queueBytes) bool {
+	for _, q := range queues {
+		for i := 1; i < len(q); i++ {
+			if qb.compare(q, i) == 0 {
+				return true
+			}
+		}
 	}
-	p.queues = make(map[string][]queuedRun, len(s.Queues))
-	for name, q := range s.Queues {
+	return false
+}
+
+// packQueues are the queues packed.
+func packQueues(queues map[string][]queued, qb *queueBytes) map[string][]queuedRun {
+	if queues == nil {
+		return nil
+	}
+	p := make(map[string][]queuedRun, len(queues))
+	for name, q := range queues {
 		var runs []queuedRun
 		if q != nil { // null apart from [], as the JSON writes them
 			runs = []queuedRun{}
@@ -50,7 +67,7 @@ func pack[W any](s SysState[W], qb *queueBytes) packedState[W] {
 			}
 			runs = append(runs, queuedRun{e: q[i], n: 1})
 		}
-		p.queues[name] = runs
+		p[name] = runs
 	}
 	return p
 }
@@ -58,13 +75,17 @@ func pack[W any](s SysState[W], qb *queueBytes) packedState[W] {
 // unpack is the state packed: each run's event its length times.
 func (p *packedState[W]) unpack() SysState[W] {
 	s := p.s
-	if p.queues == nil {
-		return s
+	if p.queues != nil {
+		s.Queues = unpackQueues(p.queues)
 	}
-	s.Queues = make(map[string][]queued, len(p.queues))
-	for name, runs := range p.queues {
+	return s
+}
+
+func unpackQueues(p map[string][]queuedRun) map[string][]queued {
+	queues := make(map[string][]queued, len(p))
+	for name, runs := range p {
 		if runs == nil {
-			s.Queues[name] = nil
+			queues[name] = nil
 			continue
 		}
 		n := 0
@@ -77,7 +98,54 @@ func (p *packedState[W]) unpack() SysState[W] {
 				q = append(q, r.e)
 			}
 		}
-		s.Queues[name] = q
+		queues[name] = q
 	}
-	return s
+	return queues
+}
+
+// wframe is a state waiting on a worker's stack, its queues packed if an event is more than once in one. The state is
+// held by pointer, the one its step wrote: only one holder at a time, the stack, the worker expanding it, then the
+// next step to write one (workState).
+type wframe[W any] struct {
+	t      *workState[W]
+	queues map[string][]queuedRun
+	id     uint32
+}
+
+func frameOf[W any](t *workState[W], id uint32, qb *queueBytes) wframe[W] {
+	f := wframe[W]{t: t, id: id}
+	if repeats(t.s.Queues, qb) {
+		f.queues = packQueues(t.s.Queues, qb)
+		t.s.Queues = nil
+		clear(t.queues)
+	}
+	return f
+}
+
+// state is the frame's state, unpacked.
+func (f *wframe[W]) state() *SysState[W] {
+	if f.queues != nil {
+		f.t.s.Queues = unpackQueues(f.queues)
+	}
+	return &f.t.s
+}
+
+// workStates are a worker's states to write again.
+type workStates[W any] []*workState[W]
+
+func (w *workStates[W]) take() *workState[W] {
+	n := len(*w)
+	if n == 0 {
+		return new(workState[W])
+	}
+	t := (*w)[n-1]
+	(*w)[n-1] = nil
+	*w = (*w)[:n-1]
+	return t
+}
+
+func (w *workStates[W]) give(t *workState[W]) {
+	if len(*w) < 1024 {
+		*w = append(*w, t)
+	}
 }

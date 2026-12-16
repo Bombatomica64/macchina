@@ -149,7 +149,7 @@ func CheckStageKept[W any](o Whole, s Stage[W]) (WholeReport, []*Interface[W], *
 
 func checkStage[W any](o Whole, s Stage[W], keep bool) (WholeReport, []*Interface[W], *Explored[W], error) {
 	st := &stage[W]{Stage: s, labels: map[string]int{"": 0}, labelList: []Label{{}}, obs: map[string]int{},
-		published: map[string]Msg{}, produced: map[string]Msg{}, inputs: map[string]Msg{}, keep: keep, seeds: [2]maphash.Seed{maphash.MakeSeed(), maphash.MakeSeed()}}
+		published: map[string]Msg{}, produced: map[string]Msg{}, inputs: map[string]Msg{}, keep: keep, alone: [1]Audience[W]{{Shows: s.Shows, Signals: s.Signals}}, seeds: [2]maphash.Seed{maphash.MakeSeed(), maphash.MakeSeed()}}
 	if s.Harmless != nil {
 		if s.Obs != nil {
 			return WholeReport{}, nil, nil, fmt.Errorf("kvasir: %s: Harmless is the last stage's: a later one could tell the change", s.Sys.Name)
@@ -165,12 +165,13 @@ func (st *stage[W]) audiences() []Audience[W] {
 	if len(st.To) > 0 {
 		return st.To
 	}
-	return []Audience[W]{{Shows: st.Shows, Signals: st.Signals}}
+	return st.alone[:]
 }
 
 type stage[W any] struct {
 	Stage[W]
-	weights   []float64 // by node, when Weight is set
+	alone     [1]Audience[W] // the one of Shows and Signals, without To
+	weights   []float64      // by node, when Weight is set
 	whole     float64
 	mu        sync.Mutex
 	labels    map[string]int
@@ -189,11 +190,11 @@ type stage[W any] struct {
 	seeds     [2]maphash.Seed // of the worlds' fingerprints in checked
 }
 
-// visit checks a new state of the stage: the events it must ignore, and, at rest, what it leaves.
-func (st *stage[W]) visit(s SysState[W], id uint32, ends *[]byte, report func(name, why string, id uint32)) {
+// visit checks a new state of the stage: the events it must ignore, and, at rest, what it leaves; d is the worker's.
+func (st *stage[W]) visit(s *SysState[W], id uint32, ends *[]byte, report func(name, why string, id uint32), d *deltaEncoder[W]) {
 	wt := 1.0
 	if st.Weight != nil {
-		wt = st.Weight(s)
+		wt = st.Weight(*s)
 	}
 	st.mu.Lock()
 	st.whole += wt
@@ -205,7 +206,7 @@ func (st *stage[W]) visit(s SysState[W], id uint32, ends *[]byte, report func(na
 	}
 	st.mu.Unlock()
 	if len(st.Ignores) > 0 && st.Harmless != nil {
-		if err := st.harm.check(s); err != nil {
+		if err := st.harm.check(*s); err != nil {
 			report("ignores harmlessly", err.Error(), id)
 		}
 	} else if len(st.Ignores) > 0 || st.keep && st.Harmless == nil {
@@ -214,7 +215,7 @@ func (st *stage[W]) visit(s SysState[W], id uint32, ends *[]byte, report func(na
 		if sc == nil {
 			sc = new(scratch[W])
 		}
-		sc.wb = sc.worldBytes(sc.wb, s.World) // the world's bytes, once for every ignored event
+		sc.wb = d.appendWorld(sc.wb[:0], &s.World) // the world's bytes, once for every ignored event
 		if st.checked.add(fingerprint{maphash.Bytes(st.seeds[0], sc.wb), maphash.Bytes(st.seeds[1], sc.wb) | 1}) {
 			if st.keep {
 				st.mu.Lock()
@@ -257,8 +258,8 @@ func (sys *System[W]) died(m Msg) bool {
 }
 
 // edge is the label of the step e for each audience (env: the state's outside's events; out: what the step
-// published), each its index, and whether the step is an input.
-func (st *stage[W]) edge(e SysEvent, env []EnvEvent[W], out []sent[W], before, after W, ids []uint64) ([]uint64, bool) {
+// published), its index, appended to ids, and whether the step is an input.
+func (st *stage[W]) edge(e SysEvent, env []EnvEvent[W], out []sent[W], before, after *W, ids []uint64) ([]uint64, bool) {
 	var base Label
 	var input bool
 	var tick *Msg
@@ -266,7 +267,7 @@ func (st *stage[W]) edge(e SysEvent, env []EnvEvent[W], out []sent[W], before, a
 	case "crash":
 		base.Crash = true
 	case "env":
-		ev := env[e.Index]
+		ev := &env[e.Index]
 		base.Crash, input = ev.Crash, ev.Input
 		if st.Shared != nil && ev.Msg.Type != "" && st.Shared(ev.Msg) {
 			base.Env, tick = ev.Msg.Type, &env[e.Index].Msg
@@ -288,7 +289,6 @@ func (st *stage[W]) edge(e SysEvent, env []EnvEvent[W], out []sent[W], before, a
 		}
 		st.mu.Unlock()
 	}
-	ids = ids[:0]
 	for _, a := range st.audiences() {
 		l := base
 		for _, p := range out {
@@ -303,7 +303,7 @@ func (st *stage[W]) edge(e SysEvent, env []EnvEvent[W], out []sent[W], before, a
 			}
 		}
 		if a.Signals != nil {
-			l.Msgs = append(l.Msgs, a.Signals(before, after)...)
+			l.Msgs = append(l.Msgs, a.Signals(*before, *after)...)
 		}
 		if !l.Crash && l.Env == "" && len(l.Msgs) == 0 {
 			ids = append(ids, 0)

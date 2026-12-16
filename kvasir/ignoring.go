@@ -150,7 +150,9 @@ func (e *Explored[W]) CheckIgnores(o Whole, ignores []Msg) (WholeReport, error) 
 		done    atomic.Int64
 	)
 	for _, r := range roots {
-		stack = append(stack, wframe[W]{s: packedState[W]{s: SysState[W]{World: sys.Initial[nodes.at(r).root]}}, id: r})
+		t := new(workState[W])
+		t.s.World = sys.Initial[nodes.at(r).root]
+		stack = append(stack, wframe[W]{t: t, id: r})
 	}
 	// the worlds checked: the checks read only the world, and many states share one (their queues, their runs apart)
 	worlds := newSeenTable(0)
@@ -163,6 +165,8 @@ func (e *Explored[W]) CheckIgnores(o Whole, ignores []Msg) (WholeReport, error) 
 			var local []wframe[W]
 			var qb queueBytes
 			sc := new(scratch[W])
+			var free workStates[W]
+			var x expansion[W]
 			for {
 				smu.Lock()
 				for len(stack) == 0 && active > 0 {
@@ -185,11 +189,11 @@ func (e *Explored[W]) CheckIgnores(o Whole, ignores []Msg) (WholeReport, error) 
 					f := local[len(local)-1]
 					local[len(local)-1] = wframe[W]{}
 					local = local[:len(local)-1]
-					fs := f.s.unpack()
+					fs := f.state()
 					sc.wb = sc.worldBytes(sc.wb, fs.World)
 					fp := fingerprint{maphash.Bytes(s1, sc.wb), maphash.Bytes(s2, sc.wb) | 1}
 					if h != nil {
-						if err := h.check(fs); err != nil {
+						if err := h.check(*fs); err != nil {
 							report("ignores harmlessly", err.Error(), f.id)
 						}
 					} else if _, isNew, _ := worlds.lookup(fp, func() uint32 { return 0 }); isNew {
@@ -200,15 +204,18 @@ func (e *Explored[W]) CheckIgnores(o Whole, ignores []Msg) (WholeReport, error) 
 						}
 					}
 					if ks := kids[off[f.id]:off[f.id+1]]; len(ks) > 0 {
-						env := sys.envOf(fs)
-						evs := sys.eventsIn(fs, env)
+						env := sys.envOf(*fs)
+						evs := sys.expand(fs, env, &x)
 						for _, k := range ks {
 							if planted == plantedReplayLeaves && off[k] == off[k+1] {
 								continue
 							}
-							local = append(local, wframe[W]{s: pack(sys.moveIn(fs, evs[nodes.at(k).via], env), &qb), id: k})
+							t := free.take()
+							sys.moveTo(t, fs, evs[nodes.at(k).via], env, &x, nil)
+							local = append(local, frameOf(t, k, &qb))
 						}
 					}
+					free.give(f.t)
 					if d := done.Add(1); d%1_000_000 == 0 {
 						pmu.Lock()
 						heap()

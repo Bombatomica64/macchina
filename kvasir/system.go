@@ -304,28 +304,41 @@ func (sys *System[W]) member(name string) *Member[W] {
 	return nil
 }
 
-// clone is s with maps of its own, sharing its queues and runs until a step writes them: each queue clipped to its
-// length (an append to it makes a new one: publish, finish), a delivery's removal made on a copy (moveIn), a run
-// copied before it is written (ownRun). A step changes a queue or two and a run, and the state it leaves is expanded
-// for each of its events: copying every queue and run each time was 8% of an exploration's CPU.
-func (s SysState[W]) clone() SysState[W] {
-	q := make(map[string][]queued, len(s.Queues))
-	for k, v := range s.Queues {
-		q[k] = v[:len(v):len(v)]
-	}
-	r := make(map[string]*running, len(s.Running))
-	for k, v := range s.Running {
-		r[k] = v
-	}
-	s.Queues, s.Running = q, r
-	return s
+// workState is a state a step writes (moveTo), used again for another once nobody holds it: its maps, and the world's
+// own memory, made once. A step shares the queues and the runs of the state it starts from until it writes them: each
+// queue clipped to its length (an append to it makes a new one: publish, finish), a delivery's removal made on a copy
+// (moveTo), a run never written but replaced (advance).
+type workState[W any] struct {
+	s       SysState[W]
+	queues  map[string][]queued
+	running map[string]*running
 }
 
-// ownRun is s's run of name, copied first: the run s.clone shares with the state it came from is never written.
-func (s *SysState[W]) ownRun(name string) *running {
-	c := *s.Running[name]
-	s.Running[name] = &c
-	return &c
+// from makes t the state s but its world.
+func (t *workState[W]) from(s *SysState[W], sent *[]sent[W]) {
+	if t.queues == nil {
+		t.queues, t.running = make(map[string][]queued, len(s.Queues)), make(map[string]*running, len(s.Running))
+	} else {
+		clear(t.queues)
+		clear(t.running)
+	}
+	for k, v := range s.Queues {
+		t.queues[k] = v[:len(v):len(v)]
+	}
+	for k, v := range s.Running {
+		t.running[k] = v
+	}
+	t.s.Queues, t.s.Running, t.s.Crashes, t.s.Faults, t.s.sent = t.queues, t.running, s.Crashes, s.Faults, sent
+	t.s.Lost, t.s.Sent, t.s.lose = s.Lost, s.Sent, s.lose
+}
+
+// expansion is what eventsIn found of a state's running members' commands, for the steps that answer them (moveTo):
+// an effect lists every outcome at once, and asking it again for each was as much work as asking it for the events. Its
+// buffers are used again from one state to the next.
+type expansion[W any] struct {
+	evs  []SysEvent
+	cmds []Out          // by member
+	outs [][]Outcome[W] // by member
 }
 
 // publish puts m in the queue of every member that takes it (Taken).
@@ -403,13 +416,11 @@ func (sys *System[W]) finish(s *SysState[W], name string, e Ended) {
 	}
 }
 
-// advance records a run's new state and finishes it when it has ended.
-func (sys *System[W]) advance(s *SysState[W], name string, run any) {
-	mb := sys.member(name)
-	r := s.ownRun(name)
-	r.Run = run
-	if ended, failed, waited := mb.ended(run); ended {
-		sys.finish(s, name, Ended{Failed: failed, Waited: waited || failed && r.interrupted})
+// advance makes r the run of mb, and finishes it when it has ended.
+func (sys *System[W]) advance(s *SysState[W], mb *Member[W], r *running) {
+	s.Running[mb.name] = r
+	if ended, failed, waited := mb.ended(r.Run); ended {
+		sys.finish(s, mb.name, Ended{Failed: failed, Waited: waited || failed && r.interrupted})
 	}
 }
 
@@ -426,13 +437,29 @@ func (sys *System[W]) envOf(s SysState[W]) []EnvEvent[W] {
 // eventsIn is events, with env the outside's events in s (envOf): an exploration computes them once a state, for its
 // events and each of its outside's steps (a stage's outside, the interface before it, is most of its steps).
 func (sys *System[W]) eventsIn(s SysState[W], env []EnvEvent[W]) []SysEvent {
-	evs := make([]SysEvent, 0, len(env)+len(sys.Members)+1)
-	for i, e := range env {
-		evs = append(evs, SysEvent{Kind: "env", Index: i, Name: e.Msg.Type})
+	return sys.expand(&s, env, nil)
+}
+
+// expand is eventsIn, keeping in x (nil: not kept) the members' commands and their outcomes for the steps from s; the
+// events are x's then, until its next use, the answers without their names (made of two strings for each, for the
+// steps' descriptions alone).
+func (sys *System[W]) expand(s *SysState[W], env []EnvEvent[W], x *expansion[W]) []SysEvent {
+	var evs []SysEvent
+	if x == nil {
+		evs = make([]SysEvent, 0, len(env)+len(sys.Members)+1)
+	} else {
+		if x.cmds == nil {
+			x.cmds, x.outs = make([]Out, len(sys.Members)), make([][]Outcome[W], len(sys.Members))
+		}
+		evs = x.evs[:0]
+	}
+	for i := range env {
+		evs = append(evs, SysEvent{Kind: "env", Index: i, Name: env[i].Msg.Type})
 	}
 	var keys [2][]byte // a queue's events' bytes
 	var qb queueBytes
-	for _, mb := range sys.Members {
+	for k := range sys.Members {
+		mb := &sys.Members[k]
 		r := s.Running[mb.name]
 		if r == nil {
 			// a queue is canonical: an event the same as the one before it (a duplicate, its failures too) would only
@@ -452,11 +479,22 @@ func (sys *System[W]) eventsIn(s SysState[W], env []EnvEvent[W]) []SysEvent {
 			continue
 		}
 		cmd := mb.queue(r.Run)[0]
+		if x != nil {
+			x.cmds[k] = cmd
+		}
 		faults := !sys.Reliable && (!sys.counts() || s.Faults < cmp.Or(sys.Faults, 1))
 		if t, ok := PublishType(cmd); ok {
-			evs = append(evs, SysEvent{Kind: "answer", Member: mb.name, Index: 0, Name: Published + ":" + t})
+			e := SysEvent{Kind: "answer", Member: mb.name}
+			if x == nil {
+				e.Name = Published + ":" + t
+			}
+			evs = append(evs, e)
 			if faults {
-				evs = append(evs, SysEvent{Kind: "answer", Member: mb.name, Index: 1, Name: Error + ":" + t})
+				e = SysEvent{Kind: "answer", Member: mb.name, Index: 1}
+				if x == nil {
+					e.Name = Error + ":" + t
+				}
+				evs = append(evs, e)
 			}
 			if arg, _ := cmd.Payload.(PublishArg); sys.Drops {
 				if _, ok := slices.BinarySearch(s.Sent, sentKey(t, arg.ID)); ok {
@@ -469,20 +507,27 @@ func (sys *System[W]) eventsIn(s SysState[W], env []EnvEvent[W]) []SysEvent {
 		if len(outs) == 0 {
 			panic(fmt.Sprintf("kvasir: %s: %s's command %s has no outcome in its Effect", sys.Name, mb.name, cmd.Name))
 		}
+		if x != nil {
+			x.outs[k] = outs
+		}
 		// past Faults an outcome is no failure, unless the command can't come out otherwise (forced, not the outside's)
-		onlyFaults := !slices.ContainsFunc(outs, func(o Outcome[W]) bool { return !sys.fault(o.Fact) })
-		for i, o := range outs {
-			if sys.fault(o.Fact) && !faults && !onlyFaults {
+		all := faults || sys.onlyFaults(outs)
+		for i := range outs {
+			if !all && sys.fault(outs[i].Fact) {
 				continue
 			}
-			evs = append(evs, SysEvent{Kind: "answer", Member: mb.name, Index: i, Name: cmd.Name + ":" + o.Fact.Name})
+			e := SysEvent{Kind: "answer", Member: mb.name, Index: i}
+			if x == nil {
+				e.Name = cmd.Name + ":" + outs[i].Fact.Name
+			}
+			evs = append(evs, e)
 		}
 	}
 	if s.Lost < sys.LostAcks { // each step that may end a run, its ack lost: kept only where it does (moveIn)
 		for _, e := range slices.Clone(evs) {
 			if e.Kind == "deliver" || e.Kind == "answer" {
 				e.Kind, e.Name = lostAck+e.Kind, e.Name+", its ack lost"
-				if sys.move(s, e).Lost > s.Lost {
+				if sys.move(*s, e).Lost > s.Lost {
 					evs = append(evs, e)
 				}
 			}
@@ -491,7 +536,20 @@ func (sys *System[W]) eventsIn(s SysState[W], env []EnvEvent[W]) []SysEvent {
 	if s.Crashes < cmp.Or(sys.Crashes, 1) && (len(s.Running) > 0 || sys.IdleCrash) {
 		evs = append(evs, SysEvent{Kind: "crash"})
 	}
+	if x != nil {
+		x.evs = evs
+	}
 	return evs
+}
+
+// onlyFaults says a command can't come out but failing.
+func (sys *System[W]) onlyFaults(outs []Outcome[W]) bool {
+	for i := range outs {
+		if !sys.fault(outs[i].Fact) {
+			return false
+		}
+	}
+	return true
 }
 
 // step takes e. In the liveness exploration it also asks for the bus's fairness (Answers): each event put in a
@@ -527,53 +585,74 @@ func (sys *System[W]) move(s SysState[W], e SysEvent) SysState[W] { return sys.m
 
 // moveIn is move, with env the outside's events in s (envOf), or nil to compute them.
 func (sys *System[W]) moveIn(s SysState[W], e SysEvent, env []EnvEvent[W]) SysState[W] {
+	t := new(workState[W])
+	sys.moveTo(t, &s, e, env, nil, s.sent)
+	return t.s
+}
+
+// moveTo makes t the state e leads to from s, which it doesn't write. env are the outside's events in s, or nil to
+// compute them; x what expand kept of s, or nil; what the step publishes goes in out, if it is set.
+func (sys *System[W]) moveTo(t *workState[W], from *SysState[W], e SysEvent, env []EnvEvent[W], x *expansion[W], out *[]sent[W]) {
 	if k, ok := strings.CutPrefix(e.Kind, lostAck); ok {
-		e.Kind, s.lose = k, true
-		s = sys.moveIn(s, e, env)
-		s.lose = false
-		return s
+		e.Kind = k
+		l := *from
+		l.lose = true
+		sys.moveTo(t, &l, e, env, x, out)
+		t.s.lose = false
+		return
 	}
-	s = s.clone()
+	t.from(from, out)
+	s := &t.s
 	switch e.Kind {
 	case "env":
 		if env == nil {
-			env = sys.Env(s.World)
+			env = sys.Env(from.World)
 		}
-		ev := env[e.Index]
+		ev := &env[e.Index]
 		// its world first (computed before the crash), then the crash: what the crash leaves (a host's end, a dead
 		// event's Carried) is kept
 		s.World = ev.World
 		if ev.Crash {
-			sys.crash(&s)
+			sys.crash(s)
 		}
 		if ev.Msg.Type != "" {
-			sys.publish(&s, ev.Msg)
+			sys.publish(s, ev.Msg)
 		}
 		for _, m := range ev.More {
-			sys.publish(&s, m)
+			sys.publish(s, m)
 		}
 	case "deliver":
+		s.World = from.World
 		mb := sys.member(e.Member)
 		qn := mb.qname()
-		q := s.Queues[qn][e.Index]
 		old := s.Queues[qn] // shared with the state before: removed from on a copy
-		s.Queues[qn] = append(old[:e.Index:e.Index], old[e.Index+1:]...)
-		if len(s.Queues[qn]) == 0 {
+		q := old[e.Index]
+		if len(old) == 1 {
 			delete(s.Queues, qn)
+		} else {
+			s.Queues[qn] = append(old[:e.Index:e.Index], old[e.Index+1:]...)
 		}
-		run := mb.start(s.World, q.Msg)
-		s.Running[e.Member] = &running{Msg: q}
-		sys.advance(&s, e.Member, run)
+		sys.advance(s, mb, &running{Msg: q, Run: mb.start(s.World, q.Msg)})
 	case "answer":
-		mb := sys.member(e.Member)
+		k := 0
+		for sys.Members[k].name != e.Member {
+			k++
+		}
+		mb := &sys.Members[k]
 		r := s.Running[e.Member]
-		cmd := mb.queue(r.Run)[0]
+		var cmd Out
+		if x != nil {
+			cmd = x.cmds[k]
+		} else {
+			cmd = mb.queue(r.Run)[0]
+		}
 		var fact In
-		forced := false // a failure the command can't avoid: the code's, not the outside's
+		var outs []Outcome[W]
 		if t, ok := PublishType(cmd); ok {
+			s.World = from.World
 			if e.Index == 0 {
 				arg, _ := cmd.Payload.(PublishArg)
-				sys.publish(&s, Msg{Type: t, ID: arg.ID, Data: arg.Data})
+				sys.publish(s, Msg{Type: t, ID: arg.ID, Data: arg.Data})
 				fact = Fact(Published, nil)
 			} else if e.Index == 2 { // dropped as a duplicate, and the publisher told it is published
 				fact = Fact(Published, nil)
@@ -581,21 +660,25 @@ func (sys *System[W]) moveIn(s SysState[W], e SysEvent, env []EnvEvent[W]) SysSt
 				fact = Fact(Error, "publish failed")
 			}
 		} else {
-			outs := mb.effect(s.World, r.Run, cmd)
-			o := outs[e.Index]
+			if x != nil {
+				outs = x.outs[k]
+			} else {
+				outs = mb.effect(from.World, r.Run, cmd)
+			}
+			o := &outs[e.Index]
 			s.World, fact = o.World, o.Fact
-			forced = !slices.ContainsFunc(outs, func(o Outcome[W]) bool { return !sys.fault(o.Fact) })
 		}
 		interrupted := fact.Name == Error && fact.Data == Interrupted
-		if sys.fault(fact) && sys.counts() && !interrupted && !forced {
+		// counted, but a failure the command can't avoid: the code's, not the outside's
+		if sys.counts() && !interrupted && sys.fault(fact) && (outs == nil || !sys.onlyFaults(outs)) {
 			s.Faults++
 		}
-		s.ownRun(e.Member).interrupted = interrupted
 		run, _ := mb.step(r.Run, fact)
-		sys.advance(&s, e.Member, run)
+		sys.advance(s, mb, &running{Msg: r.Msg, Run: run, interrupted: interrupted})
 	case "crash":
+		s.World = from.World
 		s.Crashes++
-		sys.crash(&s)
+		sys.crash(s)
 	}
 	for name, q := range s.Queues {
 		if len(q) > 1 {
@@ -608,7 +691,6 @@ func (sys *System[W]) moveIn(s SysState[W], e SysEvent, env []EnvEvent[W]) SysSt
 	if len(s.Running) == 0 {
 		s.Running = nil
 	}
-	return s
 }
 
 // canonical is a queue in the order of its events' bytes: any queued event may come next, so two queues with the same

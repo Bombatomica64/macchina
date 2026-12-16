@@ -78,6 +78,9 @@ type WholeReport struct {
 
 type fingerprint [2]uint64
 
+// writesBefore is the name of the violation of a model that isn't pure (deltaEncoder.unchanged).
+const writesBefore = "a step writes the state it starts from"
+
 // planted is a mistake put in the explorer on purpose, for the second checker's test to see ("": none).
 var planted string
 
@@ -146,11 +149,9 @@ func (n *wnodes) at(id uint32) *wnode {
 	return &c[id&(1<<chunkBits-1)]
 }
 
-// wframe is a state on the stack, packed (packed.go: its queues' runs once each, or the stack's memory is quadratic
-// in the states where queues grow with the depth).
 // successor is a state a worker reached, its fingerprint and the event that reached it (its index among the state's).
 type successor[W any] struct {
-	s   SysState[W]
+	t   *workState[W]
 	f   fingerprint
 	idx int
 	// still: an answer that left every queue and run as they were but its own run's state, which it left running: the
@@ -160,11 +161,6 @@ type successor[W any] struct {
 
 // touchedSink takes the words seenTable.touch read, so the compiler keeps the reads.
 var touchedSink atomic.Uint64
-
-type wframe[W any] struct {
-	s  packedState[W]
-	id uint32
-}
 
 // CheckWhole explores sys with the options o (a function: Go has no generic methods).
 func CheckWhole[W any](o Whole, sys *System[W]) (WholeReport, error) {
@@ -259,9 +255,9 @@ func explore[W any](o Whole, sys *System[W], st *stage[W]) (WholeReport, []*Inte
 	}
 	report := func(name, why string, id uint32) { record(name, why, id, false) }
 	reportIgnores := func(name, why string, id uint32) { record(name, why, id, true) }
-	check := func(s SysState[W], id uint32, w int) {
+	check := func(s *SysState[W], id uint32, w int, d *deltaEncoder[W]) {
 		if st != nil {
-			st.visit(s, id, &ends[w], reportIgnores)
+			st.visit(s, id, &ends[w], reportIgnores, d)
 		}
 		for _, inv := range sys.Invariants {
 			if err := inv.Check(s.World); err != nil {
@@ -296,14 +292,10 @@ func explore[W any](o Whole, sys *System[W], st *stage[W]) (WholeReport, []*Inte
 		vmu.Unlock()
 		stop.Store(true)
 	}
-	// add records s, reached from node from by its idx-th step, unless it was seen; buf and box are the worker's (box
-	// a state's place on the heap, to read its bytes without boxing it: appendOf)
 	stateEnc := newSysEncoder[W]() // appendOf's bytes
-	// fingerprintOf is s's fingerprint, buf and box the worker's
-	fingerprintOf := func(buf *[]byte, box *SysState[W], keys *[]string, s SysState[W]) fingerprint {
-		*box = s
-		*buf = stateEnc.append((*buf)[:0], box, keys)
-		*box = SysState[W]{}
+	// fingerprintOf is s's fingerprint, d and buf the worker's
+	fingerprintOf := func(d *deltaEncoder[W], buf *[]byte, s *SysState[W]) fingerprint {
+		*buf = d.append((*buf)[:0], s)
 		f := fingerprint{maphash.Bytes(s1, *buf), maphash.Bytes(s2, *buf) | 1}
 		if planted == plantedCollisions {
 			f = fingerprint{f[0] & 0xfff, 1}
@@ -311,7 +303,7 @@ func explore[W any](o Whole, sys *System[W], st *stage[W]) (WholeReport, []*Inte
 		return f
 	}
 	// insert records s, of fingerprint f, reached from node from by its idx-th step, unless it was seen
-	insert := func(f fingerprint, s SysState[W], from uint32, idx, d, r, w int) (uint32, bool) {
+	insert := func(f fingerprint, s *SysState[W], from uint32, idx, d, r, w int, enc *deltaEncoder[W]) (uint32, bool) {
 		id, isNew, ok := seen.lookup(f, func() uint32 { return count.Add(1) - 1 })
 		if !ok {
 			halt(fmt.Sprintf("MaxHeap (%d MB): the fingerprints' table is full", o.MaxHeap>>20))
@@ -334,7 +326,7 @@ func explore[W any](o Whole, sys *System[W], st *stage[W]) (WholeReport, []*Inte
 				break
 			}
 		}
-		check(s, id, w)
+		check(s, id, w, enc)
 		n := int(id) + 1
 		if n >= maxStates {
 			halt(fmt.Sprintf("MaxStates (%d)", maxStates))
@@ -349,11 +341,6 @@ func explore[W any](o Whole, sys *System[W], st *stage[W]) (WholeReport, []*Inte
 		}
 		return id, true
 	}
-	add := func(buf *[]byte, box *SysState[W], s SysState[W], from uint32, idx, d, r, w int) (uint32, bool) {
-		var keys []string
-		return insert(fingerprintOf(buf, box, &keys, s), s, from, idx, d, r, w)
-	}
-
 	// the frames to expand: each worker has a stack of its own, and gives the older half of it (the larger subtrees) to
 	// the shared one when another waits there with nothing to do. One stack for all makes every state take its lock
 	// twice: at 32 workers, a third of their time. active counts the workers with frames of their own, which may still
@@ -368,12 +355,17 @@ func explore[W any](o Whole, sys *System[W], st *stage[W]) (WholeReport, []*Inte
 	)
 	var buf0 []byte
 	var qb0 queueBytes
-	box0 := new(SysState[W])
+	enc0 := &deltaEncoder[W]{e: stateEnc}
 	for r, w := range sys.Initial {
-		s := SysState[W]{World: w}
-		if id, isNew := add(&buf0, box0, s, ^uint32(0), 0, 0, r, 0); isNew {
-			stack = append(stack, wframe[W]{s: pack(s, &qb0), id: id})
+		t := new(workState[W])
+		t.s.World = w
+		if id, isNew := insert(fingerprintOf(enc0, &buf0, &t.s), &t.s, ^uint32(0), 0, 0, r, 0, enc0); isNew {
+			stack = append(stack, frameOf(t, id, &qb0))
 		}
+	}
+	na := 0
+	if st != nil {
+		na = len(st.audiences())
 	}
 	var wg sync.WaitGroup
 	for w := range workers {
@@ -382,16 +374,16 @@ func explore[W any](o Whole, sys *System[W], st *stage[W]) (WholeReport, []*Inte
 			defer wg.Done()
 			var buf []byte
 			var qb queueBytes
-			box := new(SysState[W])
+			enc := &deltaEncoder[W]{e: stateEnc}
+			var free workStates[W]
+			var x expansion[W]
 			var out []sent[W] // what a step published, for a stage's labels
 			var fresh []wframe[W]
 			var succ []uint32
-			var labs [][]uint64
+			var labs []uint64 // the labels of each, one an audience (na)
 			var inputs []bool
-			var ids []uint64
 			var rec []byte // a node's record in the edges
 			var next []successor[W]
-			var keys []string  // a state's maps' keys, encoding it
 			var touched uint64 // the words touch read: kept, so the reads are made
 			defer func() { touchedSink.Add(touched) }()
 			var own []wframe[W]
@@ -436,8 +428,9 @@ func explore[W any](o Whole, sys *System[W], st *stage[W]) (WholeReport, []*Inte
 				own = own[:len(own)-1]
 
 				fresh = fresh[:0]
-				fs := f.s.unpack()
-				evs, env, err := safeEvents(sys, fs)
+				fs := f.state()
+				enc.begin(fs)
+				evs, env, err := expandState(sys, fs, &x)
 				if err != nil {
 					report("a state the model can't step from", err.Error(), f.id)
 				}
@@ -454,29 +447,26 @@ func explore[W any](o Whole, sys *System[W], st *stage[W]) (WholeReport, []*Inte
 				// whether the step published anything
 				succeed := func(i int) (published bool) {
 					e := evs[i]
-					from := fs
-					if st != nil || rd != nil {
-						out = out[:0]
-						from.sent = &out
-					}
-					s2, err := safeMove(sys, from, e, env)
-					if err != nil { // a model that can't take the step: its path, and the step
+					t := free.take()
+					out = out[:0]
+					if err := takeStep(sys, t, fs, e, env, &x, &out, st != nil || rd != nil); err != nil { // a model that can't take the step: its path, and the step
+						free.give(t)
 						report("a step the model can't take", fmt.Sprintf("%s: %v", e.EventName(), err), f.id)
 						return false
 					}
-					s2.sent = nil
-					fp := fingerprintOf(&buf, box, &keys, s2)
+					s2 := &t.s
+					fp := fingerprintOf(enc, &buf, s2)
 					touched ^= seen.touch(fp)
 					still := e.Kind == "answer" && s2.Running[e.Member] != nil && len(s2.Running) == len(fs.Running) &&
 						queuedCount(s2) == queuedCount(fs)
-					next = append(next, successor[W]{s: s2, f: fp, idx: i, still: still})
+					next = append(next, successor[W]{t: t, f: fp, idx: i, still: still})
 					if st != nil {
 						var in bool
-						ids, in = st.edge(e, env, out, fs.World, s2.World, ids)
+						labs, in = st.edge(e, env, out, &fs.World, &s2.World, labs)
 						// a failure is the whole's budget, not the stage's: another stage may have spent it, so the stage
 						// must come to rest without it, as without its inputs
 						in = in || s2.Faults > fs.Faults && planted != plantedOwnBudget
-						labs, inputs = append(labs, slices.Clone(ids)), append(inputs, in)
+						inputs = append(inputs, in)
 					}
 					return len(out) > 0
 				}
@@ -484,7 +474,7 @@ func explore[W any](o Whole, sys *System[W], st *stage[W]) (WholeReport, []*Inte
 				// may not and none shows a label (an invisible step)
 				var alone []int
 				if rd != nil {
-					cands, err := rd.candidates(sys, fs, env)
+					cands, err := rd.candidates(sys, *fs, env)
 					if err != nil {
 						report("footprints", err.Error(), f.id)
 					}
@@ -505,12 +495,16 @@ func explore[W any](o Whole, sys *System[W], st *stage[W]) (WholeReport, []*Inte
 							}
 						}
 						for k := range next {
-							if !ok || st != nil && (inputs[k] || slices.ContainsFunc(labs[k], func(l uint64) bool { return l != 0 })) {
+							if !ok || st != nil && (inputs[k] || slices.ContainsFunc(labs[k*na:(k+1)*na], func(l uint64) bool { return l != 0 })) {
 								ok = false
 							}
 						}
 						if ok && len(next) == len(alone) {
 							break
+						}
+						for k := range next {
+							free.give(next[k].t)
+							next[k] = successor[W]{}
 						}
 						alone, next, labs, inputs = alone[:0], next[:0], labs[:0], inputs[:0]
 					}
@@ -523,12 +517,13 @@ func explore[W any](o Whole, sys *System[W], st *stage[W]) (WholeReport, []*Inte
 				insertAll := func(from int) (old bool) {
 					for k := from; k < len(next); k++ {
 						x := &next[k]
-						id, isNew := insert(x.f, x.s, f.id, x.idx, d, r, w)
+						id, isNew := insert(x.f, &x.t.s, f.id, x.idx, d, r, w, enc)
 						succ = append(succ, id)
 						if isNew {
-							fresh = append(fresh, wframe[W]{s: pack(x.s, &qb), id: id})
-						} else if x.still {
-							old = true
+							fresh = append(fresh, frameOf(x.t, id, &qb))
+						} else {
+							old = old || x.still
+							free.give(x.t)
 						}
 						*x = successor[W]{}
 					}
@@ -560,7 +555,7 @@ func explore[W any](o Whole, sys *System[W], st *stage[W]) (WholeReport, []*Inte
 							in = 1
 						}
 						rec = binary.AppendUvarint(rec, in)
-						for _, id := range labs[k] {
+						for _, id := range labs[k*na : (k+1)*na] {
 							rec = binary.AppendUvarint(rec, id)
 						}
 					}
@@ -572,6 +567,11 @@ func explore[W any](o Whole, sys *System[W], st *stage[W]) (WholeReport, []*Inte
 				}
 				nedges.Add(int64(len(succ)))
 
+				if !enc.unchanged() {
+					report(writesBefore,
+						"the loads and the effects must be pure: the world a step returns a copy where it differs", f.id)
+				}
+				free.give(f.t)
 				own = append(own, fresh...)
 				switch {
 				case len(own) == 0:
@@ -864,12 +864,41 @@ func verdict[W any](sys *System[W], rep WholeReport, violations []violation) (Wh
 }
 
 // queuedCount is how many events s has queued.
-func queuedCount[W any](s SysState[W]) int {
+func queuedCount[W any](s *SysState[W]) int {
 	n := 0
 	for _, q := range s.Queues {
 		n += len(q)
 	}
 	return n
+}
+
+// takeStep is sys.moveTo, a panic of a model's load or effect an error; out is asked
+// what the step publishes if keep.
+func takeStep[W any](sys *System[W], t *workState[W], s *SysState[W], e SysEvent, env []EnvEvent[W], x *expansion[W],
+	out *[]sent[W], keep bool) (err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			err = fmt.Errorf("panic: %v", r)
+		}
+	}()
+	if !keep {
+		out = nil
+	}
+	sys.moveTo(t, s, e, env, x, out)
+	t.s.sent = nil
+	return nil
+}
+
+// expandState is sys.expand, with the outside's events it read (each of the state's steps reuses them), a panic of a
+// model's load or effect an error.
+func expandState[W any](sys *System[W], s *SysState[W], x *expansion[W]) (evs []SysEvent, env []EnvEvent[W], err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			err = fmt.Errorf("panic: %v", r)
+		}
+	}()
+	env = sys.envOf(*s)
+	return sys.expand(s, env, x), env, nil
 }
 
 // safeMove is sys.moveIn, a panic of a model's load or effect (an index its world doesn't have) an error.
@@ -883,7 +912,7 @@ func safeMove[W any](sys *System[W], s SysState[W], e SysEvent, env []EnvEvent[W
 }
 
 // safeEvents is sys.events, with the outside's events it read (each of the state's steps reuses them), a panic of a
-// model's effect (events asks each running member's next outcomes) or of the outside an error.
+// model's load or effect an error.
 func safeEvents[W any](sys *System[W], s SysState[W]) (evs []SysEvent, env []EnvEvent[W], err error) {
 	defer func() {
 		if r := recover(); r != nil {

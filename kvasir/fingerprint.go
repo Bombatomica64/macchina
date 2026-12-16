@@ -38,6 +38,7 @@ type encoder struct {
 	enc    encodeFunc
 	id     uint32
 	direct bool
+	parts  *part // its parts, if it is made of them (parts.go)
 }
 
 var (
@@ -84,9 +85,16 @@ func encoderOf(t reflect.Type) *encoder {
 	}
 	building := map[reflect.Type]*encodeFunc{}
 	encoderBuilding(t, building)
+	built := func(t reflect.Type) encodeFunc {
+		if f, ok := building[t]; ok {
+			return *f
+		}
+		e, _ := encoders.Load(t)
+		return e.(*encoder).enc
+	}
 	for t, f := range building {
 		nextType++
-		encoders.Store(t, &encoder{enc: *f, id: nextType, direct: direct(t)})
+		encoders.Store(t, &encoder{enc: *f, id: nextType, direct: direct(t), parts: partsOf(t, built)})
 	}
 	e, _ := encoders.Load(t)
 	return e.(*encoder)
