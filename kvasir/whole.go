@@ -858,7 +858,7 @@ func explore[W any](o Whole, sys *System[W], st *stage[W]) (WholeReport, []*Inte
 		release(sp, e)
 	}
 	if st != nil && st.keep {
-		kept := &Explored[W]{stage: st.Stage, nodes: nodes, sp: sp, rep: rep}
+		kept := &Explored[W]{stage: st.Stage, nodes: nodes, worlds: st.worlds, sp: sp, rep: rep}
 		for _, v := range violations {
 			if !v.ignores {
 				kept.violations = append(kept.violations, v)

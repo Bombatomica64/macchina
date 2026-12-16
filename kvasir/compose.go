@@ -183,6 +183,7 @@ type stage[W any] struct {
 	keep      bool           // keep what CheckStageKept returns
 	kept      *Explored[W]   // and it, once explored
 	checked   checkedWorlds
+	worlds    []uint32        // keep: a state of each world at least, for Explored.CheckIgnores
 	harm      *harm[W]        // the ignored events' check, with Harmless
 	scratch   sync.Pool       // of *scratch[W], for the ignored events' checks
 	seeds     [2]maphash.Seed // of the worlds' fingerprints in checked
@@ -207,7 +208,7 @@ func (st *stage[W]) visit(s SysState[W], id uint32, ends *[]byte, report func(na
 		if err := st.harm.check(s); err != nil {
 			report("ignores harmlessly", err.Error(), id)
 		}
-	} else if len(st.Ignores) > 0 {
+	} else if len(st.Ignores) > 0 || st.keep && st.Harmless == nil {
 		// the checks read only the world, and many states share one (their queues and runs apart): each world once
 		sc, _ := st.scratch.Get().(*scratch[W])
 		if sc == nil {
@@ -215,6 +216,11 @@ func (st *stage[W]) visit(s SysState[W], id uint32, ends *[]byte, report func(na
 		}
 		sc.wb = sc.worldBytes(sc.wb, s.World) // the world's bytes, once for every ignored event
 		if st.checked.add(fingerprint{maphash.Bytes(st.seeds[0], sc.wb), maphash.Bytes(st.seeds[1], sc.wb) | 1}) {
+			if st.keep {
+				st.mu.Lock()
+				st.worlds = append(st.worlds, id)
+				st.mu.Unlock()
+			}
 			for _, m := range st.Ignores {
 				if err := st.Sys.ignores(s.World, sc, m); err != nil {
 					report("ignores "+m.Type+" "+m.ID, err.Error(), id)

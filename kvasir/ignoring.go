@@ -17,16 +17,18 @@ import (
 // Ignores only adds a check on each state's world (Stage.Ignores, stage.visit), it changes no step, no state, no
 // label. So what the first exploration keeps is the tree it reached its states by (each state's parent and the index
 // of the step from it, the nodes it keeps anyway for its counterexamples, about 12 bytes a state), and the pass steps
-// along it again from the initial worlds: one step a state, not the exploration's every edge, no fingerprint, no
-// interface, no backward pass. Each state is the one the exploration first reached (the models' steps are pure, as
-// the counterexamples' paths already rely on), so every state the exploration checked, the pass checks. The checks
-// read only the state's world, and many states share one (their queues and runs apart): each world is checked once,
-// by its fingerprint (128 bits, as the explorer's states: 20 bytes a world while the pass runs).
+// along it again from the initial worlds: no fingerprint of a state, no interface, no backward pass. Each state is the
+// one the exploration first reached (the models' steps are pure, as the counterexamples' paths already rely on). The
+// checks read only the state's world, and many states share one (their queues and runs apart: a hundred states a world in
+// a stage of many consumers): the exploration marks a state of each world it meets (4 bytes a world), and the pass makes
+// again those states and the ones on their way, no other. With Harmless the check reads the whole state: every one is
+// made again.
 
 // Explored is a stage's exploration kept for its ignoring pass (CheckStageKept).
 type Explored[W any] struct {
 	stage      Stage[W]
 	nodes      *wnodes
+	worlds     []uint32    // a state of each world at least: what an ignored event does is read from the world alone
 	sp         *spill      // where the nodes are, spilled (Whole.Dir), and the pass's arrays by node
 	rep        WholeReport // without its violations
 	violations []violation // its own, not its Ignores'
@@ -54,11 +56,21 @@ func (e *Explored[W]) CheckIgnores(o Whole, ignores []Msg) (WholeReport, error) 
 		st.Ignores = ignores
 		h = newHarm(&st)
 	}
+	// The states to make again: one of each world and those on its way from an initial one. The others' worlds are among
+	// them, and an ignored event's check reads nothing else. With Harmless it reads the whole state: every one.
+	need := make([]uint64, n/64+1)
+	for _, id := range e.worlds {
+		for need[id/64]>>(id%64)&1 == 0 {
+			need[id/64] |= 1 << (id % 64)
+			id = nodes.at(id).parent
+		}
+	}
+	needed := func(i uint32) bool { return h != nil || need[i/64]>>(i%64)&1 == 1 }
 	// by chunks of nodes at once: a parent's count and its next place taken atomically (its children may be in
 	// several chunks), then each parent's children sorted, so they are in the order of their ids as one pass makes them
 	parallelRange(n, workers, func(lo, hi int) {
 		for i := uint32(lo); i < uint32(hi); i++ {
-			if p := nodes.at(i).parent; p != i {
+			if p := nodes.at(i).parent; p != i && needed(i) {
 				atomic.AddUint32(&off[p+1], 1)
 			}
 		}
@@ -76,7 +88,7 @@ func (e *Explored[W]) CheckIgnores(o Whole, ignores []Msg) (WholeReport, error) 
 	copy(fill, off[:n])
 	parallelRange(n, workers, func(lo, hi int) {
 		for i := uint32(lo); i < uint32(hi); i++ {
-			if p := nodes.at(i).parent; p != i {
+			if p := nodes.at(i).parent; p != i && needed(i) {
 				kids[atomic.AddUint32(&fill[p], 1)-1] = i
 			}
 		}
