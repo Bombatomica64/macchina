@@ -20,7 +20,7 @@ import (
 // along it again from the initial worlds: no fingerprint of a state, no interface, no backward pass. Each state is the
 // one the exploration first reached (the models' steps are pure, as the counterexamples' paths already rely on). The
 // checks read only the state's world, and many states share one (their queues and runs apart: a hundred states a world in
-// a stage of many consumers): the exploration marks a state of each world it meets (4 bytes a world), and the pass makes
+// a stage of many consumers): the exploration marks the first state of each world it meets (a bit of its node), and the pass makes
 // again those states and the ones on their way, no other. With Harmless the check reads the whole state: every one is
 // made again.
 
@@ -28,7 +28,6 @@ import (
 type Explored[W any] struct {
 	stage      Stage[W]
 	nodes      *wnodes
-	worlds     []uint32    // a state of each world at least: what an ignored event does is read from the world alone
 	sp         *spill      // where the nodes are, spilled (Whole.Dir), and the pass's arrays by node
 	rep        WholeReport // without its violations
 	violations []violation // its own, not its Ignores'
@@ -58,12 +57,19 @@ func (e *Explored[W]) CheckIgnores(o Whole, ignores []Msg) (WholeReport, error) 
 	}
 	// The states to make again: one of each world and those on its way from an initial one. The others' worlds are among
 	// them, and an ignored event's check reads nothing else. With Harmless it reads the whole state: every one.
+	// Each worker climbs from the marked states of its own range, up to a state there already: its way is there, or the
+	// worker that put it is climbing it.
 	need := make([]uint64, n/64+1)
-	for _, id := range e.worlds {
-		for need[id/64]>>(id%64)&1 == 0 {
-			need[id/64] |= 1 << (id % 64)
-			id = nodes.at(id).parent
-		}
+	if h == nil {
+		parallelRange(n, workers, func(lo, hi int) {
+			for i := uint32(lo); i < uint32(hi); i++ {
+				if nodes.at(i).depthS&wnodeWorld == 0 {
+					continue
+				}
+				for v := i; atomic.OrUint64(&need[v/64], 1<<(v%64))>>(v%64)&1 == 0; v = nodes.at(v).parent {
+				}
+			}
+		})
 	}
 	needed := func(i uint32) bool { return h != nil || need[i/64]>>(i%64)&1 == 1 }
 	// by chunks of nodes at once: a parent's count and its next place taken atomically (its children may be in
@@ -190,16 +196,18 @@ func (e *Explored[W]) CheckIgnores(o Whole, ignores []Msg) (WholeReport, error) 
 					local[len(local)-1] = wframe[W]{}
 					local = local[:len(local)-1]
 					fs := f.state()
-					sc.wb = sc.worldBytes(sc.wb, fs.World)
-					fp := fingerprint{maphash.Bytes(s1, sc.wb), maphash.Bytes(s2, sc.wb) | 1}
 					if h != nil {
 						if err := h.check(*fs); err != nil {
 							report("ignores harmlessly", err.Error(), f.id)
 						}
-					} else if _, isNew, _ := worlds.lookup(fp, func() uint32 { return 0 }); isNew {
-						for _, m := range ignores {
-							if err := sys.ignores(fs.World, sc, m); err != nil {
-								report("ignores "+m.Type+" "+m.ID, err.Error(), f.id)
+					} else if nodes.at(f.id).depthS&wnodeWorld != 0 {
+						sc.wb = sc.worldBytes(sc.wb, fs.World)
+						fp := fingerprint{maphash.Bytes(s1, sc.wb), maphash.Bytes(s2, sc.wb) | 1}
+						if _, isNew, _ := worlds.lookup(fp, func() uint32 { return 0 }); isNew {
+							for _, m := range ignores {
+								if err := sys.ignores(fs.World, sc, m); err != nil {
+									report("ignores "+m.Type+" "+m.ID, err.Error(), f.id)
+								}
 							}
 						}
 					}

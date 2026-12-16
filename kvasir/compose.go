@@ -184,7 +184,6 @@ type stage[W any] struct {
 	keep      bool           // keep what CheckStageKept returns
 	kept      *Explored[W]   // and it, once explored
 	checked   checkedWorlds
-	worlds    []uint32        // keep: a state of each world at least, for Explored.CheckIgnores
 	harm      *harm[W]        // the ignored events' check, with Harmless
 	scratch   sync.Pool       // of *scratch[W], for the ignored events' checks
 	seeds     [2]maphash.Seed // of the worlds' fingerprints in checked
@@ -192,7 +191,7 @@ type stage[W any] struct {
 
 // visit checks a new state of the stage: the events it must ignore, and, at rest, what it leaves; d is the worker's. It
 // says whether its world is new too.
-func (st *stage[W]) visit(s *SysState[W], id uint32, ends *[]byte, report func(name, why string, id uint32), d *deltaEncoder[W]) bool {
+func (st *stage[W]) visit(s *SysState[W], id uint32, node *wnode, ends *[]byte, report func(name, why string, id uint32), d *deltaEncoder[W]) bool {
 	wt := 1.0
 	if st.Weight != nil {
 		wt = st.Weight(*s)
@@ -212,6 +211,9 @@ func (st *stage[W]) visit(s *SysState[W], id uint32, ends *[]byte, report func(n
 		}
 	}
 	isNew := st.visitWorld(&s.World, id, report, d)
+	if isNew {
+		node.depthS |= wnodeWorld // for the ignoring pass (Explored.CheckIgnores)
+	}
 	st.atRest(s, id, ends)
 	return isNew
 }
@@ -234,11 +236,6 @@ func (st *stage[W]) visitWorld(w *W, id uint32, report func(name, why string, id
 	}
 	if st.Harmless != nil {
 		return true
-	}
-	if st.keep {
-		st.mu.Lock()
-		st.worlds = append(st.worlds, id)
-		st.mu.Unlock()
 	}
 	for _, m := range st.Ignores {
 		if err := st.Sys.ignores(*w, sc, m); err != nil {

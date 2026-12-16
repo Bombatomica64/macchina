@@ -113,14 +113,18 @@ type wnode struct {
 	parent uint32 // itself for an initial state
 	via    uint16 // < 1<<16: a state with more events halts the exploration
 	root   uint16 // < 1<<16: more initial worlds are an error
-	depthS uint32 // the depth, and wnodeSettled
+	depthS uint32 // the depth, wnodeSettled and wnodeWorld
 }
 
-// wnodeSettled is the bit of wnode.depthS that says the state is at rest; the depth is the bits below it.
-const wnodeSettled = 1 << 31
+// wnodeSettled is the bit of wnode.depthS that says the state is at rest, wnodeWorld the one that says no state before
+// it had its world, in a stage (stage.visit); the depth is the bits below them.
+const (
+	wnodeSettled = 1 << 31
+	wnodeWorld   = 1 << 30
+)
 
 // depth is the node's distance from its initial world, in steps.
-func (n *wnode) depth() int { return int(n.depthS &^ wnodeSettled) }
+func (n *wnode) depth() int { return int(n.depthS &^ (wnodeSettled | wnodeWorld)) }
 
 // settled says whether the node's state is at rest.
 func (n *wnode) settled() bool { return n.depthS&wnodeSettled != 0 }
@@ -258,7 +262,7 @@ func explore[W any](o Whole, sys *System[W], st *stage[W]) (WholeReport, []*Inte
 	reportIgnores := func(name, why string, id uint32) { record(name, why, id, true) }
 	check := func(s *SysState[W], id uint32, w int, d *deltaEncoder[W]) {
 		// the invariants read only the world: a stage, which knows the worlds it has seen, asks them once a world
-		if st == nil || st.visit(s, id, &ends[w], reportIgnores, d) {
+		if st == nil || st.visit(s, id, nodes.at(id), &ends[w], reportIgnores, d) {
 			for _, inv := range sys.Invariants {
 				if err := inv.Check(s.World); err != nil {
 					report(inv.Name, err.Error(), id)
@@ -734,7 +738,7 @@ func explore[W any](o Whole, sys *System[W], st *stage[W]) (WholeReport, []*Inte
 		release(sp, e)
 	}
 	if st != nil && st.keep {
-		kept := &Explored[W]{stage: st.Stage, nodes: nodes, worlds: st.worlds, sp: sp, rep: rep}
+		kept := &Explored[W]{stage: st.Stage, nodes: nodes, sp: sp, rep: rep}
 		for _, v := range violations {
 			if !v.ignores {
 				kept.violations = append(kept.violations, v)
