@@ -111,6 +111,7 @@ const (
 	plantedFusedNoStop     = "the outside first where a stage before may stop, without its stopping"
 	plantedFusedEndTakes   = "a stage before's end taking away a step of the stage's own"
 	plantedPORNoFootprints = "the reduction taking any running member's answers alone, its footprint unread"
+	plantedPORLabelUnread  = "the reduction taking alone a publish whose label another step may still write"
 	plantedPORNoProviso    = "the reduction without its cycle proviso"
 )
 
