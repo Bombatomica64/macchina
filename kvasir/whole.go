@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"hash/maphash"
+	"maps"
 	"runtime"
 	"runtime/debug"
 	"runtime/metrics"
@@ -59,10 +60,23 @@ type Whole struct {
 // WholeReport is what CheckWhole found.
 type WholeReport struct {
 	States, Edges, Settled int
+	// Restarts counts discarded stage searches. DiscardedStates counts
+	// their discovered nodes separately from the final graph. Elapsed
+	// includes the discarded searches.
+	Restarts, DiscardedStates int
 	// Reduced are the states expanded with one member's answers alone (Whole.Reduce).
 	Reduced int
+	// CrashOnly means the stage merges delivery counts below the dead-letter threshold.
+	CrashOnly bool
+	// SpentRetries merges retry histories only after both budgets run out.
+	SpentRetries bool
+	retryKeep    [2]string
 	// RunSteps are the steps taken inside fused runs (System.Fused).
 	RunSteps int
+	// EnvReused, EffectsReused and AnswersReused count calls avoided
+	// when expanding states. They vary with traversal order and workers.
+	EnvReused, EffectsReused, AnswersReused int
+
 	MaxDepth int
 	Complete bool
 	Stopped  string // why it stopped early
@@ -299,7 +313,7 @@ func explore[W any](o Whole, sys *System[W], st *stage[W]) (WholeReport, []*Inte
 		}
 	}
 	// checkMid checks a world inside a fused run, of a state not kept: from is the kept one it started at
-	var ownSteps atomic.Int64
+	var ownSteps, envHits, effectHits, answerHits atomic.Int64
 	checkMid := func(mw *W, from uint32, d *deltaEncoder[W]) {
 		if st != nil {
 			if !st.visitWorld(mw, from, reportIgnores, d) {
@@ -377,7 +391,7 @@ func explore[W any](o Whole, sys *System[W], st *stage[W]) (WholeReport, []*Inte
 		}
 		if n%1_000_000 == 0 && o.Progress != nil {
 			heap()
-			o.Progress(WholeReport{States: n, Elapsed: time.Since(start), PeakHeap: peak.Load(),
+			o.Progress(WholeReport{CrashOnly: sys.retryInvalid != nil && sys.Reliable, SpentRetries: sys.retryInvalid != nil && !sys.Reliable, States: n, Elapsed: time.Since(start), PeakHeap: peak.Load(),
 				MaxDepth: int(maxDepth.Load())})
 		}
 		return id, true
@@ -418,9 +432,16 @@ func explore[W any](o Whole, sys *System[W], st *stage[W]) (WholeReport, []*Inte
 			enc := &deltaEncoder[W]{e: stateEnc}
 			var free workStates[W]
 			var x expansion[W]
+			var queries localQueries[W]
+
 			var kn known
 			fu := newFuser(sys, &free, enc)
-			defer func() { ownSteps.Add(int64(fu.own)) }()
+			defer func() {
+				ownSteps.Add(int64(fu.own))
+				envHits.Add(int64(queries.envHits + fu.envHits))
+				effectHits.Add(int64(x.effectHits))
+				answerHits.Add(int64(x.answerHits))
+			}()
 			var out []sent[W] // what a step published, for a stage's labels
 			var fresh []wframe[W]
 			var succ []uint32
@@ -482,7 +503,7 @@ func explore[W any](o Whole, sys *System[W], st *stage[W]) (WholeReport, []*Inte
 				if sys.Fused != nil {
 					fused, env, outside, err = fu.safely(fs, func(mw *W) { checkMid(mw, f.id, enc) })
 				} else {
-					evs, env, err = expandState(sys, fs, &x)
+					evs, env, err = expandState(sys, fs, &x, &queries, enc)
 				}
 				if err != nil {
 					report("a state the model can't step from", err.Error(), f.id)
@@ -505,6 +526,11 @@ func explore[W any](o Whole, sys *System[W], st *stage[W]) (WholeReport, []*Inte
 					if err := takeStep(sys, t, fs, e, env, &x, &out, st != nil || rd != nil); err != nil { // a model that can't take the step: its path, and the step
 						free.give(t)
 						report("a step the model can't take", fmt.Sprintf("%s: %v", e.EventName(), err), f.id)
+						return false
+					}
+					if sys.retryInvalid != nil && sys.retryInvalid.Load() != nil {
+						halt("retry with delivery counts")
+						free.give(t)
 						return false
 					}
 					s2 := &t.s
@@ -676,6 +702,15 @@ func explore[W any](o Whole, sys *System[W], st *stage[W]) (WholeReport, []*Inte
 		}()
 	}
 	wg.Wait()
+	if sys.retryInvalid != nil && sys.retryInvalid.Load() != nil {
+		for _, l := range logs {
+			if l.f != nil {
+				l.f.Close()
+			}
+		}
+		sp.releaseAll()
+		return WholeReport{States: int(count.Load()), Elapsed: time.Since(start)}, nil, nil
+	}
 
 	for w, l := range logs {
 		var err error
@@ -685,6 +720,9 @@ func explore[W any](o Whole, sys *System[W], st *stage[W]) (WholeReport, []*Inte
 	}
 	logs = nil
 	n := int(count.Load())
+	rep.CrashOnly = sys.retryInvalid != nil && sys.Reliable
+	rep.retryKeep = sys.retryKeep
+	rep.SpentRetries = sys.retryInvalid != nil && !sys.Reliable
 	rep.States, rep.MaxDepth, rep.Complete, rep.Stopped = n, int(maxDepth.Load()), !stop.Load(), stopped
 	if !rep.Complete {
 		rep.Deepest = wholePath(sys, nodes, deepest.Load())
@@ -695,6 +733,7 @@ func explore[W any](o Whole, sys *System[W], st *stage[W]) (WholeReport, []*Inte
 	if st != nil {
 		recs.audiences = len(st.audiences())
 	}
+	rep.EnvReused, rep.EffectsReused, rep.AnswersReused = int(envHits.Load()), int(effectHits.Load()), int(answerHits.Load())
 	rep.Edges, rep.Reduced, rep.RunSteps = int(nedges.Load()), int(reduced.Load()), int(ownSteps.Load())
 
 	// the fingerprints are done with: the backward pass's arrays take their place, not their place and theirs
@@ -976,13 +1015,13 @@ func takeStep[W any](sys *System[W], t *workState[W], s *SysState[W], e SysEvent
 
 // expandState is sys.expand, with the outside's events it read (each of the state's steps reuses them), a panic of a
 // model's load or effect an error.
-func expandState[W any](sys *System[W], s *SysState[W], x *expansion[W]) (evs []SysEvent, env []EnvEvent[W], err error) {
+func expandState[W any](sys *System[W], s *SysState[W], x *expansion[W], q *localQueries[W], enc *deltaEncoder[W]) (evs []SysEvent, env []EnvEvent[W], err error) {
 	defer func() {
 		if r := recover(); r != nil {
 			err = fmt.Errorf("panic: %v", r)
 		}
 	}()
-	env = sys.envOf(*s)
+	x.local, env = q.lookup(sys, s, enc)
 	return sys.expand(s, env, x), env, nil
 }
 
@@ -1037,7 +1076,25 @@ func wholePath[W any](sys *System[W], nodes *wnodes, id uint32) string {
 		b.WriteString("\n")
 		s = sys.move(s, e)
 	}
-	js, _ := json.MarshalIndent(s, "  ", "  ")
-	fmt.Fprintf(&b, "  the state:\n  %s", js)
+	if sys.retryInvalid != nil && (sys.Reliable || sys.spent(&s)) {
+		b.WriteString("  Retry histories were merged. Omitted delivery counts may be unknown.\n")
+	}
+	fmt.Fprintf(&b, "  the state:\n  %s", pathJSON(s))
 	return b.String()
+}
+
+// pathJSON decodes pending deliveries without changing the replay state.
+func pathJSON[W any](s SysState[W]) []byte {
+	if len(s.Running) > 0 {
+		s.Running = maps.Clone(s.Running)
+		for k, v := range s.Running {
+			if v.Msg.Fails < 0 {
+				copyRun := *v
+				copyRun.Msg.Fails = ^v.Msg.Fails
+				s.Running[k] = &copyRun
+			}
+		}
+	}
+	js, _ := json.MarshalIndent(s, "  ", "  ")
+	return js
 }

@@ -53,8 +53,9 @@ type NaiveReport struct {
 
 // nrun is a run in progress.
 type nrun struct {
-	Msg queued `json:"msg"`
-	Run any    `json:"run"`
+	Pending bool   `json:"pending,omitempty"`
+	Msg     queued `json:"msg"`
+	Run     any    `json:"run"`
 }
 
 // nstate is a state: the world, each queue in the order its events came, the runs.
@@ -128,8 +129,10 @@ func (s nstate[W]) sysState() SysState[W] {
 
 // naive is one exploration.
 type naive[W any] struct {
-	sys *System[W]
-	st  *Stage[W] // nil: a whole system
+	retryKeep               [2]string
+	crashOnly, spentRetries bool
+	sys                     *System[W]
+	st                      *Stage[W] // nil: a whole system
 }
 
 // a nmove is a step the state allows: what kind, whose, which.
@@ -355,6 +358,9 @@ func (nv *naive[W]) take(s nstate[W], m nmove) (st nstep[W]) {
 		n.Queues[qn] = append(slices.Clone(q[:m.index]), q[m.index+1:]...)
 		n.Running[m.member] = nrun{Msg: ev}
 		nv.ran(&n, m.member, mb.start(n.World, ev.Msg), false, out)
+		if nv.erase(s) && !slices.Contains(nv.retryKeep[:], qn) {
+			ev.Fails = 0
+		}
 		st.edge = "deliver " + m.member + " " + jsonKey(ev)
 	case "answer":
 		mb := nv.member(m.member)
@@ -387,6 +393,12 @@ func (nv *naive[W]) take(s nstate[W], m nmove) (st nstep[W]) {
 		}
 		run, _ := mb.step(r.Run, fact)
 		nv.ran(&n, m.member, run, interrupted, out)
+		if nv.spentRetries && n.Faults > s.Faults && nv.erase(n) && !slices.Contains(nv.retryKeep[:], nv.queueOf(mb)) {
+			if active, ok := n.Running[m.member]; ok {
+				active.Pending = true
+				n.Running[m.member] = active
+			}
+		}
 		st.edge = fmt.Sprintf("answer %s %d", m.member, m.index)
 	case "crash":
 		n.Crashes++
@@ -486,10 +498,12 @@ type nclass[W any] struct {
 
 // a ndfa is the second checker's interface: subsets of classes, by the labels' JSON.
 type ndfa struct {
-	next   []map[string]int // by state, the label's JSON → the state
-	obs    []map[string]bool
-	weight []float64
-	raw    int // its states, sinks too
+	sets        [][]int
+	nodeWeights []float64
+	next        []map[string]int // by state, the label's JSON → the state
+	obs         []map[string]bool
+	weight      []float64
+	raw         int // its states, sinks too
 }
 
 // naiveResult is an exploration's report and, for a stage, its interfaces and what it published.
@@ -501,6 +515,33 @@ type naiveResult struct {
 	obs       map[string]bool
 	whole     float64
 	errs      error // the reduction not sound
+}
+
+func (nv *naive[W]) erase(s nstate[W]) bool {
+	return nv.crashOnly || nv.spentRetries && s.Faults >= cmp.Or(nv.sys.Faults, 1) && s.Crashes >= cmp.Or(nv.sys.Crashes, 1)
+}
+
+// Keep actual failure counts in the BFS, even when comparing classes
+// without them. Raw checks every representative's labelled successors.
+func (nv *naive[W]) key(s nstate[W]) string {
+	if nv.erase(s) {
+		s = s.copy()
+		for name, q := range s.Queues {
+			if slices.Contains(nv.retryKeep[:], name) {
+				continue
+			}
+			for i := range q {
+				q[i].Fails = 0
+			}
+		}
+		for name, r := range s.Running {
+			if !r.Pending && !slices.Contains(nv.retryKeep[:], nv.queueOf(nv.member(name))) {
+				r.Msg.Fails = 0
+			}
+			s.Running[name] = r
+		}
+	}
+	return s.classKey()
 }
 
 func (nv *naive[W]) explore(o Naive) naiveResult {
@@ -516,7 +557,7 @@ func (nv *naive[W]) explore(o Naive) naiveResult {
 	rawOf := map[string]bool{}
 	var queue []nstate[W] // breadth-first: raw states with Raw, classes' first states without
 	add := func(s nstate[W]) (int, bool) {
-		ck := s.classKey()
+		ck := nv.key(s)
 		id, ok := classOf[ck]
 		if !ok {
 			id = len(classes)
@@ -548,7 +589,7 @@ func (nv *naive[W]) explore(o Naive) naiveResult {
 		}
 		s := queue[0]
 		queue = queue[1:]
-		id := classOf[s.classKey()]
+		id := classOf[nv.key(s)]
 		c := classes[id]
 		first := c.sig == "" && c.to == nil
 		var ms []nmove
@@ -748,6 +789,7 @@ func (nv *naive[W]) subsets(classes []*nclass[W], inits []int, a int, ends []str
 			d.next[i][l] = intern(closure(moves[l]))
 		}
 	}
+	d.sets, d.nodeWeights = sets, weights
 	d.raw = len(sets) + len(sinks)
 	return d
 }
@@ -857,7 +899,7 @@ func confirmStage[W any](n Naive, o Whole, s Stage[W], keep bool) (WholeReport, 
 	if !s.Sys.busPlain() {
 		return rep, ifaces, NaiveReport{}, kept, errors.Join(err, fmt.Errorf("kvasir: %s: the second checker has no Drops, LostAcks, Copies or OnePlace", s.Sys.Name))
 	}
-	nv := &naive[W]{sys: s.Sys, st: &s}
+	nv := &naive[W]{sys: s.Sys, st: &s, crashOnly: rep.CrashOnly, spentRetries: rep.SpentRetries, retryKeep: rep.retryKeep}
 	res := nv.explore(n)
 	var errs []string
 	if d := compareReports(s.Sys, rep, res.rep); d != nil {
@@ -914,7 +956,7 @@ func ConfirmIgnores[W any](n Naive, o Whole, e *Explored[W], ignores []Msg) (Who
 	rep, err := e.CheckIgnores(o, ignores)
 	s := e.stage
 	s.Ignores = ignores
-	nv := &naive[W]{sys: s.Sys, st: &s}
+	nv := &naive[W]{sys: s.Sys, st: &s, crashOnly: rep.CrashOnly, spentRetries: rep.SpentRetries, retryKeep: rep.retryKeep}
 	res := nv.explore(n)
 	if d := compareReports(s.Sys, rep, res.rep); d != nil {
 		err = errors.Join(err, d)
@@ -927,9 +969,13 @@ func ConfirmIgnores[W any](n Naive, o Whole, e *Explored[W], ignores []Msg) (Who
 
 // sameInterface walks d and in at once from their starts: after every word, the same labels out and the same ends;
 // in's states each reached by one of d's (else in is not minimal, or not deterministic); in minimal by its table of
-// distinguishable pairs; the weights the sums of d's.
+// distinguishable pairs; the weights from d's subsets or their union.
 func sameInterface[W any](d ndfa, in *Interface[W], maxMinimal int) error {
-	if d.raw != in.Raw {
+	if in.Quotiented {
+		if in.Raw < len(in.Next) || in.Raw > d.raw {
+			return fmt.Errorf("quotient size %d outside [%d,%d]", in.Raw, len(in.Next), d.raw)
+		}
+	} else if d.raw != in.Raw {
 		return fmt.Errorf("before minimal: explorer %d states, second %d", in.Raw, d.raw)
 	}
 	n := len(in.Next)
@@ -954,6 +1000,7 @@ func sameInterface[W any](d ndfa, in *Interface[W], maxMinimal int) error {
 	}
 	pair := map[int]int{0: in.Start}
 	weight := make([]float64, n)
+	union := make(map[[2]int]bool)
 	reached := make([]bool, n)
 	todo := []int{0}
 	for len(todo) > 0 {
@@ -961,7 +1008,17 @@ func sameInterface[W any](d ndfa, in *Interface[W], maxMinimal int) error {
 		todo = todo[1:]
 		q := pair[x]
 		reached[q] = true
-		weight[q] += d.weight[x]
+		if in.Quotiented {
+			for _, v := range d.sets[x] {
+				p := [2]int{q, v}
+				if !union[p] {
+					union[p] = true
+					weight[q] += d.nodeWeights[v]
+				}
+			}
+		} else {
+			weight[q] += d.weight[x]
+		}
 		next, ends, err := out(q)
 		if err != nil {
 			return err

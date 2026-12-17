@@ -229,6 +229,9 @@ system stage by stage along its events (`kvasir/example_test.go` shows all four 
 (`CheckNaive`, `ConfirmWhole`, `ConfirmStageTo`: whole states, queues in order, written apart) confirms `CheckWhole` and
 `CheckStage` on small worlds (GUIDE.md, "Is the explorer right?").
 
+[Compute bounds](docs/compute-bounds.md) explains when stages can merge states before building
+an interface and how to interpret `Probe`, `Raw`, `len(Next)` and `Weight`.
+
 How to apply it to a codebase, in order, with what "done" means and when to stop: [GUIDE.md](GUIDE.md).
 
 ## symbolic: proofs for every parameter value

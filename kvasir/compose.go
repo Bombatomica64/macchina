@@ -115,10 +115,18 @@ type Interface[W any] struct {
 	// once; Inputs those its input steps carried (the stages before's events, published again here). An event may be in
 	// both.
 	Produced, Inputs []Msg
-	// Raw is the automaton's states before it was made minimal.
+	// Raw counts states entering minimization, after any bisimulation reduction.
 	Raw int
+	// Quotiented indicates that subsets were built over equivalence classes.
+	Quotiented bool
+	// Probe counts states discovered in an abandoned first pass, before
+	// switching to equivalence classes. It can vary with batch size.
+	Probe int
 	// Weight is, by state, the states of the stages so far (each with its Weight) that may stand at it: for every
 	// path of labels into it, every state the stage may be in after that path.
+	// With CrashOnly or SpentRetries these are classes of delivery histories.
+	// A quotiented interface counts each explored node once per final state.
+	// Otherwise a node can contribute once per distinct subset at that state.
 	Weight []float64
 	// Whole is the sum of the stage's states' Weight: at most the states of the stages so far explored at once (each
 	// of those is a state of every stage, agreeing on the labels between them; the sum also counts combinations that
@@ -150,6 +158,44 @@ func CheckStageKept[W any](o Whole, s Stage[W]) (WholeReport, []*Interface[W], *
 }
 
 func checkStage[W any](o Whole, s Stage[W], keep bool) (WholeReport, []*Interface[W], *Explored[W], error) {
+	// A delivery can fail at most once per bus crash if nothing else
+	// increments Fails. Below MaxDeliver its history then has no reader.
+	// Check that premise on every reachable transition, including forced
+	// failures. A counterexample discards the entire speculative graph.
+	sys := s.Sys
+	// With bounded faults, keep exact counts until both budgets are
+	// exhausted. The step spending the last unit can still kill a message.
+	crashOnly := sys.Reliable && cmp.Or(sys.Crashes, 1) < sys.maxDeliver()
+	spent := !sys.Reliable && sys.BoundFaults && sys.maxDeliver() > 1
+	if (crashOnly || spent) && sys.Crashes >= 0 &&
+		sys.Fused == nil && sys.busPlain() && !o.Reduce && s.Weight == nil && s.Harmless == nil {
+		own := *sys
+		var discarded WholeReport
+		for attempt := 0; ; attempt++ {
+			own.retryInvalid = new(atomic.Pointer[string])
+			s.Sys = &own
+			rep, interfaces, kept, err := checkStageOnce(o, s, keep)
+			bad := own.retryInvalid.Load()
+			if bad != nil {
+				discarded.Restarts++
+				discarded.DiscardedStates += rep.States
+				discarded.Elapsed += rep.Elapsed
+				if spent && *bad != "" && attempt < len(own.retryKeep) && attempt+1 < len(sys.Members) {
+					own.retryKeep[attempt] = *bad
+					continue
+				}
+				s.Sys = sys
+				rep, interfaces, kept, err = checkStageOnce(o, s, keep)
+			}
+			rep.Restarts, rep.DiscardedStates = discarded.Restarts, discarded.DiscardedStates
+			rep.Elapsed += discarded.Elapsed
+			return rep, interfaces, kept, err
+		}
+	}
+	return checkStageOnce(o, s, keep)
+}
+
+func checkStageOnce[W any](o Whole, s Stage[W], keep bool) (WholeReport, []*Interface[W], *Explored[W], error) {
 	st := &stage[W]{Stage: s, labels: map[string]int{"": 0}, labelList: []Label{{}}, obs: map[string]int{},
 		published: map[string]Msg{}, produced: map[string]Msg{}, inputs: map[string]Msg{}, keep: keep, alone: [1]Audience[W]{{Shows: s.Shows, Signals: s.Signals}}, seeds: [2]maphash.Seed{maphash.MakeSeed(), maphash.MakeSeed()}}
 	if s.Harmless != nil {
@@ -631,7 +677,15 @@ func (st *stage[W]) buildFor(sp *spill, a, n int, nodes *wnodes, recs *records, 
 		key [2]uint64
 		wt  float64
 	}
+	var representative []uint32
 	subsetOf := func(set []uint32) subset {
+		if representative != nil {
+			for i, v := range set {
+				set[i] = representative[v]
+			}
+			slices.Sort(set)
+			set = slices.Compact(set)
+		}
 		b := unsafe.Slice((*byte)(unsafe.Pointer(unsafe.SliceData(set))), 4*len(set))
 		x := subset{set: set, key: [2]uint64{maphash.Bytes(seed0, b), maphash.Bytes(seed1, b)}}
 		for _, v := range set {
@@ -692,6 +746,16 @@ func (st *stage[W]) buildFor(sp *spill, a, n int, nodes *wnodes, recs *records, 
 			roots = append(roots, uint32(i))
 		}
 	}
+	graph := audienceGraph{ioff, loff, ito, lto, llab, end}
+	// Probe only when determinization is revisiting the graph many times.
+	// Cap the extra in-memory refinement, even for a spilled exploration.
+	try := n <= 1<<16 && len(ito)+len(lto) <= 1<<19
+	closers := make([]closer, sw)
+	for k := range stamps {
+		closers[k].stamp = stamps[k]
+	}
+restart:
+	members := 0
 	index := map[[2]uint64]int{}
 	var next [][]Edge
 	var dend []int
@@ -701,6 +765,7 @@ func (st *stage[W]) buildFor(sp *spill, a, n int, nodes *wnodes, recs *records, 
 		if id, ok := index[x.key]; ok {
 			return id
 		}
+		members += len(x.set)
 		id := len(next)
 		index[x.key] = id
 		next = append(next, nil)
@@ -721,10 +786,6 @@ func (st *stage[W]) buildFor(sp *spill, a, n int, nodes *wnodes, recs *records, 
 		dweight = append(dweight, 0)
 		sets = append(sets, nil)
 		return id
-	}
-	closers := make([]closer, sw)
-	for k := range stamps {
-		closers[k].stamp = stamps[k]
 	}
 	intern(subsetOf(closure(&closers[0], roots)))
 	batch := 1
@@ -774,10 +835,30 @@ func (st *stage[W]) buildFor(sp *spill, a, n int, nodes *wnodes, recs *records, 
 			next[k] = es
 		}
 		d = hi
+		if try && (len(next) > n || members > 4*n) {
+			try = false
+			representative = graph.representatives()
+			if representative != nil {
+				iface.Probe = len(next)
+				goto restart
+			}
+		}
 	}
 	iface.Raw = len(next)
 	var class []int
 	iface.Start, iface.Next, iface.End, class = minimize(0, next, dend)
+	if representative != nil {
+		iface.Weight = graph.unionWeights(roots, weights, iface.Start, iface.Next)
+		if iface.Weight == nil {
+			// The product exceeded its memory budget. Restore the original
+			// construction and its per-subset upper bound.
+			representative = nil
+			iface.Probe += len(next)
+			goto restart
+		}
+		iface.Quotiented = true
+		return iface, nil
+	}
 	iface.Weight = make([]float64, len(iface.Next))
 	for raw, c := range class {
 		iface.Weight[c] += dweight[raw]
@@ -878,9 +959,9 @@ func (sys *System[W]) ignores(w W, sc *scratch[W], m Msg) error {
 	if slices.Contains(sys.Copies, m.Type) {
 		return fmt.Errorf("its copies are numbered here (Copies)")
 	}
-	if sys.Fused != nil { // its runs here step by step, and what Fused counts on isn't asked of them
+	if sys.Fused != nil || sys.retryInvalid != nil { // probe ignored events outside the explored graph
 		plain := *sys
-		plain.Fused = nil
+		plain.Fused, plain.retryInvalid = nil, nil
 		sys = &plain
 	}
 	sc.out = sc.out[:0]
