@@ -193,3 +193,38 @@ visible case checks the exponential minimum through depth 12.
   minimization once a partial deterministic automaton exists.
 * [Parsimonious optimal DPOR](https://www.diva-portal.org/smash/get/diva2%3A1906488/FULLTEXT01.pdf)
   illustrates how optimality depends on which executions count as equivalent.
+
+## Merging retry histories during exploration
+
+Consider a reliable stage on the plain bus with a crash budget C below
+MaxDeliver. Suppose every counted redelivery comes from a bus crash.
+Then each message's count is at most the crashes so far. Even a message
+that experiences every remaining crash stays below MaxDeliver.
+
+Erase the counts in queues and runs, keeping the global crash count.
+Equal projections have the same world, pending work, and enabled moves
+up to duplicate deliveries. Loads see the message without its count.
+A crash still ends every active run, calls its end hook and requeues the
+message. No dead letter can be generated. Each move matches in both
+directions with the same label, input status and projected successor.
+This preserves settled states and paths to rest as well as observations.
+The explorer performs the projection before queue sorting and insertion,
+so it avoids expanding the extra states.
+
+Reliability alone does not establish the premise. An effect can have
+only failing outcomes, or a reducer can fail after several commands.
+The first such counted failure or any external crash invalidates the
+attempt. Up to that first step the projection argument holds, so a
+complete search cannot miss the first exception. The stage restarts
+with ordinary delivery counts and fresh graph and interface storage.
+Progress callbacks can consequently see the state count restart.
+As with other reductions, only a complete search establishes a verdict.
+
+This is automatic for eligible stages without Fused, Reduce, Harmless
+or a custom Weight. CheckWhole and fault-injection stages are unchanged.
+When WholeReport.CrashOnly is true, States, Edges, interface weights and
+the resulting Whole estimates refer to the projected graph. They do
+not bound the number of unmerged retry histories. ConfirmStageTo with
+Naive.Raw explores those histories and checks each class for matching
+labelled successors. Run go test ./kvasir -run TestCrashOnlyDeliveryCounts
+to exercise both the reduction and fallback.

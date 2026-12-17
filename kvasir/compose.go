@@ -124,7 +124,8 @@ type Interface[W any] struct {
 	Probe int
 	// Weight is, by state, the states of the stages so far (each with its Weight) that may stand at it: for every
 	// path of labels into it, every state the stage may be in after that path.
-	// A quotiented interface counts each concrete node once per final state.
+	// With CrashOnly these are classes of delivery histories.
+	// A quotiented interface counts each explored node once per final state.
 	// Otherwise a node can contribute once per distinct subset at that state.
 	Weight []float64
 	// Whole is the sum of the stage's states' Weight: at most the states of the stages so far explored at once (each
@@ -157,6 +158,26 @@ func CheckStageKept[W any](o Whole, s Stage[W]) (WholeReport, []*Interface[W], *
 }
 
 func checkStage[W any](o Whole, s Stage[W], keep bool) (WholeReport, []*Interface[W], *Explored[W], error) {
+	// A delivery can fail at most once per bus crash if nothing else
+	// increments Fails. Below MaxDeliver its history then has no reader.
+	// Check that premise on every reachable transition, including forced
+	// failures. A counterexample discards the entire speculative graph.
+	sys := s.Sys
+	if sys.Reliable && sys.Crashes >= 0 && cmp.Or(sys.Crashes, 1) < sys.maxDeliver() &&
+		sys.Fused == nil && sys.busPlain() && !o.Reduce && s.Weight == nil && s.Harmless == nil {
+		own := *sys
+		own.retryInvalid = new(atomic.Bool)
+		s.Sys = &own
+		rep, interfaces, kept, err := checkStageOnce(o, s, keep)
+		if !own.retryInvalid.Load() {
+			return rep, interfaces, kept, err
+		}
+		s.Sys = sys
+	}
+	return checkStageOnce(o, s, keep)
+}
+
+func checkStageOnce[W any](o Whole, s Stage[W], keep bool) (WholeReport, []*Interface[W], *Explored[W], error) {
 	st := &stage[W]{Stage: s, labels: map[string]int{"": 0}, labelList: []Label{{}}, obs: map[string]int{},
 		published: map[string]Msg{}, produced: map[string]Msg{}, inputs: map[string]Msg{}, keep: keep, alone: [1]Audience[W]{{Shows: s.Shows, Signals: s.Signals}}, seeds: [2]maphash.Seed{maphash.MakeSeed(), maphash.MakeSeed()}}
 	if s.Harmless != nil {
@@ -920,9 +941,9 @@ func (sys *System[W]) ignores(w W, sc *scratch[W], m Msg) error {
 	if slices.Contains(sys.Copies, m.Type) {
 		return fmt.Errorf("its copies are numbered here (Copies)")
 	}
-	if sys.Fused != nil { // its runs here step by step, and what Fused counts on isn't asked of them
+	if sys.Fused != nil || sys.retryInvalid != nil { // probe ignored events outside the explored graph
 		plain := *sys
-		plain.Fused = nil
+		plain.Fused, plain.retryInvalid = nil, nil
 		sys = &plain
 	}
 	sc.out = sc.out[:0]

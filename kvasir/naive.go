@@ -128,8 +128,9 @@ func (s nstate[W]) sysState() SysState[W] {
 
 // naive is one exploration.
 type naive[W any] struct {
-	sys *System[W]
-	st  *Stage[W] // nil: a whole system
+	crashOnly bool
+	sys       *System[W]
+	st        *Stage[W] // nil: a whole system
 }
 
 // a nmove is a step the state allows: what kind, whose, which.
@@ -355,6 +356,9 @@ func (nv *naive[W]) take(s nstate[W], m nmove) (st nstep[W]) {
 		n.Queues[qn] = append(slices.Clone(q[:m.index]), q[m.index+1:]...)
 		n.Running[m.member] = nrun{Msg: ev}
 		nv.ran(&n, m.member, mb.start(n.World, ev.Msg), false, out)
+		if nv.crashOnly {
+			ev.Fails = 0
+		}
 		st.edge = "deliver " + m.member + " " + jsonKey(ev)
 	case "answer":
 		mb := nv.member(m.member)
@@ -505,6 +509,24 @@ type naiveResult struct {
 	errs      error // the reduction not sound
 }
 
+// Keep actual failure counts in the BFS, even when comparing classes
+// without them. Raw checks every representative's labelled successors.
+func (nv *naive[W]) key(s nstate[W]) string {
+	if nv.crashOnly {
+		s = s.copy()
+		for _, q := range s.Queues {
+			for i := range q {
+				q[i].Fails = 0
+			}
+		}
+		for name, r := range s.Running {
+			r.Msg.Fails = 0
+			s.Running[name] = r
+		}
+	}
+	return s.classKey()
+}
+
 func (nv *naive[W]) explore(o Naive) naiveResult {
 	res := naiveResult{labels: map[string]bool{}, published: map[string]bool{}, obs: map[string]bool{}}
 	maxStates := cmp.Or(o.MaxStates, 500_000)
@@ -518,7 +540,7 @@ func (nv *naive[W]) explore(o Naive) naiveResult {
 	rawOf := map[string]bool{}
 	var queue []nstate[W] // breadth-first: raw states with Raw, classes' first states without
 	add := func(s nstate[W]) (int, bool) {
-		ck := s.classKey()
+		ck := nv.key(s)
 		id, ok := classOf[ck]
 		if !ok {
 			id = len(classes)
@@ -550,7 +572,7 @@ func (nv *naive[W]) explore(o Naive) naiveResult {
 		}
 		s := queue[0]
 		queue = queue[1:]
-		id := classOf[s.classKey()]
+		id := classOf[nv.key(s)]
 		c := classes[id]
 		first := c.sig == "" && c.to == nil
 		var ms []nmove
@@ -860,7 +882,7 @@ func confirmStage[W any](n Naive, o Whole, s Stage[W], keep bool) (WholeReport, 
 	if !s.Sys.busPlain() {
 		return rep, ifaces, NaiveReport{}, kept, errors.Join(err, fmt.Errorf("kvasir: %s: the second checker has no Drops, LostAcks, Copies or OnePlace", s.Sys.Name))
 	}
-	nv := &naive[W]{sys: s.Sys, st: &s}
+	nv := &naive[W]{sys: s.Sys, st: &s, crashOnly: rep.CrashOnly}
 	res := nv.explore(n)
 	var errs []string
 	if d := compareReports(s.Sys, rep, res.rep); d != nil {
@@ -917,7 +939,7 @@ func ConfirmIgnores[W any](n Naive, o Whole, e *Explored[W], ignores []Msg) (Who
 	rep, err := e.CheckIgnores(o, ignores)
 	s := e.stage
 	s.Ignores = ignores
-	nv := &naive[W]{sys: s.Sys, st: &s}
+	nv := &naive[W]{sys: s.Sys, st: &s, crashOnly: rep.CrashOnly}
 	res := nv.explore(n)
 	if d := compareReports(s.Sys, rep, res.rep); d != nil {
 		err = errors.Join(err, d)

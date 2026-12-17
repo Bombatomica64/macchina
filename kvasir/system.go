@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"sync/atomic"
 
 	"github.com/Bombatomica64/macchina"
 )
@@ -93,7 +94,8 @@ type System[W any] struct {
 	// and none where Reliable (unless the command can't come out otherwise). nil: only errors.
 	Fault func(In) bool
 
-	live bool // the liveness exploration: Faults counted, the bus's fairness asked
+	retryInvalid *atomic.Bool // speculative crash-only redelivery counts (checkStage)
+	live         bool         // the liveness exploration: Faults counted, the bus's fairness asked
 	// MaxStates bounds the exploration (default 200,000).
 	MaxStates int
 	// Carried records in the world an event the bus carries (a member's publish, a dead event, the outside's), the
@@ -453,6 +455,13 @@ func (sys *System[W]) finish(s *SysState[W], name string, e Ended) {
 		s.Queues[qn] = append(s.Queues[qn], q.withBytes())
 		return
 	}
+	if sys.retryInvalid != nil {
+		if !e.Crashed {
+			sys.retryInvalid.Store(true)
+		}
+		s.Queues[qn] = append(s.Queues[qn], q.withBytes())
+		return
+	}
 	q.Fails++
 	q = q.withBytes()
 	if q.Fails < sys.maxDeliver() {
@@ -667,6 +676,10 @@ func (sys *System[W]) moveTo(t *workState[W], from *SysState[W], e SysEvent, env
 			env = sys.Env(from.World)
 		}
 		ev := &env[e.Index]
+		if ev.Crash && sys.retryInvalid != nil {
+			sys.retryInvalid.Store(true)
+			return
+		}
 		if raceOn && x != nil && x.local != nil {
 			defer checkLocalWorld(&ev.World)()
 		}
