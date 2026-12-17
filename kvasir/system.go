@@ -373,9 +373,11 @@ func (t *workState[W]) from(s *SysState[W], sent *[]sent[W]) {
 // an effect lists every outcome at once, and asking it again for each was as much work as asking it for the events. Its
 // buffers are used again from one state to the next.
 type expansion[W any] struct {
-	evs  []SysEvent
-	cmds []Out          // by member
-	outs [][]Outcome[W] // by member
+	local                  *localWorld[W]
+	effectHits, answerHits int
+	evs                    []SysEvent
+	cmds                   []Out          // by member
+	outs                   [][]Outcome[W] // by member
 }
 
 // publish puts m in the queue of every member that takes it (Taken).
@@ -554,7 +556,12 @@ func (sys *System[W]) expand(s *SysState[W], env []EnvEvent[W], x *expansion[W])
 			}
 			continue
 		}
-		outs := mb.effect(s.World, r.Run, cmd)
+		var outs []Outcome[W]
+		if x != nil && x.local != nil {
+			outs = x.outcomes(sys, k, r, cmd)
+		} else {
+			outs = mb.effect(s.World, r.Run, cmd)
+		}
 		if len(outs) == 0 {
 			panic(fmt.Sprintf("kvasir: %s: %s's command %s has no outcome in its Effect", sys.Name, mb.name, cmd.Name))
 		}
@@ -660,6 +667,9 @@ func (sys *System[W]) moveTo(t *workState[W], from *SysState[W], e SysEvent, env
 			env = sys.Env(from.World)
 		}
 		ev := &env[e.Index]
+		if raceOn && x != nil && x.local != nil {
+			defer checkLocalWorld(&ev.World)()
+		}
 		// its world first (computed before the crash), then the crash: what the crash leaves (a host's end, a dead
 		// event's Carried) is kept
 		if sys.EveryOrder {
@@ -722,6 +732,9 @@ func (sys *System[W]) moveTo(t *workState[W], from *SysState[W], e SysEvent, env
 				outs = mb.effect(from.World, r.Run, cmd)
 			}
 			o := &outs[e.Index]
+			if raceOn && x != nil && x.local != nil {
+				defer checkLocalWorld(&o.World)()
+			}
 			s.World, fact = o.World, o.Fact
 		}
 		interrupted := fact.Name == Error && fact.Data == Interrupted
@@ -729,7 +742,12 @@ func (sys *System[W]) moveTo(t *workState[W], from *SysState[W], e SysEvent, env
 		if sys.counts() && !interrupted && sys.fault(fact) && (outs == nil || !sys.onlyFaults(outs)) {
 			s.Faults++
 		}
-		run, _ := mb.step(r.Run, fact)
+		var run any
+		if outs != nil && x != nil && x.local != nil {
+			run = x.answer(mb, k, r, e.Index, fact)
+		} else {
+			run, _ = mb.step(r.Run, fact)
+		}
 		if sys.Fused != nil && !interrupted && (!sys.fault(fact) || outs != nil && sys.onlyFaults(outs)) {
 			sys.notByItself(mb, run)
 		}

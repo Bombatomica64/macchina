@@ -125,7 +125,9 @@ targets, sweep, apply and census); keep them in one stage and shrink that stage 
   two of the reference system's violations were the composition's own mistakes (a seam counting a redelivered event twice; an id
   read in the wrong model's form).
 - An exploration is complete or says so (states, where it stopped, why). Never a cap that hides incompleteness.
-- Loads, effects and reducers are pure: no clock, no globals, no mutated inputs.
+- Model callbacks, including loads, effects, reducers, `Env`, `Carried` and the host's end, must be pure.
+  Treat inputs and returned values as immutable, including their backing arrays and maps. Clone before writing.
+  The explorer can [reuse the same result](docs/compute-bounds.md#sharing-work-during-exploration) in several states.
 - Seams dedup a republished event by its id, as the code does, or they find false bugs.
 - A model's panic is a violation with its path, not the end of the exploration: it is often an interleaving the
   component's own model never saw (that is how the reference system found a Hermod race).

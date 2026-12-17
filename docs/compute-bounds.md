@@ -45,6 +45,55 @@ memory, encoding and scheduling. The first pass has a bounded cache that
 can forget worlds. A stronger obligation than the user's actual safety
 intent can itself waste work, for example if some pairs cannot co-occur.
 
+## Sharing work during exploration
+
+The [explorer](../kvasir/whole.go) keeps concrete states for the checks
+and reuses individual [model queries](../kvasir/local.go) across states.
+The signatures of the callbacks tell us exactly which inputs are available.
+
+| Query | Sufficient input | Work still done separately |
+|---|---|---|
+| Outside events | World | Delivery, crash, bus and label processing |
+| Command outcomes | World, member and current run | Filtering outcomes against the remaining fault budget |
+| Next run for an ordinary command | Member, current run and answer fact | Host cleanup, queue updates, counters and checks |
+
+The command is the head of the immutable run's queue. For a fixed effect
+result the outcome index identifies the fact, so the third row can be
+stored in the second row's entry. Answers are computed only when enabled.
+Publish answers take the ordinary bus path. A pending command can appear
+in many configurations as unrelated queues change. Reusing an answer
+still constructs the successor from the **current** configuration.
+
+For pure callbacks equal inputs give equal results. Replacing a call by
+its previous result therefore preserves each expanded state's ordered
+steps, successor states and labels. Induction from the initial states
+preserves reachability. The graph used for the backward rest check is
+unchanged. This does not justify merging the states themselves. A fault
+may be available in only one, or a queue may enable a different delivery.
+
+Each worker has its own bounded table. A hash chooses a slot. Reuse
+requires the entire world's shallow memory to match, including pointers,
+and for effects the same immutable run object for that member. The worker
+holds typed references so addresses cannot be recycled during a hit.
+This relies on the same immutable model inputs and results as the delta
+encoder. Even a field omitted from the state encoding can cause a miss.
+The table can forget entries and bypass large result lists. During a
+fused run the immediately preceding outside events can be reused if the
+world is unchanged. Audit mode recomputes them. With the race detector enabled, ordinary
+cached expansions also check the encoded world returned by an outside
+event or command effect before and after the step. This catches, for
+example, a host's end callback writing to a fresh slice allocated by the
+effect. It cannot establish purity for arbitrary callbacks.
+
+`WholeReport.EnvReused`, `EffectsReused` and `AnswersReused` count avoided
+calls while expanding states. They exclude independent verification and
+replay. Counts depend on scheduling, locality and eviction. With an opaque
+function and no prior answers, computing its value at every requested
+input requires at least one call per distinct input by the same missed-pair
+argument as above. These counters measure savings, not a certificate of
+that optimum. The table deliberately recognizes only a subset of equal
+inputs.
+
 ## The same graph can require 14 or 8,204 states
 
 [The test](../kvasir/bounds_test.go) emits n binary labels. A hidden branch

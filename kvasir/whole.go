@@ -63,6 +63,10 @@ type WholeReport struct {
 	Reduced int
 	// RunSteps are the steps taken inside fused runs (System.Fused).
 	RunSteps int
+	// EnvReused, EffectsReused and AnswersReused count calls avoided
+	// when expanding states. They vary with traversal order and workers.
+	EnvReused, EffectsReused, AnswersReused int
+
 	MaxDepth int
 	Complete bool
 	Stopped  string // why it stopped early
@@ -299,7 +303,7 @@ func explore[W any](o Whole, sys *System[W], st *stage[W]) (WholeReport, []*Inte
 		}
 	}
 	// checkMid checks a world inside a fused run, of a state not kept: from is the kept one it started at
-	var ownSteps atomic.Int64
+	var ownSteps, envHits, effectHits, answerHits atomic.Int64
 	checkMid := func(mw *W, from uint32, d *deltaEncoder[W]) {
 		if st != nil {
 			if !st.visitWorld(mw, from, reportIgnores, d) {
@@ -418,9 +422,16 @@ func explore[W any](o Whole, sys *System[W], st *stage[W]) (WholeReport, []*Inte
 			enc := &deltaEncoder[W]{e: stateEnc}
 			var free workStates[W]
 			var x expansion[W]
+			var queries localQueries[W]
+
 			var kn known
 			fu := newFuser(sys, &free, enc)
-			defer func() { ownSteps.Add(int64(fu.own)) }()
+			defer func() {
+				ownSteps.Add(int64(fu.own))
+				envHits.Add(int64(queries.envHits + fu.envHits))
+				effectHits.Add(int64(x.effectHits))
+				answerHits.Add(int64(x.answerHits))
+			}()
 			var out []sent[W] // what a step published, for a stage's labels
 			var fresh []wframe[W]
 			var succ []uint32
@@ -482,7 +493,7 @@ func explore[W any](o Whole, sys *System[W], st *stage[W]) (WholeReport, []*Inte
 				if sys.Fused != nil {
 					fused, env, outside, err = fu.safely(fs, func(mw *W) { checkMid(mw, f.id, enc) })
 				} else {
-					evs, env, err = expandState(sys, fs, &x)
+					evs, env, err = expandState(sys, fs, &x, &queries, enc)
 				}
 				if err != nil {
 					report("a state the model can't step from", err.Error(), f.id)
@@ -695,6 +706,7 @@ func explore[W any](o Whole, sys *System[W], st *stage[W]) (WholeReport, []*Inte
 	if st != nil {
 		recs.audiences = len(st.audiences())
 	}
+	rep.EnvReused, rep.EffectsReused, rep.AnswersReused = int(envHits.Load()), int(effectHits.Load()), int(answerHits.Load())
 	rep.Edges, rep.Reduced, rep.RunSteps = int(nedges.Load()), int(reduced.Load()), int(ownSteps.Load())
 
 	// the fingerprints are done with: the backward pass's arrays take their place, not their place and theirs
@@ -976,13 +988,13 @@ func takeStep[W any](sys *System[W], t *workState[W], s *SysState[W], e SysEvent
 
 // expandState is sys.expand, with the outside's events it read (each of the state's steps reuses them), a panic of a
 // model's load or effect an error.
-func expandState[W any](sys *System[W], s *SysState[W], x *expansion[W]) (evs []SysEvent, env []EnvEvent[W], err error) {
+func expandState[W any](sys *System[W], s *SysState[W], x *expansion[W], q *localQueries[W], enc *deltaEncoder[W]) (evs []SysEvent, env []EnvEvent[W], err error) {
 	defer func() {
 		if r := recover(); r != nil {
 			err = fmt.Errorf("panic: %v", r)
 		}
 	}()
-	env = sys.envOf(*s)
+	x.local, env = q.lookup(sys, s, enc)
 	return sys.expand(s, env, x), env, nil
 }
 

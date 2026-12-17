@@ -137,12 +137,13 @@ type fstep[W any] struct {
 // fuser expands states, one after the other: a worker's. The states it makes are its own until the next one, but those
 // a caller holds (workState.held).
 type fuser[W any] struct {
-	sys   *System[W]
-	m     *Member[W]
-	free  *workStates[W]
-	enc   *deltaEncoder[W] // begun at the state expanded
-	named bool             // the steps' names are asked for
-	own   int              // the run's own steps taken, of every state
+	sys     *System[W]
+	m       *Member[W]
+	free    *workStates[W]
+	enc     *deltaEncoder[W] // begun at the state expanded
+	named   bool             // the steps' names are asked for
+	envHits int              // calls saved inside runs with an unchanged world
+	own     int              // the run's own steps taken, of every state
 
 	// of the state expanded
 	env    []EnvEvent[W]
@@ -294,7 +295,7 @@ func (f *fuser[W]) steps(s *SysState[W], env []EnvEvent[W], mid func(*W)) (steps
 		}
 		n := len(f.out)
 		if sys.Fused.Audit { // the conditions on the worlds the runs put off go through here, before these events
-			f.goOn(s, nil, "", nil, 0)
+			f.goOn(s, env, nil, "", nil, 0)
 			for _, x := range f.out[n:] {
 				if f.mid != nil {
 					f.mid(&x.t.s.World)
@@ -316,7 +317,7 @@ func (f *fuser[W]) steps(s *SysState[W], env []EnvEvent[W], mid func(*W)) (steps
 	for j, i := range f.moves {
 		with[j].fstep = f.at[i]
 	}
-	f.goOn(s, nil, "", with, 0)
+	f.goOn(s, env, nil, "", with, 0)
 	return f.out, false
 }
 
@@ -411,7 +412,7 @@ func (f *fuser[W]) worlds(s *SysState[W], env []EnvEvent[W], mid func(*W)) {
 	if sys.Fused.outsideFirst(still > 0 && (!last || stop), f.mayCrash(s), sys.loud == nil) {
 		return
 	}
-	f.goOn(s, nil, "", nil, 0)
+	f.goOn(s, env, nil, "", nil, 0)
 }
 
 // outsideFirst says the outside's steps alone are taken (OutsideFirst), still that all it has, one at least, leave the
@@ -471,7 +472,7 @@ func (f *fuser[W]) owns(s *SysState[W], x *expansion[W]) []SysEvent {
 
 // goOn takes the run's own steps from p, a state kept or inside a run, reached publishing own; with are p's states
 // after each of moves.
-func (f *fuser[W]) goOn(p *SysState[W], own []sent[W], path string, with []swapped[W], depth int) {
+func (f *fuser[W]) goOn(p *SysState[W], parentEnv []EnvEvent[W], own []sent[W], path string, with []swapped[W], depth int) {
 	if depth > 1000 {
 		panic("fused: a run of more than 1,000 steps")
 	}
@@ -503,7 +504,7 @@ func (f *fuser[W]) goOn(p *SysState[W], own []sent[W], path string, with []swapp
 			f.mid(&t.World)
 		}
 		if f.only {
-			f.goOn(t, nil, "", nil, depth+1)
+			f.goOn(t, nil, nil, "", nil, depth+1)
 			continue
 		}
 		cut := func(x fstep[W]) {
@@ -515,7 +516,13 @@ func (f *fuser[W]) goOn(p *SysState[W], own []sent[W], path string, with []swapp
 		}
 		var env []EnvEvent[W]
 		if f.sys.Env != nil {
-			if env = f.sys.Env(t.World); !sameEvents(f.env, env) {
+			// The parent already established that its events match f.env.
+			// A delivery or answer leaving its entire world untouched
+			// also preserves each event's target world. Audit asks again.
+			if !f.sys.Fused.Audit && sameWorld(&p.World, &t.World) {
+				env = parentEnv
+				f.envHits++
+			} else if env = f.sys.Env(t.World); !sameEvents(f.env, env) {
 				// what the run wrote lets the outside do something else: the state is kept
 				st.own = own
 				f.out = append(f.out, st)
@@ -546,7 +553,7 @@ func (f *fuser[W]) goOn(p *SysState[W], own []sent[W], path string, with []swapp
 			}
 			cut(x)
 		}
-		f.goOn(t, sofar, st.name, twith, depth+1)
+		f.goOn(t, env, sofar, st.name, twith, depth+1)
 	}
 }
 
