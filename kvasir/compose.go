@@ -170,20 +170,27 @@ func checkStage[W any](o Whole, s Stage[W], keep bool) (WholeReport, []*Interfac
 	if (crashOnly || spent) && sys.Crashes >= 0 &&
 		sys.Fused == nil && sys.busPlain() && !o.Reduce && s.Weight == nil && s.Harmless == nil {
 		own := *sys
+		var discarded WholeReport
 		for attempt := 0; ; attempt++ {
 			own.retryInvalid = new(atomic.Pointer[string])
 			s.Sys = &own
 			rep, interfaces, kept, err := checkStageOnce(o, s, keep)
 			bad := own.retryInvalid.Load()
-			if bad == nil {
-				return rep, interfaces, kept, err
+			if bad != nil {
+				discarded.Restarts++
+				discarded.DiscardedStates += rep.States
+				discarded.Elapsed += rep.Elapsed
+				if spent && *bad != "" && attempt < len(own.retryKeep) && attempt+1 < len(sys.Members) {
+					own.retryKeep[attempt] = *bad
+					continue
+				}
+				s.Sys = sys
+				rep, interfaces, kept, err = checkStageOnce(o, s, keep)
 			}
-			if !spent || *bad == "" || attempt == len(own.retryKeep) || attempt+1 >= len(sys.Members) {
-				break
-			}
-			own.retryKeep[attempt] = *bad
+			rep.Restarts, rep.DiscardedStates = discarded.Restarts, discarded.DiscardedStates
+			rep.Elapsed += discarded.Elapsed
+			return rep, interfaces, kept, err
 		}
-		s.Sys = sys
 	}
 	return checkStageOnce(o, s, keep)
 }

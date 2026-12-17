@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"hash/maphash"
+	"maps"
 	"runtime"
 	"runtime/debug"
 	"runtime/metrics"
@@ -59,6 +60,10 @@ type Whole struct {
 // WholeReport is what CheckWhole found.
 type WholeReport struct {
 	States, Edges, Settled int
+	// Restarts counts discarded stage searches. DiscardedStates counts
+	// their discovered nodes separately from the final graph. Elapsed
+	// includes the discarded searches.
+	Restarts, DiscardedStates int
 	// Reduced are the states expanded with one member's answers alone (Whole.Reduce).
 	Reduced int
 	// CrashOnly means the stage merges delivery counts below the dead-letter threshold.
@@ -704,7 +709,7 @@ func explore[W any](o Whole, sys *System[W], st *stage[W]) (WholeReport, []*Inte
 			}
 		}
 		sp.releaseAll()
-		return WholeReport{}, nil, nil
+		return WholeReport{States: int(count.Load()), Elapsed: time.Since(start)}, nil, nil
 	}
 
 	for w, l := range logs {
@@ -1071,7 +1076,25 @@ func wholePath[W any](sys *System[W], nodes *wnodes, id uint32) string {
 		b.WriteString("\n")
 		s = sys.move(s, e)
 	}
-	js, _ := json.MarshalIndent(s, "  ", "  ")
-	fmt.Fprintf(&b, "  the state:\n  %s", js)
+	if sys.retryInvalid != nil && (sys.Reliable || sys.spent(&s)) {
+		b.WriteString("  Retry histories were merged. Omitted delivery counts may be unknown.\n")
+	}
+	fmt.Fprintf(&b, "  the state:\n  %s", pathJSON(s))
 	return b.String()
+}
+
+// pathJSON decodes pending deliveries without changing the replay state.
+func pathJSON[W any](s SysState[W]) []byte {
+	if len(s.Running) > 0 {
+		s.Running = maps.Clone(s.Running)
+		for k, v := range s.Running {
+			if v.Msg.Fails < 0 {
+				copyRun := *v
+				copyRun.Msg.Fails = ^v.Msg.Fails
+				s.Running[k] = &copyRun
+			}
+		}
+	}
+	js, _ := json.MarshalIndent(s, "  ", "  ")
+	return js
 }

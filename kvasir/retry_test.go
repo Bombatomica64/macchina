@@ -2,6 +2,7 @@ package kvasir
 
 import (
 	"slices"
+	"strings"
 	"testing"
 )
 
@@ -130,10 +131,18 @@ func TestRetryCountsStayOnSelfFailingQueue(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !got.SpentRetries || got.retryKeep[0] != "forced" || got.States >= full.States {
+	if got.Restarts != 1 || got.DiscardedStates == 0 || !got.SpentRetries || got.retryKeep[0] != "forced" || got.States >= full.States {
 		t.Fatalf("full %+v, reduced %+v", full, got)
 	}
 	if err := sameLanguage(a[0], b[0]); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestPendingDeliveryInCounterexample(t *testing.T) {
+	r := &running{Msg: queued{Fails: ^1}}
+	s := SysState[int]{Running: map[string]*running{"worker": r}}
+	if output := string(pathJSON(s)); !strings.Contains(output, `"fails": 1`) || s.Running["worker"].Msg.Fails != ^1 {
+		t.Fatalf("pending count was not decoded on a copy: %s", output)
 	}
 }

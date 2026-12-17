@@ -258,7 +258,11 @@ first transition that would consult its erased count invalidates the
 attempt before the explorer accepts the successor. Thus a completed
 attempt matches all moves in both directions, including publications
 and paths to rest. A late restart can cost more CPU than the original
-search. Use process timings to include discarded attempts.
+search. The stage report includes discarded attempts in `Elapsed`.
+`Restarts` counts them and `DiscardedStates` counts their discovered
+nodes. Add that count to `States` to measure all discovered nodes across
+attempts. A counterexample decodes pending counts and warns when the
+projection may have erased delivery history.
 
 `WholeReport.SpentRetries` marks this counting rule. The same eligibility
 restrictions apply as above, with BoundFaults in place of Reliable and
