@@ -88,8 +88,15 @@ func (sys *System[W]) forget(s *SysState[W]) {
 	if !sys.Reliable {
 		left += max(0, cmp.Or(sys.Faults, 1)-s.Faults)
 	}
+	sys.forgetBelow(s, left)
+}
+
+func (sys *System[W]) forgetBelow(s *SysState[W], left int) {
 	over := func(q queued) bool { return q.Fails > 0 && q.Fails+left < sys.maxDeliver() }
 	for name, q := range s.Queues {
+		if sys.exactQueue(name) {
+			continue
+		}
 		for i := range q {
 			if over(q[i]) {
 				c := append([]queued(nil), q...)
@@ -105,7 +112,7 @@ func (sys *System[W]) forget(s *SysState[W]) {
 		}
 	}
 	for name, r := range s.Running {
-		if over(r.Msg) {
+		if over(r.Msg) && !sys.exactQueue(sys.member(name).qname()) {
 			n := *r
 			n.Msg.Fails = 0
 			n.Msg = n.Msg.withBytes()

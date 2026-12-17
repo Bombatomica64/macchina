@@ -63,6 +63,9 @@ type WholeReport struct {
 	Reduced int
 	// CrashOnly means the stage merges delivery counts below the dead-letter threshold.
 	CrashOnly bool
+	// SpentRetries merges retry histories only after both budgets run out.
+	SpentRetries bool
+	retryKeep    [2]string
 	// RunSteps are the steps taken inside fused runs (System.Fused).
 	RunSteps int
 	// EnvReused, EffectsReused and AnswersReused count calls avoided
@@ -383,7 +386,7 @@ func explore[W any](o Whole, sys *System[W], st *stage[W]) (WholeReport, []*Inte
 		}
 		if n%1_000_000 == 0 && o.Progress != nil {
 			heap()
-			o.Progress(WholeReport{CrashOnly: sys.retryInvalid != nil, States: n, Elapsed: time.Since(start), PeakHeap: peak.Load(),
+			o.Progress(WholeReport{CrashOnly: sys.retryInvalid != nil && sys.Reliable, SpentRetries: sys.retryInvalid != nil && !sys.Reliable, States: n, Elapsed: time.Since(start), PeakHeap: peak.Load(),
 				MaxDepth: int(maxDepth.Load())})
 		}
 		return id, true
@@ -520,7 +523,7 @@ func explore[W any](o Whole, sys *System[W], st *stage[W]) (WholeReport, []*Inte
 						report("a step the model can't take", fmt.Sprintf("%s: %v", e.EventName(), err), f.id)
 						return false
 					}
-					if sys.retryInvalid != nil && sys.retryInvalid.Load() {
+					if sys.retryInvalid != nil && sys.retryInvalid.Load() != nil {
 						halt("retry with delivery counts")
 						free.give(t)
 						return false
@@ -694,7 +697,7 @@ func explore[W any](o Whole, sys *System[W], st *stage[W]) (WholeReport, []*Inte
 		}()
 	}
 	wg.Wait()
-	if sys.retryInvalid != nil && sys.retryInvalid.Load() {
+	if sys.retryInvalid != nil && sys.retryInvalid.Load() != nil {
 		for _, l := range logs {
 			if l.f != nil {
 				l.f.Close()
@@ -712,7 +715,9 @@ func explore[W any](o Whole, sys *System[W], st *stage[W]) (WholeReport, []*Inte
 	}
 	logs = nil
 	n := int(count.Load())
-	rep.CrashOnly = sys.retryInvalid != nil
+	rep.CrashOnly = sys.retryInvalid != nil && sys.Reliable
+	rep.retryKeep = sys.retryKeep
+	rep.SpentRetries = sys.retryInvalid != nil && !sys.Reliable
 	rep.States, rep.MaxDepth, rep.Complete, rep.Stopped = n, int(maxDepth.Load()), !stop.Load(), stopped
 	if !rep.Complete {
 		rep.Deepest = wholePath(sys, nodes, deepest.Load())

@@ -53,8 +53,9 @@ type NaiveReport struct {
 
 // nrun is a run in progress.
 type nrun struct {
-	Msg queued `json:"msg"`
-	Run any    `json:"run"`
+	Pending bool   `json:"pending,omitempty"`
+	Msg     queued `json:"msg"`
+	Run     any    `json:"run"`
 }
 
 // nstate is a state: the world, each queue in the order its events came, the runs.
@@ -128,9 +129,10 @@ func (s nstate[W]) sysState() SysState[W] {
 
 // naive is one exploration.
 type naive[W any] struct {
-	crashOnly bool
-	sys       *System[W]
-	st        *Stage[W] // nil: a whole system
+	retryKeep               [2]string
+	crashOnly, spentRetries bool
+	sys                     *System[W]
+	st                      *Stage[W] // nil: a whole system
 }
 
 // a nmove is a step the state allows: what kind, whose, which.
@@ -356,7 +358,7 @@ func (nv *naive[W]) take(s nstate[W], m nmove) (st nstep[W]) {
 		n.Queues[qn] = append(slices.Clone(q[:m.index]), q[m.index+1:]...)
 		n.Running[m.member] = nrun{Msg: ev}
 		nv.ran(&n, m.member, mb.start(n.World, ev.Msg), false, out)
-		if nv.crashOnly {
+		if nv.erase(s) && !slices.Contains(nv.retryKeep[:], qn) {
 			ev.Fails = 0
 		}
 		st.edge = "deliver " + m.member + " " + jsonKey(ev)
@@ -391,6 +393,12 @@ func (nv *naive[W]) take(s nstate[W], m nmove) (st nstep[W]) {
 		}
 		run, _ := mb.step(r.Run, fact)
 		nv.ran(&n, m.member, run, interrupted, out)
+		if nv.spentRetries && n.Faults > s.Faults && nv.erase(n) && !slices.Contains(nv.retryKeep[:], nv.queueOf(mb)) {
+			if active, ok := n.Running[m.member]; ok {
+				active.Pending = true
+				n.Running[m.member] = active
+			}
+		}
 		st.edge = fmt.Sprintf("answer %s %d", m.member, m.index)
 	case "crash":
 		n.Crashes++
@@ -509,18 +517,27 @@ type naiveResult struct {
 	errs      error // the reduction not sound
 }
 
+func (nv *naive[W]) erase(s nstate[W]) bool {
+	return nv.crashOnly || nv.spentRetries && s.Faults >= cmp.Or(nv.sys.Faults, 1) && s.Crashes >= cmp.Or(nv.sys.Crashes, 1)
+}
+
 // Keep actual failure counts in the BFS, even when comparing classes
 // without them. Raw checks every representative's labelled successors.
 func (nv *naive[W]) key(s nstate[W]) string {
-	if nv.crashOnly {
+	if nv.erase(s) {
 		s = s.copy()
-		for _, q := range s.Queues {
+		for name, q := range s.Queues {
+			if slices.Contains(nv.retryKeep[:], name) {
+				continue
+			}
 			for i := range q {
 				q[i].Fails = 0
 			}
 		}
 		for name, r := range s.Running {
-			r.Msg.Fails = 0
+			if !r.Pending && !slices.Contains(nv.retryKeep[:], nv.queueOf(nv.member(name))) {
+				r.Msg.Fails = 0
+			}
 			s.Running[name] = r
 		}
 	}
@@ -882,7 +899,7 @@ func confirmStage[W any](n Naive, o Whole, s Stage[W], keep bool) (WholeReport, 
 	if !s.Sys.busPlain() {
 		return rep, ifaces, NaiveReport{}, kept, errors.Join(err, fmt.Errorf("kvasir: %s: the second checker has no Drops, LostAcks, Copies or OnePlace", s.Sys.Name))
 	}
-	nv := &naive[W]{sys: s.Sys, st: &s, crashOnly: rep.CrashOnly}
+	nv := &naive[W]{sys: s.Sys, st: &s, crashOnly: rep.CrashOnly, spentRetries: rep.SpentRetries, retryKeep: rep.retryKeep}
 	res := nv.explore(n)
 	var errs []string
 	if d := compareReports(s.Sys, rep, res.rep); d != nil {
@@ -939,7 +956,7 @@ func ConfirmIgnores[W any](n Naive, o Whole, e *Explored[W], ignores []Msg) (Who
 	rep, err := e.CheckIgnores(o, ignores)
 	s := e.stage
 	s.Ignores = ignores
-	nv := &naive[W]{sys: s.Sys, st: &s, crashOnly: rep.CrashOnly}
+	nv := &naive[W]{sys: s.Sys, st: &s, crashOnly: rep.CrashOnly, spentRetries: rep.SpentRetries, retryKeep: rep.retryKeep}
 	res := nv.explore(n)
 	if d := compareReports(s.Sys, rep, res.rep); d != nil {
 		err = errors.Join(err, d)

@@ -94,8 +94,9 @@ type System[W any] struct {
 	// and none where Reliable (unless the command can't come out otherwise). nil: only errors.
 	Fault func(In) bool
 
-	retryInvalid *atomic.Bool // speculative crash-only redelivery counts (checkStage)
-	live         bool         // the liveness exploration: Faults counted, the bus's fairness asked
+	retryKeep    [2]string
+	retryInvalid *atomic.Pointer[string] // speculative redelivery counts (checkStage)
+	live         bool                    // the liveness exploration: Faults counted, the bus's fairness asked
 	// MaxStates bounds the exploration (default 200,000).
 	MaxStates int
 	// Carried records in the world an event the bus carries (a member's publish, a dead event, the outside's), the
@@ -447,17 +448,24 @@ func (sys *System[W]) finish(s *SysState[W], name string, e Ended) {
 	}
 	qn := mb.qname()
 	q := r.Msg
+	pending := q.Fails < 0
+	if pending {
+		q.Fails = ^q.Fails
+	}
 	q.Held = slices.Contains(sys.OnePlace, qn)
 	if !e.Failed { // ended well, its ack lost: back with a delivery more
 		s.Lost++
 	}
 	if e.Waited && !e.Crashed {
+		if pending {
+			q.Fails = 0
+		}
 		s.Queues[qn] = append(s.Queues[qn], q.withBytes())
 		return
 	}
-	if sys.retryInvalid != nil {
+	if sys.retryInvalid != nil && sys.Reliable {
 		if !e.Crashed {
-			sys.retryInvalid.Store(true)
+			sys.retryInvalid.Store(new(string))
 		}
 		s.Queues[qn] = append(s.Queues[qn], q.withBytes())
 		return
@@ -465,6 +473,10 @@ func (sys *System[W]) finish(s *SysState[W], name string, e Ended) {
 	q.Fails++
 	q = q.withBytes()
 	if q.Fails < sys.maxDeliver() {
+		if pending {
+			q.Fails = 0
+			q = q.withBytes()
+		}
 		s.Queues[qn] = append(s.Queues[qn], q)
 		return
 	}
@@ -474,11 +486,27 @@ func (sys *System[W]) finish(s *SysState[W], name string, e Ended) {
 	}
 }
 
+func (sys *System[W]) exactQueue(name string) bool {
+	return name != "" && slices.Contains(sys.retryKeep[:], name)
+}
+
+func (sys *System[W]) spent(s *SysState[W]) bool {
+	return s.Crashes >= cmp.Or(sys.Crashes, 1) && s.Faults >= cmp.Or(sys.Faults, 1)
+}
+
 // advance makes r the run of mb, and finishes it when it has ended.
-func (sys *System[W]) advance(s *SysState[W], mb *Member[W], r *running) {
+func (sys *System[W]) advance(from, s *SysState[W], mb *Member[W], r *running) {
 	s.Running[mb.name] = r
 	if ended, failed, waited := mb.ended(r.Run); ended {
-		sys.finish(s, mb.name, Ended{Failed: failed, Waited: waited || failed && r.interrupted})
+		waited = waited || failed && r.interrupted
+		// A delayed or forced failure can still count despite the budget.
+		// Never rely on a delivery history erased before this transition.
+		if failed && !waited && r.Msg.Fails >= 0 && sys.retryInvalid != nil && !sys.Reliable && sys.spent(from) && !sys.exactQueue(mb.qname()) {
+			name := mb.qname()
+			sys.retryInvalid.Store(&name)
+			return
+		}
+		sys.finish(s, mb.name, Ended{Failed: failed, Waited: waited})
 	}
 }
 
@@ -677,7 +705,7 @@ func (sys *System[W]) moveTo(t *workState[W], from *SysState[W], e SysEvent, env
 		}
 		ev := &env[e.Index]
 		if ev.Crash && sys.retryInvalid != nil {
-			sys.retryInvalid.Store(true)
+			sys.retryInvalid.Store(new(string))
 			return
 		}
 		if raceOn && x != nil && x.local != nil {
@@ -711,7 +739,7 @@ func (sys *System[W]) moveTo(t *workState[W], from *SysState[W], e SysEvent, env
 		}
 		run := mb.start(s.World, q.Msg)
 		sys.notByItself(mb, run)
-		sys.advance(s, mb, &running{Msg: q, Run: run})
+		sys.advance(from, s, mb, &running{Msg: q, Run: run})
 	case "answer":
 		k := 0
 		for sys.Members[k].name != e.Member {
@@ -764,7 +792,7 @@ func (sys *System[W]) moveTo(t *workState[W], from *SysState[W], e SysEvent, env
 		if sys.Fused != nil && !interrupted && (!sys.fault(fact) || outs != nil && sys.onlyFaults(outs)) {
 			sys.notByItself(mb, run)
 		}
-		sys.advance(s, mb, &running{Msg: r.Msg, Run: run, interrupted: interrupted})
+		sys.advance(from, s, mb, &running{Msg: r.Msg, Run: run, interrupted: interrupted})
 	case "crash":
 		if sys.EveryOrder {
 			sys.orders(from, &EnvEvent[W]{World: from.World, Crash: true})
@@ -773,7 +801,20 @@ func (sys *System[W]) moveTo(t *workState[W], from *SysState[W], e SysEvent, env
 		s.Crashes++
 		sys.crash(s)
 	}
-	sys.forget(s)
+	if sys.retryInvalid != nil && !sys.Reliable && sys.spent(s) && !sys.spent(from) {
+		// A fault can arrive as a fact, with the run ending several
+		// commands later. Retain its exact delivery count until then.
+		// Complementing it tags this run in the existing fingerprint.
+		if e.Kind == "answer" {
+			if r := s.Running[e.Member]; r != nil && !sys.exactQueue(sys.member(e.Member).qname()) {
+				r.Msg.Fails = ^r.Msg.Fails
+				r.Msg = r.Msg.withBytes()
+			}
+		}
+		sys.forgetBelow(s, 0)
+	} else if sys.Fused != nil {
+		sys.forget(s)
+	}
 	for name, q := range s.Queues {
 		if len(q) > 1 {
 			s.Queues[name] = canonical(q)

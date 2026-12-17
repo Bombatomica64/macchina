@@ -124,7 +124,7 @@ type Interface[W any] struct {
 	Probe int
 	// Weight is, by state, the states of the stages so far (each with its Weight) that may stand at it: for every
 	// path of labels into it, every state the stage may be in after that path.
-	// With CrashOnly these are classes of delivery histories.
+	// With CrashOnly or SpentRetries these are classes of delivery histories.
 	// A quotiented interface counts each explored node once per final state.
 	// Otherwise a node can contribute once per distinct subset at that state.
 	Weight []float64
@@ -163,14 +163,25 @@ func checkStage[W any](o Whole, s Stage[W], keep bool) (WholeReport, []*Interfac
 	// Check that premise on every reachable transition, including forced
 	// failures. A counterexample discards the entire speculative graph.
 	sys := s.Sys
-	if sys.Reliable && sys.Crashes >= 0 && cmp.Or(sys.Crashes, 1) < sys.maxDeliver() &&
+	// With bounded faults, keep exact counts until both budgets are
+	// exhausted. The step spending the last unit can still kill a message.
+	crashOnly := sys.Reliable && cmp.Or(sys.Crashes, 1) < sys.maxDeliver()
+	spent := !sys.Reliable && sys.BoundFaults && sys.maxDeliver() > 1
+	if (crashOnly || spent) && sys.Crashes >= 0 &&
 		sys.Fused == nil && sys.busPlain() && !o.Reduce && s.Weight == nil && s.Harmless == nil {
 		own := *sys
-		own.retryInvalid = new(atomic.Bool)
-		s.Sys = &own
-		rep, interfaces, kept, err := checkStageOnce(o, s, keep)
-		if !own.retryInvalid.Load() {
-			return rep, interfaces, kept, err
+		for attempt := 0; ; attempt++ {
+			own.retryInvalid = new(atomic.Pointer[string])
+			s.Sys = &own
+			rep, interfaces, kept, err := checkStageOnce(o, s, keep)
+			bad := own.retryInvalid.Load()
+			if bad == nil {
+				return rep, interfaces, kept, err
+			}
+			if !spent || *bad == "" || attempt == len(own.retryKeep) || attempt+1 >= len(sys.Members) {
+				break
+			}
+			own.retryKeep[attempt] = *bad
 		}
 		s.Sys = sys
 	}

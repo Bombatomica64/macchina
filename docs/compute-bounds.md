@@ -221,10 +221,48 @@ Progress callbacks can consequently see the state count restart.
 As with other reductions, only a complete search establishes a verdict.
 
 This is automatic for eligible stages without Fused, Reduce, Harmless
-or a custom Weight. CheckWhole and fault-injection stages are unchanged.
+or a custom Weight. CheckWhole is unchanged.
 When WholeReport.CrashOnly is true, States, Edges, interface weights and
 the resulting Whole estimates refer to the projected graph. They do
 not bound the number of unmerged retry histories. ConfirmStageTo with
 Naive.Raw explores those histories and checks each class for matching
-labelled successors. Run go test ./kvasir -run TestCrashOnlyDeliveryCounts
+labelled successors. Run `go test ./kvasir -run TestCrashOnlyDeliveryCounts`
 to exercise both the reduction and fallback.
+
+### Bounded fault injection
+
+A fault and a crash can together kill a message. The stage therefore
+keeps counts through the transition spending the last unit of both
+budgets, including the dead-letter decision. Once both budgets are
+exhausted they stay exhausted. The explorer erases remaining counts on
+entry to this region, before sorting queues and computing fingerprints.
+
+There are two exceptions.
+
+* If the last fault answered a command and the run continued, its end
+  can still fail. Keep that run's exact count and mark it pending until
+  it ends. The marker is the bitwise complement of the nonnegative count
+  in the running message. On failure restore the count before deciding
+  whether the message dies. Clear it on requeue. A crash spending the
+  last unit already ends all active runs.
+* A reducer can fail even without a budgeted fault. A counted failure
+  after erasure outside the pending run invalidates the search. Retry
+  with exact counts for the affected queue, including all members that
+  share it. Limit this to two queue exceptions to bound restart costs.
+  A further exception or an external crash restores ordinary exploration.
+
+To see why this works, compare states with identical projections. Until
+both budgets are spent they are identical. Thereafter the pending run
+and exception queues still agree exactly. For every other delivery the
+first transition that would consult its erased count invalidates the
+attempt before the explorer accepts the successor. Thus a completed
+attempt matches all moves in both directions, including publications
+and paths to rest. A late restart can cost more CPU than the original
+search. Use process timings to include discarded attempts.
+
+`WholeReport.SpentRetries` marks this counting rule. The same eligibility
+restrictions apply as above, with BoundFaults in place of Reliable and
+MaxDeliver greater than one. The second checker keeps the actual counts
+and records pending runs separately. The raw comparison tests include
+duplicate messages, delayed failures and a self-failing queue alongside
+a queue whose histories can merge.
