@@ -486,10 +486,12 @@ type nclass[W any] struct {
 
 // a ndfa is the second checker's interface: subsets of classes, by the labels' JSON.
 type ndfa struct {
-	next   []map[string]int // by state, the label's JSON → the state
-	obs    []map[string]bool
-	weight []float64
-	raw    int // its states, sinks too
+	sets        [][]int
+	nodeWeights []float64
+	next        []map[string]int // by state, the label's JSON → the state
+	obs         []map[string]bool
+	weight      []float64
+	raw         int // its states, sinks too
 }
 
 // naiveResult is an exploration's report and, for a stage, its interfaces and what it published.
@@ -748,6 +750,7 @@ func (nv *naive[W]) subsets(classes []*nclass[W], inits []int, a int, ends []str
 			d.next[i][l] = intern(closure(moves[l]))
 		}
 	}
+	d.sets, d.nodeWeights = sets, weights
 	d.raw = len(sets) + len(sinks)
 	return d
 }
@@ -927,9 +930,13 @@ func ConfirmIgnores[W any](n Naive, o Whole, e *Explored[W], ignores []Msg) (Who
 
 // sameInterface walks d and in at once from their starts: after every word, the same labels out and the same ends;
 // in's states each reached by one of d's (else in is not minimal, or not deterministic); in minimal by its table of
-// distinguishable pairs; the weights the sums of d's.
+// distinguishable pairs; the weights from d's subsets or their union.
 func sameInterface[W any](d ndfa, in *Interface[W], maxMinimal int) error {
-	if d.raw != in.Raw {
+	if in.Quotiented {
+		if in.Raw < len(in.Next) || in.Raw > d.raw {
+			return fmt.Errorf("quotient size %d outside [%d,%d]", in.Raw, len(in.Next), d.raw)
+		}
+	} else if d.raw != in.Raw {
 		return fmt.Errorf("before minimal: explorer %d states, second %d", in.Raw, d.raw)
 	}
 	n := len(in.Next)
@@ -954,6 +961,7 @@ func sameInterface[W any](d ndfa, in *Interface[W], maxMinimal int) error {
 	}
 	pair := map[int]int{0: in.Start}
 	weight := make([]float64, n)
+	union := make(map[[2]int]bool)
 	reached := make([]bool, n)
 	todo := []int{0}
 	for len(todo) > 0 {
@@ -961,7 +969,17 @@ func sameInterface[W any](d ndfa, in *Interface[W], maxMinimal int) error {
 		todo = todo[1:]
 		q := pair[x]
 		reached[q] = true
-		weight[q] += d.weight[x]
+		if in.Quotiented {
+			for _, v := range d.sets[x] {
+				p := [2]int{q, v}
+				if !union[p] {
+					union[p] = true
+					weight[q] += d.nodeWeights[v]
+				}
+			}
+		} else {
+			weight[q] += d.weight[x]
+		}
 		next, ends, err := out(q)
 		if err != nil {
 			return err

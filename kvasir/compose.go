@@ -115,10 +115,17 @@ type Interface[W any] struct {
 	// once; Inputs those its input steps carried (the stages before's events, published again here). An event may be in
 	// both.
 	Produced, Inputs []Msg
-	// Raw is the automaton's states before it was made minimal.
+	// Raw counts states entering minimization, after any bisimulation reduction.
 	Raw int
+	// Quotiented indicates that subsets were built over equivalence classes.
+	Quotiented bool
+	// Probe counts states discovered in an abandoned first pass, before
+	// switching to equivalence classes. It can vary with batch size.
+	Probe int
 	// Weight is, by state, the states of the stages so far (each with its Weight) that may stand at it: for every
 	// path of labels into it, every state the stage may be in after that path.
+	// A quotiented interface counts each concrete node once per final state.
+	// Otherwise a node can contribute once per distinct subset at that state.
 	Weight []float64
 	// Whole is the sum of the stage's states' Weight: at most the states of the stages so far explored at once (each
 	// of those is a state of every stage, agreeing on the labels between them; the sum also counts combinations that
@@ -631,7 +638,15 @@ func (st *stage[W]) buildFor(sp *spill, a, n int, nodes *wnodes, recs *records, 
 		key [2]uint64
 		wt  float64
 	}
+	var representative []uint32
 	subsetOf := func(set []uint32) subset {
+		if representative != nil {
+			for i, v := range set {
+				set[i] = representative[v]
+			}
+			slices.Sort(set)
+			set = slices.Compact(set)
+		}
 		b := unsafe.Slice((*byte)(unsafe.Pointer(unsafe.SliceData(set))), 4*len(set))
 		x := subset{set: set, key: [2]uint64{maphash.Bytes(seed0, b), maphash.Bytes(seed1, b)}}
 		for _, v := range set {
@@ -692,6 +707,16 @@ func (st *stage[W]) buildFor(sp *spill, a, n int, nodes *wnodes, recs *records, 
 			roots = append(roots, uint32(i))
 		}
 	}
+	graph := audienceGraph{ioff, loff, ito, lto, llab, end}
+	// Probe only when determinization is revisiting the graph many times.
+	// Cap the extra in-memory refinement, even for a spilled exploration.
+	try := n <= 1<<16 && len(ito)+len(lto) <= 1<<19
+	closers := make([]closer, sw)
+	for k := range stamps {
+		closers[k].stamp = stamps[k]
+	}
+restart:
+	members := 0
 	index := map[[2]uint64]int{}
 	var next [][]Edge
 	var dend []int
@@ -701,6 +726,7 @@ func (st *stage[W]) buildFor(sp *spill, a, n int, nodes *wnodes, recs *records, 
 		if id, ok := index[x.key]; ok {
 			return id
 		}
+		members += len(x.set)
 		id := len(next)
 		index[x.key] = id
 		next = append(next, nil)
@@ -721,10 +747,6 @@ func (st *stage[W]) buildFor(sp *spill, a, n int, nodes *wnodes, recs *records, 
 		dweight = append(dweight, 0)
 		sets = append(sets, nil)
 		return id
-	}
-	closers := make([]closer, sw)
-	for k := range stamps {
-		closers[k].stamp = stamps[k]
 	}
 	intern(subsetOf(closure(&closers[0], roots)))
 	batch := 1
@@ -774,10 +796,30 @@ func (st *stage[W]) buildFor(sp *spill, a, n int, nodes *wnodes, recs *records, 
 			next[k] = es
 		}
 		d = hi
+		if try && (len(next) > n || members > 4*n) {
+			try = false
+			representative = graph.representatives()
+			if representative != nil {
+				iface.Probe = len(next)
+				goto restart
+			}
+		}
 	}
 	iface.Raw = len(next)
 	var class []int
 	iface.Start, iface.Next, iface.End, class = minimize(0, next, dend)
+	if representative != nil {
+		iface.Weight = graph.unionWeights(roots, weights, iface.Start, iface.Next)
+		if iface.Weight == nil {
+			// The product exceeded its memory budget. Restore the original
+			// construction and its per-subset upper bound.
+			representative = nil
+			iface.Probe += len(next)
+			goto restart
+		}
+		iface.Quotiented = true
+		return iface, nil
+	}
 	iface.Weight = make([]float64, len(iface.Next))
 	for raw, c := range class {
 		iface.Weight[c] += dweight[raw]
