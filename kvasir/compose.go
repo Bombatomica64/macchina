@@ -76,6 +76,13 @@ type Stage[W any] struct {
 	// before's Interface.Weight of its place in it, the stages so far bound how many states the whole would have,
 	// explored at once (StageReport's Whole).
 	Weight func(SysState[W]) float64
+	// WorldWeight is Weight when only the world determines it. Unlike Weight,
+	// it permits merging delivery histories. Weight takes precedence.
+	WorldWeight func(W) float64
+	// MoreCrashes bounds remaining upstream crashes when Sys.Crashes is
+	// negative. It must be nonnegative and nonincreasing on every step,
+	// decreasing on a crash. A failed check restarts with exact counts.
+	MoreCrashes func(W) int
 	// To are the stages after this one, each shown only what it takes (an Interface each, from the one exploration:
 	// CheckStageTo), so a stage's events cross only the stages that take them, not every stage between (the stages a
 	// graph, not a chain). Empty: one audience, Shows and Signals.
@@ -167,9 +174,13 @@ func checkStage[W any](o Whole, s Stage[W], keep bool) (WholeReport, []*Interfac
 	// exhausted. The step spending the last unit can still kill a message.
 	crashOnly := sys.Reliable && cmp.Or(sys.Crashes, 1) < sys.maxDeliver()
 	spent := !sys.Reliable && sys.BoundFaults && sys.maxDeliver() > 1
-	if (crashOnly || spent) && sys.Crashes >= 0 &&
+	upstream := sys.Crashes < 0 && s.MoreCrashes != nil
+	if (crashOnly || spent) && (sys.Crashes >= 0 || upstream) &&
 		sys.Fused == nil && sys.busPlain() && !o.Reduce && s.Weight == nil && s.Harmless == nil {
 		own := *sys
+		if upstream {
+			own.upstreamCrashes = s.MoreCrashes
+		}
 		var discarded WholeReport
 		for attempt := 0; ; attempt++ {
 			own.retryInvalid = new(atomic.Pointer[string])
@@ -275,6 +286,8 @@ func (st *stage[W]) visit(s *SysState[W], id uint32, node *wnode, ends *[]byte, 
 	wt := 1.0
 	if st.Weight != nil {
 		wt = st.Weight(*s)
+	} else if st.WorldWeight != nil {
+		wt = st.WorldWeight(s.World)
 	}
 	st.mu.Lock()
 	st.whole += wt
@@ -982,7 +995,7 @@ func (sys *System[W]) ignores(w W, sc *scratch[W], m Msg) error {
 	}
 	if sys.Fused != nil || sys.retryInvalid != nil { // probe ignored events outside the explored graph
 		plain := *sys
-		plain.Fused, plain.retryInvalid = nil, nil
+		plain.Fused, plain.retryInvalid, plain.upstreamCrashes = nil, nil, nil
 		sys = &plain
 	}
 	sc.out = sc.out[:0]

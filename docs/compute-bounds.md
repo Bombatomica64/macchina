@@ -270,3 +270,46 @@ MaxDeliver greater than one. The second checker keeps the actual counts
 and records pending runs separately. The raw comparison tests include
 duplicate messages, delayed failures and a self-failing queue alongside
 a queue whose histories can merge.
+
+### Crashes supplied by earlier stages
+
+With negative `System.Crashes`, a later stage receives crashes through
+its inputs. `Stage.MoreCrashes(w)` supplies an upper bound on the number
+still possible. The explorer checks the bound on every transition,
+including internal commands, publications and end hooks. It must remain
+nonnegative, never increase and decrease strictly on every crash. An
+invalid transition discards the attempt and restores exact counts.
+Without the callback these stages keep their original behavior.
+
+For an acyclic upstream interface, visit its states in reverse topological
+order. A sink has bound zero. For each other state take the maximum over
+outgoing edges of the destination's bound plus one if the edge carries
+a crash. When several inputs must synchronize on **every** crash, the
+minimum of their bounds suffices. For independent crash sources use
+their sum. The world already stores the upstream positions, so no extra
+crash counter enters the fingerprint.
+
+For example, given one upstream interface `in`, its bounds `left` and
+the position `w.Up`, a stage can use
+
+```go
+st.MoreCrashes = func(w World) int { return left[w.Up] }
+st.WorldWeight = func(w World) float64 { return in.Weight[w.Up] }
+```
+
+Use `WorldWeight` when the weight depends only on the world. The original
+`Weight` callback takes precedence and disables this reduction because
+it can observe delivery counts. As at the first stage, `Whole` estimates
+combinations of projected states, including projected upstream histories.
+
+By telescoping, crashes so far plus the current bound never exceed the
+initial bound. In reliable stages the explorer checks that the bound is
+below MaxDeliver before relying on this inequality. In bounded-fault
+stages both the fault budget and the upstream bound must reach zero
+before counts are erased. A non-crash transition can also drop the bound
+to zero. Only a step actually spending a fault marks its run pending.
+A later unexpected failure still triggers the exact-queue retry.
+
+Run `go test ./kvasir -run 'Test(RandomUpstreamRetries|UpstreamRetryHistories)'`
+for weighted comparisons with unreduced exploration, raw successor
+checks, replay, and fallback on malformed bounds.
