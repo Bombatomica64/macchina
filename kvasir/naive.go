@@ -518,7 +518,13 @@ type naiveResult struct {
 }
 
 func (nv *naive[W]) erase(s nstate[W]) bool {
-	return nv.crashOnly || nv.spentRetries && s.Faults >= cmp.Or(nv.sys.Faults, 1) && s.Crashes >= cmp.Or(nv.sys.Crashes, 1)
+	if !nv.spentRetries || s.Faults < cmp.Or(nv.sys.Faults, 1) {
+		return nv.crashOnly
+	}
+	if nv.sys.Crashes < 0 {
+		return nv.st.MoreCrashes(s.World) == 0
+	}
+	return s.Crashes >= cmp.Or(nv.sys.Crashes, 1)
 }
 
 // Keep actual failure counts in the BFS, even when comparing classes
@@ -686,6 +692,8 @@ func (nv *naive[W]) explore(o Naive) naiveResult {
 		weights[i] = 1
 		if nv.st.Weight != nil {
 			weights[i] = nv.st.Weight(c.s.sysState())
+		} else if nv.st.WorldWeight != nil {
+			weights[i] = nv.st.WorldWeight(w)
 		}
 		res.whole += weights[i]
 		if nv.st.Obs != nil && c.s.atRest() && (nv.sys.Env == nil || len(nv.sys.Env(w)) == 0) {

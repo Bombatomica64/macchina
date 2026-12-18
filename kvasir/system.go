@@ -94,9 +94,10 @@ type System[W any] struct {
 	// and none where Reliable (unless the command can't come out otherwise). nil: only errors.
 	Fault func(In) bool
 
-	retryKeep    [2]string
-	retryInvalid *atomic.Pointer[string] // speculative redelivery counts (checkStage)
-	live         bool                    // the liveness exploration: Faults counted, the bus's fairness asked
+	upstreamCrashes func(W) int
+	retryKeep       [2]string
+	retryInvalid    *atomic.Pointer[string] // speculative redelivery counts (checkStage)
+	live            bool                    // the liveness exploration: Faults counted, the bus's fairness asked
 	// MaxStates bounds the exploration (default 200,000).
 	MaxStates int
 	// Carried records in the world an event the bus carries (a member's publish, a dead event, the outside's), the
@@ -491,7 +492,13 @@ func (sys *System[W]) exactQueue(name string) bool {
 }
 
 func (sys *System[W]) spent(s *SysState[W]) bool {
-	return s.Crashes >= cmp.Or(sys.Crashes, 1) && s.Faults >= cmp.Or(sys.Faults, 1)
+	if s.Faults < cmp.Or(sys.Faults, 1) {
+		return false
+	}
+	if sys.upstreamCrashes != nil {
+		return sys.upstreamCrashes(s.World) == 0
+	}
+	return s.Crashes >= cmp.Or(sys.Crashes, 1)
 }
 
 // advance makes r the run of mb, and finishes it when it has ended.
@@ -704,7 +711,7 @@ func (sys *System[W]) moveTo(t *workState[W], from *SysState[W], e SysEvent, env
 			env = sys.Env(from.World)
 		}
 		ev := &env[e.Index]
-		if ev.Crash && sys.retryInvalid != nil {
+		if ev.Crash && sys.retryInvalid != nil && sys.upstreamCrashes == nil {
 			sys.retryInvalid.Store(new(string))
 			return
 		}
@@ -801,11 +808,20 @@ func (sys *System[W]) moveTo(t *workState[W], from *SysState[W], e SysEvent, env
 		s.Crashes++
 		sys.crash(s)
 	}
+	if sys.upstreamCrashes != nil {
+		// Check even internal steps: a model can move its upstream position
+		// in an effect, end hook or publication as well as an input.
+		before, after := sys.upstreamCrashes(from.World), sys.upstreamCrashes(s.World)
+		if after < 0 || before < after || (e.Kind == "env" && env[e.Index].Crash && before == after) || (sys.Reliable && before >= sys.maxDeliver()) {
+			sys.retryInvalid.Store(new(string))
+			return
+		}
+	}
 	if sys.retryInvalid != nil && !sys.Reliable && sys.spent(s) && !sys.spent(from) {
 		// A fault can arrive as a fact, with the run ending several
 		// commands later. Retain its exact delivery count until then.
 		// Complementing it tags this run in the existing fingerprint.
-		if e.Kind == "answer" {
+		if s.Faults > from.Faults {
 			if r := s.Running[e.Member]; r != nil && !sys.exactQueue(sys.member(e.Member).qname()) {
 				r.Msg.Fails = ^r.Msg.Fails
 				r.Msg = r.Msg.withBytes()
