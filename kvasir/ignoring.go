@@ -161,13 +161,25 @@ func (e *Explored[W]) CheckIgnores(o Whole, ignores []Msg) (WholeReport, error) 
 		stack = append(stack, wframe[W]{t: t, id: r})
 	}
 	// the worlds checked: the checks read only the world, and many states share one (their queues, their runs apart)
-	worlds := newSeenTable(0)
+	// (alike: those inside a run that may be remembered, asked with their place blank too)
+	worlds, alike := newSeenTable(0), newSeenTable(0)
 	s1, s2 := maphash.MakeSeed(), maphash.MakeSeed()
+	remembered := newRuns(sys)
 	var wg sync.WaitGroup
 	for range workers {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
+			var at uint32  // the state being made again
+			defer func() { // a run remembered wrong, or taken with its place blank: a verdict, as the exploration's
+				if r := recover(); r != nil {
+					report("a state the model can't step from", fmt.Sprintf("panic: %v", r), at)
+					smu.Lock()
+					active--
+					smu.Unlock()
+					cond.Broadcast()
+				}
+			}()
 			var local []wframe[W]
 			var qb queueBytes
 			sc := new(scratch[W])
@@ -197,16 +209,26 @@ func (e *Explored[W]) CheckIgnores(o Whole, ignores []Msg) (WholeReport, error) 
 					f := local[len(local)-1]
 					local[len(local)-1] = wframe[W]{}
 					local = local[:len(local)-1]
+					at = f.id
 					fs := f.state()
 					marks := nodes.at(f.id).depthS
-					checkWorld := func(mw *W) {
+					checkWorld := func(mw *W, inside bool) {
 						sc.wb = enc.appendWorld(sc.wb[:0], mw)
 						fp := fingerprint{maphash.Bytes(s1, sc.wb), maphash.Bytes(s2, sc.wb) | 1}
-						if _, isNew, _ := worlds.lookup(fp, func() uint32 { return 0 }); isNew {
-							for _, m := range ignores {
-								if err := sys.ignores(*mw, sc, m); err != nil {
-									report("ignores "+m.Type+" "+m.ID, err.Error(), f.id)
+						_, isNew, _ := worlds.lookup(fp, func() uint32 { return 0 })
+						both := false
+						if inside && sys.Fused.Class != nil {
+							_, both, _ = alike.lookup(fp, func() uint32 { return 0 })
+						}
+						if isNew || both {
+							said := sys.heard(mw, sc, ignores)
+							for i, err := range said {
+								if err != nil {
+									report("ignores "+ignores[i].Type+" "+ignores[i].ID, err.Error(), f.id)
 								}
+							}
+							if both {
+								ignoredAlike(sys, mw, sc, enc, ignores, said)
 							}
 						}
 					}
@@ -215,14 +237,16 @@ func (e *Explored[W]) CheckIgnores(o Whole, ignores []Msg) (WholeReport, error) 
 							report("ignores harmlessly", err.Error(), f.id)
 						}
 					} else if marks&wnodeWorld != 0 {
-						checkWorld(&fs.World)
+						checkWorld(&fs.World, false)
 					}
 					ks := kids[off[f.id]:off[f.id+1]]
 					if sys.Fused != nil && (len(ks) > 0 || marks&wnodeInside != 0) {
 						enc.begin(fs)
-						mid := checkWorld
+						// the runs remembered don't say the worlds inside them: where those are asked, each run is taken
+						mid := func(mw *W) { checkWorld(mw, true) }
+						fu.runs = nil
 						if marks&wnodeInside == 0 {
-							mid = nil
+							mid, fu.runs = nil, remembered
 						}
 						if len(ks) == 0 { // the worlds inside its runs alone
 							fu.worlds(fs, sys.envOf(*fs), mid)

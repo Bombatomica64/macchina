@@ -27,6 +27,10 @@ const hStop, hEnd = 80, 90
 // plantedEndsApart projects two ends a condition tells apart on one.
 const plantedEndsApart = "two ends a condition tells apart made one"
 
+// twins has a place of hstage's outside often do what the one before it does, one place further: Fused.Class then takes
+// places for one, and the runs are remembered from one to the other.
+var twins bool
+
 // hstage is a random stage with its fused runs. ends: the stage before may stop in several ways, chosen once the member is
 // at rest (EnvEvent.Last), the conditions at rest telling the first way from the others but never the second from the
 // third. apart is then the outside with the three ways as they are; the stage's own has the third as the second (the
@@ -57,6 +61,9 @@ func hstage(seed uint64, ends, clock bool) (st Stage[rworld], apart func(rworld)
 		j, v  int
 	}
 	ups := 3 + r.IntN(3)
+	if twins {
+		ups += 3
+	}
 	auto := make([][]edge, ups)
 	ncrash := 0
 	for i := range ups - 1 {
@@ -72,6 +79,17 @@ func hstage(seed uint64, ends, clock bool) (st Stage[rworld], apart func(rworld)
 				ncrash++
 			}
 			auto[i] = append(auto[i], e)
+		}
+	}
+	if twins {
+		r4 := rand.New(rand.NewPCG(seed, 14))
+		for i := 1; i < ups-1; i++ {
+			if r4.IntN(3) > 0 {
+				auto[i] = slices.Clone(auto[i-1])
+				for k := range auto[i] {
+					auto[i][k].to = min(auto[i][k].to+1, ups-1)
+				}
+			}
 		}
 	}
 	input := r.IntN(4) > 0
@@ -327,11 +345,30 @@ func hstage(seed uint64, ends, clock bool) (st Stage[rworld], apart func(rworld)
 			return left[w.Up]
 		}
 	}
+	classes := map[string]uint64{}
+	of := make([]uint64, ups)
+	for i := range ups {
+		key := fmt.Sprint(left[i], stops[i])
+		for _, e := range auto[i] {
+			key += fmt.Sprint(" ", e.msgs, e.crash, e.kind, e.j, e.v, left[e.to])
+		}
+		if _, ok := classes[key]; !ok {
+			classes[key] = uint64(len(classes))
+		}
+		of[i] = classes[key]
+	}
+	sys.Fused.Place = func(dst, src rworld) rworld { dst.Up = src.Up; return dst }
+	sys.Fused.Class = func(w rworld) uint64 {
+		if w.Up >= hStop {
+			return uint64(1000 + w.Up)
+		}
+		return of[w.Up]
+	}
 	return st, apart, takes
 }
 
 // hcount is what the comparison exercised.
-type hcount struct{ systems, refused, orders, first, both, forgets, rescued, broken, crash, mid int }
+type hcount struct{ systems, refused, orders, first, both, forgets, rescued, broken, crash, mid, remembered int }
 
 func hdisagrees(seed uint64, ends, clock bool, c *hcount, sv *saved) error {
 	st, apart, takes := hstage(seed, ends, clock)
@@ -354,6 +391,9 @@ func hdisagrees(seed uint64, ends, clock bool, c *hcount, sv *saved) error {
 		red, rins, rkept, rerr = CheckStageKept(o, st)
 	}
 	c.systems++
+	if red.Remembered > 0 {
+		c.remembered++
+	}
 	says := func(err error, what string) bool { return err != nil && strings.Contains(err.Error(), what) }
 	const byOrder = "by their order"
 	if refused := says(rerr, "takes away"); refused || takes && planted != plantedFusedEndTakes && !says(rerr, byOrder) {
@@ -461,6 +501,55 @@ func TestAnEndThatTakesAStepOfTheStagesOwnIsRefused(t *testing.T) {
 		t.Error("with the check off the fused run and step by step agree: the test no longer sees what the check is for")
 	} else {
 		t.Logf("the check off: %.200v", err)
+	}
+}
+
+// The same with an outside that has places alike, so that the runs are remembered from one to another (twins).
+func TestHardFusedRunsRemembered(t *testing.T) {
+	defer func(most int64) { twins, maxKeptSteps = false, most }(maxKeptSteps)
+	twins = true
+	hardRuns(t, false, false)
+	hardRuns(t, true, true)
+	maxKeptSteps = 20 // most runs taken from their own state
+	hardRuns(t, false, false)
+}
+
+// A mistake in what is remembered is seen by taking a run remembered again (again), and one that could make the
+// exploration say something false by the comparison with the whole too, that left out.
+func TestHardFusedRunsRememberedSeePlanted(t *testing.T) {
+	defer func(old string) { planted, twins, unchecked = old, false, false }(planted)
+	twins = true
+	for _, mistake := range []string{plantedFusedNoClass, plantedFusedNoFails, plantedFusedNoCounts, plantedFusedNoForget} {
+		for _, unchecked = range []bool{false, true} {
+			if unchecked && mistake != plantedFusedNoFails && mistake != plantedFusedNoCounts {
+				break // NoClass: a step remembered of the outside's isn't there, the exploration panics. NoForget: states
+				// alike aren't merged, which says nothing false
+			}
+			planted = mistake
+			var sv saved
+			var n hcount
+			caught, again, at := 0, 0, uint64(0)
+			for seed := range uint64(600) {
+				err := hdisagrees(seed, false, false, &n, &sv)
+				if err == nil {
+					continue
+				}
+				if strings.Contains(err.Error(), "a run remembered isn't") {
+					again++
+				}
+				if caught++; caught == 1 {
+					at = seed
+				}
+				if caught == longtest.Size(1, 600) {
+					break
+				}
+			}
+			t.Logf("%s (unchecked %v): caught by %d of %d, %d by taking it again, the first seed %d", mistake, unchecked, caught,
+				n.systems, again, at)
+			if caught == 0 || !unchecked && again == 0 {
+				t.Errorf("%s (unchecked %v): never caught", mistake, unchecked)
+			}
+		}
 	}
 }
 
