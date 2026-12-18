@@ -472,7 +472,7 @@ func (sys *System[W]) finish(s *SysState[W], name string, e Ended) {
 	}
 	q.Fails++
 	q = q.withBytes()
-	if q.Fails < sys.maxDeliver() {
+	if q.Fails < sys.maxDeliver() && !(planted == plantedFusedReadsQueue && len(s.Queues[qn]) >= 2) {
 		if pending {
 			q.Fails = 0
 			q = q.withBytes()

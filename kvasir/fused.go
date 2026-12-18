@@ -77,6 +77,18 @@ type Fused[W any] struct {
 	// counted, the faults left, each failing an event once, and the count is read only to send it to dead. A run that
 	// fails by itself (a fail fact, with no failure of the outside) stops the exploration.
 	MoreCrashes func(w W) int
+	// Place and Class let a run be taken once and remembered (memo.go). Place is dst with src's place: the part of the
+	// world that says where the stages before are, which nothing reads but the outside's events, MoreCrashes and the
+	// conditions at rest. Class numbers what the outside may do from a place, and is given the place alone (Place of the
+	// zero world and it): in two worlds with the same Class that differ in their place alone, the outside's events are the
+	// same, in order, and lead to worlds that differ in their place alone, and MoreCrashes says the same of both and of
+	// where each event leads. The place an event leads to must not depend on what a run wrote. Both nil: nothing
+	// remembered.
+	Place func(dst, src W) W
+	Class func(place W) uint64
+	// AuditPlaces takes a run remembered again the first time it is used from each place: what a sample of the uses may
+	// miss, for less than Audit.
+	AuditPlaces bool
 }
 
 // forget sets to zero the failed deliveries of s's events that can no longer send them to dead.
@@ -139,6 +151,9 @@ type fstep[W any] struct {
 	own    []sent[W] // what the run published on the way
 	out    []sent[W] // what the last step published
 	before *W        // the world before the last step
+	labels []uint64  // where told: what edge said of it, before and the publishes not kept (memo.go)
+	input  bool
+	told   bool
 }
 
 // fuser expands states, one after the other: a worker's. The states it makes are its own until the next one, but those
@@ -173,6 +188,17 @@ type fuser[W any] struct {
 	last   []int
 	stop   []int
 	at     []fstep[W]
+
+	runs *runs[W]                           // what is remembered of them, nil: nothing
+	edge func(y *fstep[W]) ([]uint64, bool) // a step's labels and whether it is an input, its publishes recorded (a stage's)
+	old  []fstep[W]                         // again's
+	key  []byte
+	said []byte
+	// the place of the state expanded (AuditPlaces)
+	place []byte
+	bare  W
+	// the runs made from one remembered
+	reused int
 }
 
 func newFuser[W any](sys *System[W], free *workStates[W], enc *deltaEncoder[W]) *fuser[W] {
@@ -232,6 +258,10 @@ func (sys *System[W]) fusable(harmless bool) string {
 		return "a fused system has one member"
 	case sys.Fused.Same == nil || sys.Fused.With == nil || sys.Fused.Moves == nil:
 		return "Fused needs Same, With and Moves"
+	case (sys.Fused.Place == nil) != (sys.Fused.Class == nil):
+		return "Fused's Place and Class come together"
+	case sys.retryInvalid != nil:
+		return "Fused doesn't merge delivery histories"
 	}
 	return ""
 }
@@ -324,6 +354,10 @@ func (f *fuser[W]) steps(s *SysState[W], env []EnvEvent[W], mid func(*W)) (steps
 	for j, i := range f.moves {
 		with[j].fstep = f.at[i]
 	}
+	if f.runs != nil && !f.named {
+		f.remember(s, with)
+		return f.out, false
+	}
 	f.goOn(s, env, nil, "", with, 0)
 	return f.out, false
 }
@@ -399,7 +433,7 @@ func (f *fuser[W]) endsIn(w W, end *EnvEvent[W], want W) bool {
 }
 
 // worlds tells mid the worlds steps would, without the steps: a state's runs alone, with nothing asked to
-// commute (the ignoring pass, where the exploration has asked already).
+// commute (the ignoring pass, where the exploration has asked already). Audited, those of the first runs put off too.
 func (f *fuser[W]) worlds(s *SysState[W], env []EnvEvent[W], mid func(*W)) {
 	sys := f.sys
 	f.begin(s, env, mid, true)
@@ -416,10 +450,16 @@ func (f *fuser[W]) worlds(s *SysState[W], env []EnvEvent[W], mid func(*W)) {
 		}
 		still++
 	}
-	if sys.Fused.outsideFirst(still > 0 && (!last || stop), f.mayCrash(s), sys.loud == nil) {
+	first := sys.Fused.outsideFirst(still > 0 && (!last || stop), f.mayCrash(s), sys.loud == nil)
+	if first && !sys.Fused.Audit {
 		return
 	}
 	f.goOn(s, env, nil, "", nil, 0)
+	if first { // as steps: no state kept has the worlds these end in
+		for i := range f.out {
+			mid(&f.out[i].t.s.World)
+		}
+	}
 }
 
 // outsideFirst says the outside's steps alone are taken (OutsideFirst), still that all it has, one at least, leave the
@@ -483,85 +523,95 @@ func (f *fuser[W]) goOn(p *SysState[W], parentEnv []EnvEvent[W], own []sent[W], 
 	if depth > 1000 {
 		panic("fused: a run of more than 1,000 steps")
 	}
+	x := f.kept(depth)
+	for _, e := range f.owns(p, x) {
+		f.goes(p, parentEnv, e, own, path, with, depth, x)
+	}
+}
+
+// kept is what expand keeps of a state at this depth inside the runs.
+func (f *fuser[W]) kept(depth int) *expansion[W] {
+	if f.named { // the answers' names too
+		return nil
+	}
 	if depth == len(f.xs) {
 		f.xs = append(f.xs, new(expansion[W]))
 	}
-	x := f.xs[depth]
-	if f.named { // the answers' names too
-		x = nil
+	return f.xs[depth]
+}
+
+// goes takes e, one of the run's own steps from p, and the run on from there (goOn); x is what expand kept of p.
+func (f *fuser[W]) goes(p *SysState[W], parentEnv []EnvEvent[W], e SysEvent, own []sent[W], path string, with []swapped[W], depth int, x *expansion[W]) {
+	f.own++
+	st := f.take(p, e, nil, x)
+	if f.named {
+		st.name = strings.TrimPrefix(path+" "+e.EventName()+"("+e.Name+")", " ")
 	}
-	for _, e := range f.owns(p, x) {
-		f.own++
-		st := f.take(p, e, nil, x)
+	t := &st.t.s
+	loud := f.sys.loud != nil && f.sys.loud(&p.World, &t.World, st.out)
+	if loud && f.sys.Fused.Quiet {
+		panic(fmt.Sprintf("fused: %s shows a label, and the runs are Quiet", e.EventName()))
+	}
+	if t.Running[f.m.name] == nil || loud {
+		st.own = own
+		f.out = append(f.out, st)
+		return
+	}
+	sofar := append(own[:len(own):len(own)], st.out...)
+	if f.mid != nil {
+		f.mid(&t.World)
+	}
+	if f.only {
+		f.goOn(t, nil, nil, "", nil, depth+1)
+		return
+	}
+	cut := func(x fstep[W]) {
 		if f.named {
-			st.name = strings.TrimPrefix(path+" "+e.EventName()+"("+e.Name+")", " ")
+			x.name = st.name + " " + x.name
 		}
-		t := &st.t.s
-		loud := f.sys.loud != nil && f.sys.loud(&p.World, &t.World, st.out)
-		if loud && f.sys.Fused.Quiet {
-			panic(fmt.Sprintf("fused: %s shows a label, and the runs are Quiet", e.EventName()))
-		}
-		if t.Running[f.m.name] == nil || loud {
+		x.own = sofar
+		f.out = append(f.out, x)
+	}
+	var env []EnvEvent[W]
+	if f.sys.Env != nil {
+		// The parent already established that its events match f.env.
+		// A delivery or answer leaving its entire world untouched
+		// also preserves each event's target world. Audit asks again.
+		if !f.sys.Fused.Audit && sameWorld(&p.World, &t.World) {
+			env = parentEnv
+			f.envHits++
+		} else if env = f.sys.Env(t.World); !sameEvents(f.env, env) {
+			// what the run wrote lets the outside do something else: the state is kept
 			st.own = own
 			f.out = append(f.out, st)
-			continue
+			return
 		}
-		sofar := append(own[:len(own):len(own)], st.out...)
-		if f.mid != nil {
-			f.mid(&t.World)
-		}
-		if f.only {
-			f.goOn(t, nil, nil, "", nil, depth+1)
-			continue
-		}
-		cut := func(x fstep[W]) {
-			if f.named {
-				x.name = st.name + " " + x.name
-			}
-			x.own = sofar
-			f.out = append(f.out, x)
-		}
-		var env []EnvEvent[W]
-		if f.sys.Env != nil {
-			// The parent already established that its events match f.env.
-			// A delivery or answer leaving its entire world untouched
-			// also preserves each event's target world. Audit asks again.
-			if !f.sys.Fused.Audit && sameWorld(&p.World, &t.World) {
-				env = parentEnv
-				f.envHits++
-			} else if env = f.sys.Env(t.World); !sameEvents(f.env, env) {
-				// what the run wrote lets the outside do something else: the state is kept
-				st.own = own
-				f.out = append(f.out, st)
-				continue
-			}
-		}
-		for _, i := range f.crash {
-			if planted == plantedFusedCrash && depth > 0 {
-				break
-			}
-			cut(f.outside(t, i, &env))
-		}
-		if f.mayCrash(t) {
-			cut(f.take(t, SysEvent{Kind: "crash"}, nil, nil))
-		}
-		twith := make([]swapped[W], len(f.moves))
-		for j, i := range f.moves {
-			x := f.outside(t, i, &env)
-			twith[j].fstep = x
-			if f.labelOf(&with[j].fstep) == f.labelOf(&x) && f.reaches(&with[j], &x.t.s) {
-				continue
-			}
-			if planted == plantedFusedSame && f.sys.Fused.Same(f.s.World, f.sys.Env(f.s.World)[i].World) {
-				continue
-			}
-			if j >= f.audit {
-				panic(fmt.Sprintf("fused: the outside's event %s doesn't commute with %s", x.ev.EventName(), e.EventName()))
-			}
-			cut(x)
-		}
-		f.goOn(t, env, sofar, st.name, twith, depth+1)
 	}
+	for _, i := range f.crash {
+		if planted == plantedFusedCrash && depth > 0 {
+			break
+		}
+		cut(f.outside(t, i, &env))
+	}
+	if f.mayCrash(t) {
+		cut(f.take(t, SysEvent{Kind: "crash"}, nil, nil))
+	}
+	twith := make([]swapped[W], len(f.moves))
+	for j, i := range f.moves {
+		x := f.outside(t, i, &env)
+		twith[j].fstep = x
+		if f.labelOf(&with[j].fstep) == f.labelOf(&x) && f.reaches(&with[j], &x.t.s) {
+			continue
+		}
+		if planted == plantedFusedSame && f.sys.Fused.Same(f.s.World, f.sys.Env(f.s.World)[i].World) {
+			continue
+		}
+		if j >= f.audit {
+			panic(fmt.Sprintf("fused: the outside's event %s doesn't commute with %s", x.ev.EventName(), e.EventName()))
+		}
+		cut(x)
+	}
+	f.goOn(t, env, sofar, st.name, twith, depth+1)
 }
 
 // sameEvents says two worlds' outsides have the same events, in order, their worlds apart.

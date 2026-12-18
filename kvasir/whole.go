@@ -71,8 +71,11 @@ type WholeReport struct {
 	// SpentRetries merges retry histories only after both budgets run out.
 	SpentRetries bool
 	retryKeep    [2]string
-	// RunSteps are the steps taken inside fused runs (System.Fused).
+	// RunSteps are the steps inside fused runs (System.Fused), those of a run remembered (Fused.Class) counted at each
+	// use as if it were taken.
 	RunSteps int
+	// Remembered are the fused runs made from one taken before (Fused.Class).
+	Remembered int
 	// EnvReused, EffectsReused and AnswersReused count calls avoided
 	// when expanding states. They vary with traversal order and workers.
 	EnvReused, EffectsReused, AnswersReused int
@@ -124,6 +127,11 @@ const (
 	plantedFusedHarmless   = "harmless events with the states inside the runs unasked"
 	plantedFusedNoStop     = "the outside first where a stage before may stop, without its stopping"
 	plantedFusedEndTakes   = "a stage before's end taking away a step of the stage's own"
+	plantedFusedNoClass    = "a run remembered for another place's, whatever the outside may do there"
+	plantedFusedNoFails    = "a run remembered for the same event with other failures"
+	plantedFusedNoCounts   = "a run remembered whatever the crashes and the failures so far"
+	plantedFusedReadsQueue = "an event failed goes to dead at once where two others wait"
+	plantedFusedNoForget   = "a run remembered that forgets no failure of the other events"
 	plantedPORNoFootprints = "the reduction taking any running member's answers alone, its footprint unread"
 	plantedPORLabelUnread  = "the reduction taking alone a publish whose label another step may still write"
 	plantedPORNoProviso    = "the reduction without its cycle proviso"
@@ -312,14 +320,18 @@ func explore[W any](o Whole, sys *System[W], st *stage[W]) (WholeReport, []*Inte
 			}
 		}
 	}
+	remembered := newRuns(sys)
 	// checkMid checks a world inside a fused run, of a state not kept: from is the kept one it started at
 	var ownSteps, envHits, effectHits, answerHits atomic.Int64
 	checkMid := func(mw *W, from uint32, d *deltaEncoder[W]) {
 		if st != nil {
-			if !st.visitWorld(mw, from, reportIgnores, d) {
+			if !st.visitWorld(mw, from, reportIgnores, d, remembered != nil) {
 				return
 			}
 			nodes.at(from).depthS |= wnodeInside
+		}
+		if remembered != nil {
+			placeUnread(sys, mw)
 		}
 		for _, inv := range sys.Invariants {
 			if err := inv.Check(*mw); err != nil {
@@ -422,6 +434,7 @@ func explore[W any](o Whole, sys *System[W], st *stage[W]) (WholeReport, []*Inte
 	if st != nil {
 		na = len(st.audiences())
 	}
+	var fromMemo atomic.Int64
 	var wg sync.WaitGroup
 	for w := range workers {
 		wg.Add(1)
@@ -436,8 +449,19 @@ func explore[W any](o Whole, sys *System[W], st *stage[W]) (WholeReport, []*Inte
 
 			var kn known
 			fu := newFuser(sys, &free, enc)
+			fu.runs = remembered
+			if st != nil {
+				fu.edge = func(y *fstep[W]) ([]uint64, bool) {
+					if y.told {
+						return y.labels, y.input
+					}
+					st.publishes(y.own, false, &kn)
+					return st.edge(y.ev, fu.env, y.out, y.before, &y.t.s.World, nil, &kn)
+				}
+			}
 			defer func() {
 				ownSteps.Add(int64(fu.own))
+				fromMemo.Add(int64(fu.reused))
 				envHits.Add(int64(queries.envHits + fu.envHits))
 				effectHits.Add(int64(x.effectHits))
 				answerHits.Add(int64(x.answerHits))
@@ -599,8 +623,9 @@ func explore[W any](o Whole, sys *System[W], st *stage[W]) (WholeReport, []*Inte
 					had := len(labs)
 					var in bool
 					if st != nil {
-						st.publishes(y.own, false, &kn)
-						labs, in = st.edge(y.ev, env, y.out, y.before, &y.t.s.World, labs, &kn)
+						ls, of := fu.edge(y)
+						in = of
+						labs = append(labs, ls...)
 						// a failure in the run is the whole's budget, as a step's above
 						in = in && !outside || y.t.s.Faults > fs.Faults && planted != plantedOwnBudget
 					}
@@ -735,6 +760,7 @@ func explore[W any](o Whole, sys *System[W], st *stage[W]) (WholeReport, []*Inte
 	}
 	rep.EnvReused, rep.EffectsReused, rep.AnswersReused = int(envHits.Load()), int(effectHits.Load()), int(answerHits.Load())
 	rep.Edges, rep.Reduced, rep.RunSteps = int(nedges.Load()), int(reduced.Load()), int(ownSteps.Load())
+	rep.Remembered = int(fromMemo.Load())
 
 	// the fingerprints are done with: the backward pass's arrays take their place, not their place and theirs
 	seen = nil
@@ -1048,8 +1074,13 @@ func safeEvents[W any](sys *System[W], s SysState[W]) (evs []SysEvent, env []Env
 }
 
 // wholePath steps again from id's initial world along the steps that first reached it: the counterexample, as the
-// steps' names and the state it ends in.
-func wholePath[W any](sys *System[W], nodes *wnodes, id uint32) string {
+// steps' names and the state it ends in. Where a run was remembered wrong the path may not be there: it says so.
+func wholePath[W any](sys *System[W], nodes *wnodes, id uint32) (says string) {
+	defer func() {
+		if r := recover(); r != nil {
+			says = fmt.Sprintf("  the path can't be taken again: %v", r)
+		}
+	}()
 	var idx []uint16
 	for i := id; nodes.at(i).parent != i; i = nodes.at(i).parent {
 		idx = append(idx, nodes.at(i).via)

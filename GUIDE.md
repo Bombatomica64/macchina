@@ -262,6 +262,10 @@ stage before comes to chosen only at rest (`EnvEvent.Last`).
 - The model declares three things: the member's part of the world (`Same`, `With`) and which of the outside's events may
   change it (`Moves`). The explorer checks them as it goes and stops where one is false. `Fused.Audit` checks them inside
   the runs too, and is slow: run it on the small worlds.
+- `Place` and `Class` are optional: with them each different run is taken once, whatever place the stages before are in
+  (`memo.go`). A run, a condition inside it and an ignored event's check must not read the place. It is checked as it goes,
+  on a sample of the uses: a step that asks first whether the place is there may be missed. `Fused.AuditPlaces` looks at
+  each run from every place it is used from, for a few times the cost: use it on the runs nobody waits for.
 - What it can't check it asks: an invariant, a run's label and an ignored event's check must read the member's part alone
   when `OutsideFirst` is on, and no condition but those at rest may read the places of the stages before.
 - It is refused with `Reduce`, `Harmless`, `Drops`, `LostAcks`, `Copies` and `OnePlace`.

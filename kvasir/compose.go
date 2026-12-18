@@ -263,6 +263,7 @@ type stage[W any] struct {
 	keep      bool           // keep what CheckStageKept returns
 	kept      *Explored[W]   // and it, once explored
 	checked   checkedWorlds
+	alike     checkedWorlds   // the worlds inside a run that may be remembered, asked with their place blank too
 	harm      *harm[W]        // the ignored events' check, with Harmless
 	scratch   sync.Pool       // of *scratch[W], for the ignored events' checks
 	seeds     [2]maphash.Seed // of the worlds' fingerprints in checked
@@ -289,7 +290,7 @@ func (st *stage[W]) visit(s *SysState[W], id uint32, node *wnode, ends *[]byte, 
 			report("ignores harmlessly", err.Error(), id)
 		}
 	}
-	isNew := st.visitWorld(&s.World, id, report, d)
+	isNew := st.visitWorld(&s.World, id, report, d, false)
 	if isNew {
 		node.depthS |= wnodeWorld // for the ignoring pass (Explored.CheckIgnores)
 	}
@@ -299,7 +300,10 @@ func (st *stage[W]) visit(s *SysState[W], id uint32, node *wnode, ends *[]byte, 
 
 // visitWorld says whether w, the world of the state id, is new, and then checks that it ignores the events it must (without
 // Harmless). The checks read only the world, and many states share one (their queues and runs apart), so each world is checked once.
-func (st *stage[W]) visitWorld(w *W, id uint32, report func(name, why string, id uint32), d *deltaEncoder[W]) bool {
+// inside: w is inside a run that may be remembered, and the checks must not read its place: asked once a world too, apart,
+// for a state kept may have had this one before. It says true then as well, for the conditions to be asked so (placeUnread).
+func (st *stage[W]) visitWorld(w *W, id uint32, report func(name, why string, id uint32), d *deltaEncoder[W],
+	inside bool) bool {
 	sc, _ := st.scratch.Get().(*scratch[W])
 	if sc == nil {
 		sc = new(scratch[W])
@@ -310,18 +314,35 @@ func (st *stage[W]) visitWorld(w *W, id uint32, report func(name, why string, id
 	if planted == plantedReplayWorlds {
 		key = key[:len(key)/4]
 	}
-	if !st.checked.add(fingerprint{maphash.Bytes(st.seeds[0], key), maphash.Bytes(st.seeds[1], key) | 1}) {
+	fp := func(b []byte) fingerprint {
+		return fingerprint{maphash.Bytes(st.seeds[0], b), maphash.Bytes(st.seeds[1], b) | 1}
+	}
+	isNew, alike := st.checked.add(fp(key)), inside && st.alike.add(fp(sc.wb))
+	if !isNew && !alike {
 		return false
 	}
 	if st.Harmless != nil {
 		return true
 	}
-	for _, m := range st.Ignores {
-		if err := st.Sys.ignores(*w, sc, m); err != nil {
-			report("ignores "+m.Type+" "+m.ID, err.Error(), id)
+	said := st.Sys.heard(w, sc, st.Ignores)
+	for i, err := range said {
+		if err != nil {
+			report("ignores "+st.Ignores[i].Type+" "+st.Ignores[i].ID, err.Error(), id)
 		}
 	}
+	if alike && len(said) > 0 {
+		ignoredAlike(st.Sys, w, sc, d, st.Ignores, said)
+	}
 	return true
+}
+
+// heard is what ignores says of each of msgs in w, sc.wb its bytes; sc's until the next one.
+func (sys *System[W]) heard(w *W, sc *scratch[W], msgs []Msg) []error {
+	sc.said = sc.said[:0]
+	for _, m := range msgs {
+		sc.said = append(sc.said, sys.ignores(*w, sc, m))
+	}
+	return sc.said
 }
 
 // outsideDone says the outside has nothing left in w. One that panics has not: the state is reported when its steps are
@@ -1007,6 +1028,7 @@ type scratch[W any] struct {
 	world   W
 	wb, buf []byte
 	out     []sent[W]
+	said    []error // heard's
 	queues  map[string][]queued
 	running map[string]*running
 }
