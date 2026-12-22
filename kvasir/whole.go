@@ -201,6 +201,11 @@ type successor[W any] struct {
 // touchedSink takes the words seenTable.touch read, so the compiler keeps the reads.
 var touchedSink atomic.Uint64
 
+// forcedGC is how many states a world has before the exploration collects the garbage itself, between its two passes. A
+// smaller world's fingerprints are a few tens of MB, and a collection walks the whole program's heap: a test binary that
+// explores hundreds of small worlds spent most of its collector's time in them.
+const forcedGC = 1 << 20
+
 // CheckWhole explores sys with the options o (a function: Go has no generic methods).
 func CheckWhole[W any](o Whole, sys *System[W]) (WholeReport, error) {
 	rep, _, err := explore(o, sys, nil)
@@ -764,7 +769,9 @@ func explore[W any](o Whole, sys *System[W], st *stage[W]) (WholeReport, []*Inte
 
 	// the fingerprints are done with: the backward pass's arrays take their place, not their place and theirs
 	seen = nil
-	runtime.GC()
+	if n >= forcedGC || sp.on() {
+		runtime.GC()
+	}
 	if sp.on() {
 		// and their memory back to the system now, not when the runtime's limit asks: the passes after the exploration
 		// read their spilled arrays at random, from the kernel's cache, in the memory the fingerprints held
